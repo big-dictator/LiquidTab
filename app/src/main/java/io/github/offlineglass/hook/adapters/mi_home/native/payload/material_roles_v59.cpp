@@ -1,5 +1,6 @@
 #include "widget_return_contract.h"
 #include "widget_floating_sites.h"
+#include "arm64_direct_branch.h"
 #include "menu_tint_policy.h"
 #include "engine_shared_pair.h"
 #include <time.h>
@@ -1082,6 +1083,20 @@ static Patch hooks[]={
  {kRoleNativeReady,reinterpret_cast<void*>(mi_home_role_native_hook),&mi_home_role_native_original,{},nullptr},
  {kRoleBootstrap,reinterpret_cast<void*>(mi_home_role_bootstrap_hook),&mi_home_role_bootstrap_original,{},nullptr}};
 static void jump(unsigned char* p,void* target){const uint32_t code[2]={0x58000051,0xd61f0220};memcpy(p,code,8);memcpy(p+8,&target,8);}
+static bool write_role_relay(const Patch& hook,unsigned char* target){
+ auto* resume=hook.relay+36;
+ if(hook.original==&mi_home_widget_floating_seen_original){
+  // The displaced instruction supplies x17 to the immediately following
+  // Dart stack spill. A literal-loaded jump would replace that stack index.
+  const auto branch=home_arm64::direct_branch(
+   reinterpret_cast<uintptr_t>(resume),reinterpret_cast<uintptr_t>(target+4));
+  if(!branch)return false;
+  memcpy(resume,&branch,sizeof(branch));
+ }else jump(resume,target+4);
+ memcpy(hook.relay+32,hook.saved,4);
+ jump(hook.relay,hook.target);
+ return true;
+}
 static char transition_error[384];
 static bool patch_rejected(const Patch&hook,const char*stage,int code){
  snprintf(transition_error,sizeof(transition_error),"site=%lx stage=%s errno=%d page=%ld borrowed=%d",(unsigned long)hook.offset,stage,code,sysconf(_SC_PAGESIZE),hook.borrowed?1:0);return false;
@@ -1102,15 +1117,17 @@ static bool patch(Patch& hook,bool on){
    if(memory!=MAP_FAILED){hook.relay=static_cast<unsigned char*>(memory);break;}
   }
   if(!hook.relay)return patch_rejected(hook,"near-relay-allocation",errno);
-  jump(hook.relay,hook.target);
-  memcpy(hook.relay+32,target,4);jump(hook.relay+36,target+4);
+  if(!write_role_relay(hook,target))return patch_rejected(hook,"resume-branch-range",ERANGE);
   __builtin___clear_cache(reinterpret_cast<char*>(hook.relay),reinterpret_cast<char*>(hook.relay+64));
   if(mprotect(hook.relay,page,PROT_READ|PROT_EXEC))return patch_rejected(hook,"relay-executable",errno);
   *hook.original=hook.relay+32;
  }
  if(hook.borrowed){
   if(mprotect(hook.relay,page,PROT_READ|PROT_WRITE|PROT_EXEC))return patch_rejected(hook,"borrowed-relay-writable",errno);
-  if(on){jump(hook.relay,hook.target);memcpy(hook.relay+32,hook.saved,4);jump(hook.relay+36,target+4);*hook.original=hook.relay+32;}else memcpy(hook.relay,hook.previous_jump,64);
+  if(on){
+   if(!write_role_relay(hook,target))return patch_rejected(hook,"resume-branch-range",ERANGE);
+   *hook.original=hook.relay+32;
+  }else memcpy(hook.relay,hook.previous_jump,64);
   __builtin___clear_cache(reinterpret_cast<char*>(hook.relay),reinterpret_cast<char*>(hook.relay+64));if(mprotect(hook.relay,page,PROT_READ|PROT_EXEC))return patch_rejected(hook,"borrowed-relay-executable",errno);
  }
  if(mprotect(reinterpret_cast<void*>(low),page,PROT_READ|PROT_WRITE|PROT_EXEC))return patch_rejected(hook,"target-writable",errno);
