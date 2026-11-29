@@ -165,18 +165,21 @@ internal class ZhihuNavigationState(private val host: GlassHostLayout) : AppNavi
         for ((visual, index) in frame.enabledIndices.withIndex()) {
             // The lens samples every native slot, including the selected one.
             // Foreground clipping, rather than index omission, prevents duplicates.
-            drawSlot(canvas, index, 4f * frame.density + (visual + 0.5f) * frame.slotWidth,
-                frame.height / 2f, frame, frame.extraScale)
+            val center = 4f * frame.density + (visual + .5f) * frame.artworkSlotWidth
+            frame.drawFeedArtwork(canvas, visual, index, center) {
+                drawSlot(canvas, index, center, frame.height / 2f, frame, frame.extraScale)
+            }
         }
     }
 
     private fun drawDetachedPublish(canvas: Canvas, frame: AdapterNavigationFrame) {
         val layout = frame.barLayout?.takeIf { it.actionIndex == 2 } ?: return
         val cx = layout.actionLeft + layout.actionSize / 2f
-        val cy = frame.height / 2f
-        val half = minOf(10f * frame.density * frame.iconScale, layout.actionSize * 0.22f)
+        val cy = layout.actionCenterY(frame.height.toFloat())
+        val scale = 1f - .22f * (frame.feedCollapseLayout?.collapseProgress ?: 0f)
+        val half = minOf(10f * frame.density * frame.iconScale * scale, layout.actionSize * 0.22f)
         actionPaint.color = android.graphics.Color.WHITE
-        actionPaint.strokeWidth = 3f * frame.density
+        actionPaint.strokeWidth = 3f * frame.density * scale
         actionPaint.style = Paint.Style.STROKE
         canvas.drawLine(cx - half, cy, cx + half, cy, actionPaint)
         canvas.drawLine(cx, cy - half, cx, cy + half, actionPaint)
@@ -233,17 +236,20 @@ internal class ZhihuNavigationState(private val host: GlassHostLayout) : AppNavi
             ?: item.animation?.takeIf { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
             ?: item.icon?.takeIf { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
         val isCenterAction = items.size == 5 && index == 2
-        val label = item.label?.takeIf { !isCenterAction && (!frame.iconOnly || icon == null) && it.visibility == View.VISIBLE && it.text.isNotEmpty() }
-        val enlargePageIcon = items.size == 5 && index in listOf(0, 1, 3)
+        val caption = frame.labelFraction(index)
+        val label = item.label?.takeIf { caption > 0f && !isCenterAction && (!frame.iconOnly || icon == null) && it.visibility == View.VISIBLE && it.text.isNotEmpty() }
+        val enlargePageIcon = items.size == 5 && (index == 0 || index == 1 || index == 3)
         val iconMultiplier = if (isCenterAction) 1.6f * 1.2f * 1.15f else if (enlargePageIcon) 1.2f * 1.12f else 1.2f
         val iconSize = if (icon == null) 0f else 24f * frame.density * frame.iconScale * iconMultiplier
-        labelPaint.textSize = frame.textSize * frame.scaledDensity
-        labelPaint.typeface = label?.typeface
-        val fm = labelPaint.fontMetrics
-        val labelHeight = if (label == null) 0f else fm.descent - fm.ascent
-        val gap = if (icon != null && label != null) (if (enlargePageIcon) 0.5f else 1.5f) * frame.density else 0f
-        val top = centerY - (iconSize + gap + labelHeight) / 2f
-        val labelBaseline = top + iconSize + gap - fm.ascent
+        val fm = label?.let {
+            labelPaint.textSize = frame.textSize * frame.scaledDensity
+            labelPaint.typeface = it.typeface
+            labelPaint.fontMetrics
+        }
+        val labelHeight = if (fm == null) 0f else fm.descent - fm.ascent
+        val gap = if (icon != null && fm != null) (if (enlargePageIcon) 0.5f else 1.5f) * frame.density else 0f
+        val top = centerY - (iconSize + (gap + labelHeight) * caption) / 2f
+        val labelBaseline = top + iconSize + gap - (fm?.ascent ?: 0f)
         val save = canvas.save()
         try {
             canvas.scale(extraScale, extraScale, centerX, centerY)
@@ -275,6 +281,7 @@ internal class ZhihuNavigationState(private val host: GlassHostLayout) : AppNavi
             label?.let {
                 labelPaint.color = it.textColors.getColorForState(
                     if (frame.hideSelectedForOptics) selectedState else idleState, it.textColors.defaultColor)
+                labelPaint.alpha = (labelPaint.alpha * caption).toInt()
                 canvas.drawText(it.text.toString(), centerX, labelBaseline, labelPaint)
             }
         } finally { canvas.restoreToCount(save) }

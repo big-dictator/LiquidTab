@@ -6,7 +6,7 @@ import android.widget.ImageView
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
 
-/** Target-local semantic/structural lookup; numeric IDs are hints, never identity. */
+/** Target-local semantic and structural lookup. */
 internal object XhsTopBinding {
     private val recyclerTypes = java.util.WeakHashMap<Class<*>, Boolean>()
     fun isRecycler(view: View): Boolean = recyclerTypes.getOrPut(view.javaClass) {
@@ -23,7 +23,7 @@ internal object XhsTopBinding {
         return null
     }
 
-    fun headerAction(tabs: View, right: Boolean, hint: Int): View? {
+    fun headerAction(tabs: View, right: Boolean): View? {
         val position = IntArray(2)
         tabs.getLocationInWindow(position)
         val tabX = position[0]; val tabY = position[1]
@@ -38,7 +38,6 @@ internal object XhsTopBinding {
         var parent = tabs.parent as? ViewGroup
         repeat(4) {
             val scope = parent ?: return null
-            scope.findViewById<View>(hint)?.takeIf(::valid)?.let { return it }
             find(scope) { valid(it) && it.hasOnClickListeners() }?.let { return it }
             parent = scope.parent as? ViewGroup
         }

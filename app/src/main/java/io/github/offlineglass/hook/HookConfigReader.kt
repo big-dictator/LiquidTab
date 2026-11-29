@@ -5,6 +5,8 @@ import io.github.offlineglass.hook.compat.XposedBridge
 import android.content.SharedPreferences
 import io.github.offlineglass.config.ConfigContract
 import io.github.offlineglass.config.GlassConfig
+import io.github.offlineglass.config.GlassMaterialMode
+import io.github.offlineglass.config.materialDefaultsFor
 import io.github.offlineglass.config.SystemNavigationMode
 import io.github.offlineglass.targets.AppCatalog
 import io.github.offlineglass.hook.adapters.TargetAdapterRegistry
@@ -130,11 +132,11 @@ object HookConfigReader {
     }
 
     @Synchronized
-    fun acceptPushedConfig(packageName: String, config: GlassConfig,
+    fun acceptPushedConfig(packageName: String, config: GlassConfig, transient: Boolean = false,
         revision: Long = -1L): Boolean {
         if (AppCatalog.forPackage(packageName) == null) return false
         val value = config.normalized(packageName)
-        if (!committedConfigs.acceptVersioned(packageName, value, revision)) return false
+        if (!transient && !committedConfigs.acceptVersioned(packageName, value, revision)) return false
         io.github.offlineglass.rendering.GlassEdgeHighlight.transparency = value.highlightTransparency
         // Adapter-owned storage is optional, not a prerequisite for accepting
         // a committed module snapshot. Otherwise most adapters discarded the
@@ -310,7 +312,8 @@ object HookConfigReader {
         val canonicalPackage = spec?.packageName ?: packageName
         // An absent app key means the module's own default (enabled), exactly
         // as LocalSettings.configFor does. Do not strand newly adapted apps.
-        val defaults = global.copy(
+        val independentMaterial = GlassMaterialMode.usesIndependentSettings(canonicalPackage)
+        val defaults = global.materialDefaultsFor(canonicalPackage).copy(
             iconOnly = (spec?.defaultIconOnly == true) || global.iconOnly,
             hiddenMask = global.hiddenMask or (spec?.defaultHiddenMask ?: 0),
             customAccentColor = spec?.defaultAccentColor ?: global.customAccentColor,
@@ -323,10 +326,11 @@ object HookConfigReader {
         }
         val value = config.copy(
             enabled = p.getBoolean("app_$canonicalPackage", true),
-            blurRadius = global.blurRadius,
+            blurRadius = if (independentMaterial) config.blurRadius else global.blurRadius,
             cornerRadiusPercent = 50f,
             cornerSmoothing = global.cornerSmoothing,
             barHeight = global.barHeight,
+            feedScrollCollapse = global.feedScrollCollapse,
             lightAlpha = global.lightAlpha,
             darkAlpha = global.darkAlpha,
             darkBarHighlightStrength = global.darkBarHighlightStrength,
@@ -348,18 +352,35 @@ object HookConfigReader {
     private fun readConfig(p: SharedPreferences, prefix: String, defaults: GlassConfig): GlassConfig = GlassConfig(
         postureEffectsEnabled = p.getBoolean(GLOBAL + ConfigContract.KEY_POSTURE_EFFECTS, false),
         indicatorInteractionLightEnabled = p.getBoolean(GLOBAL + ConfigContract.KEY_INDICATOR_INTERACTION_LIGHT, true),
-        simplifyTabSwitch = p.getBoolean(GLOBAL + ConfigContract.KEY_SIMPLIFY_TAB_SWITCH, GlassConfig.DEFAULT_SIMPLIFY_TAB_SWITCH),
+        simplifyTabSwitch = p.getBoolean(GLOBAL + ConfigContract.KEY_SIMPLIFY_TAB_SWITCH, true),
         liquidViscosity = p.getFloat(GLOBAL + ConfigContract.KEY_LIQUID_VISCOSITY, 25f),
-        refractionStrength = p.getFloat(GLOBAL + ConfigContract.KEY_REFRACTION_STRENGTH, GlassConfig.DEFAULT_REFRACTION_STRENGTH),
+        refractionStrength = p.getFloat(GLOBAL + ConfigContract.KEY_REFRACTION_STRENGTH, 100.937164f),
         flowHorizontalStrength = p.getFloat(GLOBAL + ConfigContract.KEY_FLOW_HORIZONTAL, 100f),
         flowVerticalStrength = p.getFloat(GLOBAL + ConfigContract.KEY_FLOW_VERTICAL, 100f),
         classicNavigation = if (prefix == GLOBAL) p.getBoolean(GLOBAL + ConfigContract.KEY_CLASSIC_NAVIGATION, false) else defaults.classicNavigation,
-        bottomBarIconOnly = p.getBoolean(GLOBAL + ConfigContract.KEY_BOTTOM_BAR_ICON_ONLY, GlassConfig.DEFAULT_BOTTOM_BAR_ICON_ONLY),
+        bottomBarIconOnly = p.getBoolean(GLOBAL + ConfigContract.KEY_BOTTOM_BAR_ICON_ONLY, true),
         enabled = defaults.enabled,
         themeMode = p.getInt(prefix + ConfigContract.KEY_THEME_MODE, defaults.themeMode),
         tabWidth = p.getFloat(prefix + ConfigContract.KEY_TAB_WIDTH, defaults.tabWidth),
         bottomPadding = p.getFloat(prefix + ConfigContract.KEY_BOTTOM_PADDING, defaults.bottomPadding),
         blurRadius = p.getFloat(prefix + ConfigContract.KEY_BLUR_RADIUS, defaults.blurRadius),
+        homeShortcutBlurRadius = p.getFloat(prefix + ConfigContract.KEY_HOME_SHORTCUT_BLUR_RADIUS, defaults.homeShortcutBlurRadius),
+        homeShortcutGlassBlurRadius = p.getFloat(prefix + ConfigContract.KEY_HOME_SHORTCUT_GLASS_BLUR_RADIUS, defaults.homeShortcutGlassBlurRadius),
+        homeMenuTintOpacity = p.getFloat(prefix + ConfigContract.KEY_HOME_MENU_TINT_OPACITY, defaults.homeMenuTintOpacity),
+        homeMenuDimAmount = p.getFloat(prefix + ConfigContract.KEY_HOME_MENU_DIM_AMOUNT, defaults.homeMenuDimAmount),
+        homeLiquidGlassEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_LIQUID_GLASS_ENABLED, defaults.homeLiquidGlassEnabled),
+        homeWidgetGlassEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_WIDGET_GLASS_ENABLED, defaults.homeWidgetGlassEnabled),
+        homeWidgetTintStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_WIDGET_TINT_STRENGTH, defaults.homeWidgetTintStrength),
+        homeDockHeightPercent = p.getFloat(prefix + ConfigContract.KEY_HOME_DOCK_HEIGHT_PERCENT, defaults.homeDockHeightPercent),
+        homeGlassHighlightStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, defaults.homeGlassHighlightStrength),
+        homeGlassTintOpacity = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_TINT_OPACITY, defaults.homeGlassTintOpacity),
+        homeGlassBlurRadius = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_BLUR_RADIUS, defaults.homeGlassBlurRadius),
+        homeDockRadiusPercent = p.getFloat(prefix + ConfigContract.KEY_HOME_DOCK_RADIUS_PERCENT, defaults.homeDockRadiusPercent),
+        homeDockCurvePercent = p.getFloat(prefix + ConfigContract.KEY_HOME_DOCK_CURVE_PERCENT, defaults.homeDockCurvePercent),
+        homeLargeFolderRadiusPercent = p.getFloat(prefix + ConfigContract.KEY_HOME_LARGE_FOLDER_RADIUS_PERCENT, defaults.homeLargeFolderRadiusPercent),
+        homeLargeFolderCurvePercent = p.getFloat(prefix + ConfigContract.KEY_HOME_LARGE_FOLDER_CURVE_PERCENT, defaults.homeLargeFolderCurvePercent),
+        homeDockMarginPercent = p.getFloat(prefix + ConfigContract.KEY_HOME_DOCK_MARGIN_PERCENT, defaults.homeDockMarginPercent),
+        homeGlassRefractionPercent = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_REFRACTION_PERCENT, p.getFloat(prefix + ConfigContract.KEY_HOME_FOLDER_REFRACTION_PERCENT, defaults.homeGlassRefractionPercent)),
         cornerRadiusPercent = p.getFloat(prefix + ConfigContract.KEY_CORNER_RADIUS_PERCENT, defaults.cornerRadiusPercent),
         cornerSmoothing = p.getFloat(prefix + ConfigContract.KEY_CORNER_SMOOTHING, defaults.cornerSmoothing),
         barHeight = p.getFloat(prefix + ConfigContract.KEY_BAR_HEIGHT, defaults.barHeight),
@@ -374,8 +395,6 @@ object HookConfigReader {
         showPostButton = p.getBoolean(prefix + ConfigContract.KEY_SHOW_POST, defaults.showPostButton),
         detachedPublish = p.getBoolean(prefix + ConfigContract.KEY_DETACHED_PUBLISH, defaults.detachedPublish),
         meituanDetachedXiaotuan = p.getBoolean(prefix + ConfigContract.KEY_MEITUAN_DETACHED_XIAOTUAN, defaults.meituanDetachedXiaotuan),
-        bilibiliSolidTopGradient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_SOLID_TOP_GRADIENT, defaults.bilibiliSolidTopGradient),
-        bilibiliBottomColorGradient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_BOTTOM_COLOR_GRADIENT, defaults.bilibiliBottomColorGradient),
         bilibiliTopBar = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_TOP_BAR, defaults.bilibiliTopBar),
         bilibiliEdgeToEdgeFeed = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_EDGE_TO_EDGE_FEED, defaults.bilibiliEdgeToEdgeFeed),
         bilibiliInDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_DETACHED_SEARCH, defaults.bilibiliInDetachedSearch),
@@ -383,8 +402,18 @@ object HookConfigReader {
         bilibiliInVideoAmbient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_VIDEO_AMBIENT, defaults.bilibiliInVideoAmbient),
         bilibiliVideoAmbient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_VIDEO_AMBIENT, defaults.bilibiliVideoAmbient),
         douyinTopBar = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_TOP_BAR, defaults.douyinTopBar),
+        hongguoTopBar = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_TOP_BAR, defaults.hongguoTopBar),
+        hongguoDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_DETACHED_SEARCH, defaults.hongguoDetachedSearch),
+        hongguoAutoCollapse = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_AUTO_COLLAPSE, defaults.hongguoAutoCollapse),
+        hongguoCollapseSeconds = p.getInt(prefix + ConfigContract.KEY_HONGGUO_COLLAPSE_SECONDS, defaults.hongguoCollapseSeconds),
+        douyinDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_DETACHED_SEARCH, defaults.douyinDetachedSearch),
         tiktokTopBar = p.getBoolean(prefix + ConfigContract.KEY_TIKTOK_TOP_BAR, defaults.tiktokTopBar),
         xhsTopBar = p.getBoolean(prefix + ConfigContract.KEY_XHS_TOP_BAR, defaults.xhsTopBar),
+        xhsScrollCollapse = p.getBoolean(prefix + ConfigContract.KEY_XHS_SCROLL_COLLAPSE, defaults.xhsScrollCollapse),
+        feedScrollCollapse = p.getBoolean(prefix + ConfigContract.KEY_FEED_SCROLL_COLLAPSE, defaults.feedScrollCollapse),
+        douyinAutoCollapse = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_AUTO_COLLAPSE, defaults.douyinAutoCollapse),
+        douyinCollapseSeconds = p.getInt(prefix + ConfigContract.KEY_DOUYIN_COLLAPSE_SECONDS, defaults.douyinCollapseSeconds),
+        xhsDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_XHS_DETACHED_SEARCH, defaults.xhsDetachedSearch),
         xhsEdgeToEdgeFeed = p.getBoolean(prefix + ConfigContract.KEY_XHS_EDGE_TO_EDGE_FEED, defaults.xhsEdgeToEdgeFeed),
         weiboHomeTopBar = p.getBoolean(prefix + ConfigContract.KEY_WEIBO_HOME_TOP_BAR, defaults.weiboHomeTopBar),
         managerEnglishNavigationLabels = if (p.contains("manager_language"))
@@ -405,6 +434,7 @@ object HookConfigReader {
         spotifyProgressFill = p.getBoolean(prefix + ConfigContract.KEY_SPOTIFY_PROGRESS_FILL, defaults.spotifyProgressFill),
         wechatFoldPlanB = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_FOLD_PLAN_B, defaults.wechatFoldPlanB),
         wechatTopBarReconstruction = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BAR_RECONSTRUCTION, defaults.wechatTopBarReconstruction),
+        appleMusicClassicAccent = p.getBoolean(prefix + ConfigContract.KEY_APPLE_MUSIC_CLASSIC_ACCENT, defaults.appleMusicClassicAccent),
         wechatTopBlurGradient = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BLUR_GRADIENT, defaults.wechatTopBlurGradient),
         xAutoHideBar = p.getBoolean(prefix + ConfigContract.KEY_X_AUTO_HIDE_BAR, defaults.xAutoHideBar),
         miHealthSimplifyMine = p.getBoolean(prefix + ConfigContract.KEY_MI_HEALTH_SIMPLIFY_MINE, defaults.miHealthSimplifyMine),

@@ -50,16 +50,19 @@ internal object BilibiliRenderer {
             val baseIconCenterY = (25f - SPACING_DP) * density
             val baseLabelBaseline = (48f + SPACING_DP) * density
             val unselectedColor = if (darkGlass) Color.rgb(205, 203, 210) else Color.rgb(44, 44, 44)
-            labelPaint.textSize = textSize * scaledDensity
-            val groupTop = baseIconCenterY - iconSize / 2f
-            val groupBottom = baseLabelBaseline + labelPaint.fontMetrics.bottom
-            val groupOffsetY = height / 2f - (groupTop + groupBottom) / 2f
-            val iconCenterY = if (iconOnly) height / 2f else baseIconCenterY + groupOffsetY
+            val showCaptions = !iconOnly && feedCollapseLayout?.hidesAllCaptions != true
+            val groupOffsetY = if (showCaptions) {
+                labelPaint.textSize = textSize * scaledDensity
+                val groupTop = baseIconCenterY - iconSize / 2f
+                val groupBottom = baseLabelBaseline + labelPaint.fontMetrics.bottom
+                height / 2f - (groupTop + groupBottom) / 2f
+            } else 0f
+            val iconCenterY = baseIconCenterY + groupOffsetY
             val labelBaseline = baseLabelBaseline + groupOffsetY
             val detached = barLayout
-            if (detached != null && !hideSelectedForOptics) {
+            if (detached != null && detached.actionSize > 0f && !hideSelectedForOptics) {
                 val cx = detached.actionLeft + detached.actionSize / 2f
-                val cy = height / 2f
+                val cy = detached.actionCenterY(height.toFloat())
                 iconPaint.color = if (darkGlass) Color.WHITE else Color.rgb(44, 44, 44)
                 iconPaint.style = Paint.Style.STROKE
                 iconPaint.strokeCap = Paint.Cap.ROUND
@@ -67,7 +70,7 @@ internal object BilibiliRenderer {
                     val save = canvas.save()
                     val scale = 1f + .08f * searchPress
                     canvas.scale(scale, scale, cx, cy)
-                    val d = density * 1.15f
+                    val d = density * 1.15f * (1f - .22f * (feedCollapseLayout?.collapseProgress ?: 0f))
                     iconPaint.strokeWidth = 1.8f * d
                     canvas.drawCircle(cx - 1.25f*d, cy - 1.25f*d, 6.5f*d, iconPaint)
                     canvas.drawLine(cx + 3.4f*d, cy + 3.4f*d, cx + 8.2f*d, cy + 8.2f*d, iconPaint)
@@ -82,8 +85,9 @@ internal object BilibiliRenderer {
             }
             for ((visualIndex, index) in enabledIndices.withIndex()) {
                 if (index !in 0..4) continue
-                val centerX = horizontalPadding + (visualIndex + 0.5f) * slotWidth
-                canvas.save()
+                val centerX = horizontalPadding + (visualIndex + 0.5f) * artworkSlotWidth
+                val savedSlot = beginFeedArtwork(canvas, visualIndex, index, centerX)
+                if (savedSlot < 0) continue
                 canvas.scale(extraScale, extraScale, centerX, height / 2f)
                 if (index == PUBLISH_INDEX) {
                     val half = 20f * density
@@ -98,23 +102,26 @@ internal object BilibiliRenderer {
                     canvas.drawLine(centerX - 7f * density, publishCenterY, centerX + 7f * density, publishCenterY, iconPaint)
                     canvas.drawLine(centerX, publishCenterY - 7f * density, centerX, publishCenterY + 7f * density, iconPaint)
                     iconPaint.style = Paint.Style.FILL
-                    canvas.restore()
+                    canvas.restoreToCount(savedSlot)
                     continue
                 }
                 val pathIndex = if (index < PUBLISH_INDEX) index else index - 1
-                val selected = hideSelectedForOptics
+                val selected = usesSelectedArtwork(index)
                 val path = if (selected) selectedPaths[pathIndex] else normalPaths[pathIndex]
+                val caption = if (showCaptions) labelFraction(index) else 0f
+                val iconY = height / 2f + (iconCenterY - height / 2f) * caption
                 iconPaint.color = if (selected) ACCENT else unselectedColor
                 canvas.save()
-                canvas.translate(centerX - iconSize / 2f, iconCenterY - iconSize / 2f)
+                canvas.translate(centerX - iconSize / 2f, iconY - iconSize / 2f)
                 canvas.scale(iconSize / VIEWPORT, iconSize / VIEWPORT)
                 canvas.drawPath(path, iconPaint)
                 canvas.restore()
-                if (!iconOnly) {
+                if (caption > 0f) {
                     labelPaint.color = if (selected) ACCENT else unselectedColor
+                    labelPaint.alpha = (255f * caption).toInt()
                     canvas.drawText(localizeNavigationLabel(labels[index]), centerX, labelBaseline, labelPaint)
                 }
-                canvas.restore()
+                canvas.restoreToCount(savedSlot)
             }
         }
     }

@@ -143,6 +143,7 @@ internal object MiMarketAdapter : TargetAdapter {
         MiMarketUpgradeGlass.install()
         MiMarketUpgradeRecommendations.install(lpparam.classLoader)
         MiMarketProfileRecommendations.install(lpparam.classLoader)
+        MiMarketFirstRecommendations.install(lpparam.classLoader)
         MiMarketWebInsets.install(lpparam.classLoader)
         installMiMarketNavigationHooks(lpparam, spec)
     }

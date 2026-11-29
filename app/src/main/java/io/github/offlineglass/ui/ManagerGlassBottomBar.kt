@@ -6,7 +6,6 @@ import io.github.offlineglass.hook.setBottomBarSquircle
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -294,7 +293,7 @@ fun ManagerGlassBottomBar(
 ) {
     val liquidOptics = liquidGlassEnabled && !solidBarEnabled
     val density = LocalDensity.current
-    val managerBlurPx = with(density) { blurRadius.dp.toPx() }
+    val managerBlurPx = if (solidBarEnabled) 0f else with(density) { blurRadius.dp.toPx() }
     // Keep sampling in source pixel coordinates. The custom blur DSL snaps its
     // downscaled input to a coarse grid, which shimmers on slowly moving text.
     // HWUI performs its own GPU blur optimization without that manual grid.
@@ -485,20 +484,13 @@ fun ManagerGlassBottomBar(
                         },
                         onDrawSurface = {
                             drawRect(if (solidBarEnabled) containerColor else configuredFill.copy(alpha = configuredAlpha))
-                            if (outlineEnabled && liquidOptics && !solidBarEnabled) {
+                            if (outlineEnabled) {
                                 val light = (baseHighlight().style as BloomStroke).primaryLight.position
                                 panelEdge.draw(this, barShape, isDark,
-                                    (if (isDark) .58f else .75f) * darkBarHighlightStrength, light.x, light.y)
+                                    io.github.offlineglass.rendering.GlassEdgeHighlight.panelLightAlpha(isDark, darkBarHighlightStrength),
+                                    light.x, light.y)
                             }
                         },
-                    )
-                    .then(
-                        if (!liquidOptics && outlineEnabled) Modifier.border(
-                            width = 1.dp,
-                            color = if (isDark) Color.White.copy(alpha = 0.32f)
-                            else Color.Black.copy(alpha = 0.24f),
-                            shape = barShape,
-                        ) else Modifier,
                     )
             )
             Row(
@@ -553,14 +545,12 @@ fun ManagerGlassBottomBar(
                         onDrawSurface = {
                             // Only the hidden source carries its material fill.
                             drawRect(configuredFill.copy(alpha = configuredAlpha))
-                            if (liquidOptics && !solidBarEnabled) {
-                                val strength = io.github.offlineglass.rendering.BottomBarIndicatorStyle.SPECULAR_MIN_ALPHA *
-                                    io.github.offlineglass.rendering.BottomBarIndicatorStyle.HIDDEN_SPECULAR_GAIN *
-                                    pressProgress().coerceIn(0f, 1f)
-                                if (outlineEnabled && pressProgress() > 0f) {
-                                    val light = (pillHighlight().style as BloomStroke).primaryLight.position
-                                    hiddenEdge.draw(this, hiddenShape, isDark, strength * 2f * darkBarHighlightStrength, light.x, light.y)
-                                }
+                            val hiddenProgress = pressProgress()
+                            if (liquidOptics && outlineEnabled && hiddenProgress > .001f) {
+                                val light = (baseHighlight().style as BloomStroke).primaryLight.position
+                                hiddenEdge.draw(this, hiddenShape, isDark,
+                                    io.github.offlineglass.rendering.GlassEdgeHighlight.panelLightAlpha(isDark, darkBarHighlightStrength),
+                                    light.x, light.y, hiddenProgress = hiddenProgress)
                             }
                         },
                     )

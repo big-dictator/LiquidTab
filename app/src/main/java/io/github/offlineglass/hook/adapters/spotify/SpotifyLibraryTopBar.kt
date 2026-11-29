@@ -145,7 +145,8 @@ internal object SpotifyLibraryTopBar {
             if(!active)return
             SpotifyLibraryCompose.maintain(nodes)
             layer.visibility=View.VISIBLE
-            activity.window.statusBarColor=Color.TRANSPARENT;activity.window.isStatusBarContrastEnforced=false
+            if(activity.window.statusBarColor!=Color.TRANSPARENT)activity.window.statusBarColor=Color.TRANSPARENT
+            if(activity.window.isStatusBarContrastEnforced)activity.window.isStatusBarContrastEnforced=false
             suppressProtection();layout()
         }
         private fun suppressProtection() {

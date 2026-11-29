@@ -77,6 +77,7 @@ internal class AppleMusicLibraryDetailsToolbar(
     private val filterOff = drawable("library_details_favorite_filter_off")
     private val filterOn = drawable("library_details_favorite_filter_on")
     private val filterColor = resource("system_blue", "color").takeIf { it != 0 }?.let(context::getColor)
+        ?.let(AppleMusicClassicAccent::tint)
     private val location = IntArray(2)
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f

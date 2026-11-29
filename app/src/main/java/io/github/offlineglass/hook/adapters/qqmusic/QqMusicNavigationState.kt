@@ -33,6 +33,11 @@ internal class QqMusicNavigationState(private val host: GlassHostLayout) : AppNa
     private var recordedScene: java.lang.ref.WeakReference<View>? = null
     private var recordedGeometry = Long.MIN_VALUE
     private var recordedPage = -1
+    private var samplingScene: View? = null
+    private var samplingSources: QqMusicBackdropSources.Sources? = null
+    private val hostVisibleBounds = Rect()
+    private val independentBounds = Rect()
+    private var independentCoversHost = false
     private var videoScrollHideActive = false
 
     private fun sceneGeometry(scene: View): Long {
@@ -50,11 +55,51 @@ internal class QqMusicNavigationState(private val host: GlassHostLayout) : AppNa
 
     // Retain the GPU scene reference, never a bitmap. Android updates its child
     // display lists normally; scrolling pixels stay live without a second sweep.
-    override fun retainHomeBackdrop(selectedIndex: Int): Boolean {
-        val scene = resolveBackdropScene(host) ?: return false
+    override fun canReuseLiveBackdrop(selectedIndex: Int): Boolean {
+        val scene = samplingScene ?: return false
+        if (samplingSources?.descendants != null) return false
         return recordedPage == selectedIndex && recordedScene?.get() === scene &&
             recordedGeometry == sceneGeometry(scene)
     }
+
+    override fun skipLiveBackdrop(selectedIndex: Int): Boolean {
+        val scene = resolveBackdropScene(host)
+        val sources = scene?.let(QqMusicBackdropSources::forScene)
+        val covered = sources?.independent?.let { independent ->
+            independent.isNotEmpty() && host.getGlobalVisibleRect(hostVisibleBounds) && independent.any {
+                it.isShown && it.alpha > 0.001f && it.getGlobalVisibleRect(independentBounds) &&
+                    independentBounds.contains(hostVisibleBounds)
+            }
+        } == true
+        if (scene !== samplingScene || sources !== samplingSources || covered != independentCoversHost) {
+            samplingScene = scene
+            samplingSources = sources
+            independentCoversHost = covered
+            host.invalidateOpticalSceneForAdapter()
+        }
+        // Under a full-coverage compositor view, native siblings behind that
+        // view are not the visible backdrop. Let the real page show through.
+        return covered || scene == null || sources?.descendants?.isEmpty() == true
+    }
+
+    override val backdropSceneViewsAreDescendants = true
+
+    override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View>? =
+        samplingSources?.descendants?.filter { candidate ->
+            if (candidate.width <= 0 || candidate.height <= 0) return@filter false
+            var current: View? = candidate
+            while (current != null && current !== content) {
+                if (current.visibility != View.VISIBLE || current.alpha <= 0.001f) return@filter false
+                current = current.parent as? View
+            }
+            current === content
+        }
+
+    override fun backdropSceneBaseColor(scene: View, fallback: Int): Int =
+        // Excluded compositor content is still drawn beneath us by QQMusic. A
+        // backing colour here would cover it with an opaque white/black strip.
+        if (samplingSources?.descendants != null) android.graphics.Color.TRANSPARENT
+        else (scene.background as? android.graphics.drawable.ColorDrawable)?.color ?: fallback
 
     override fun onLiveBackdropRecorded(selectedIndex: Int) {
         val scene = resolveBackdropScene(host) ?: return
@@ -135,17 +180,17 @@ internal class QqMusicNavigationState(private val host: GlassHostLayout) : AppNa
         source.isClickable = false
         cells(source).forEach { it.isClickable = false }
         val count = cells(source).size
-        val selected = resolveSelectedIndex(source, count)
-        val videoPage = enabled && selected == 1 && QqMusicNativeChrome.navigationPageVisible(source)
+        val nativeSelection = resolveSelectedIndex(source, count)
+        val videoPage = enabled && nativeSelection == 1 && QqMusicNativeChrome.navigationPageVisible(source)
         if (videoPage != videoScrollHideActive) {
             videoScrollHideActive = videoPage
             if (videoPage) this.host.adapterOnScrollStopHidePageEntered(1_500L)
             else this.host.adapterCancelScrollStopHide()
         }
-        contentInsets.update(source, selected.takeIf {
+        contentInsets.update(source, (nativeSelection ?: selected()).takeIf {
             enabled && QqMusicNativeChrome.navigationPageVisible(source) && it in 0..4
         })
-        if (count in 2..7) this.host.updateAdapterSlotCount(count, resolveSelectedIndex(source, count) ?: 0)
+        if (count in 2..7) this.host.updateAdapterSlotCount(count, nativeSelection ?: 0)
     }
 
     override fun onHostFrame(host: View) {
@@ -273,6 +318,8 @@ internal class QqMusicNavigationState(private val host: GlassHostLayout) : AppNa
     }
 
     override fun dispose() {
+        samplingScene = null
+        samplingSources = null
         host.adapterCancelScrollStopHide()
         videoScrollHideActive = false
         recordedScene = null

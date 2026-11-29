@@ -256,7 +256,30 @@ internal class JdNavigationState(private val host: GlassHostLayout) : AppNavigat
         opticalCache.indicatorCombinedDark = dark
     }
 
-    override fun drawHiddenTabsInIndicatorScene(hybridBackdrop: Boolean): Boolean = false
+    override fun drawHiddenTabsInIndicatorScene(hybridBackdrop: Boolean): Boolean =
+        host.config.liquidGlassEnabled
+
+    override fun includeNavigationInIndicatorScene(surfaceActive: Boolean): Boolean = true
+
+    override fun drawForeground(
+        canvas: Canvas,
+        frame: AdapterNavigationFrame,
+        selectionPath: android.graphics.Path,
+        drawSource: () -> Unit,
+    ): Boolean {
+        if (frame.navigationOpticalMix >= 1f && !selectionPath.isEmpty) {
+            val saved = canvas.save()
+            try {
+                canvas.clipOutPath(selectionPath)
+                drawSource()
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+        } else {
+            drawSource()
+        }
+        return true
+    }
 
     override fun opticalBlurNodeNeedsRecord(
         prepared: Boolean, backdrop: Bitmap?, width: Int, height: Int,

@@ -7,9 +7,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage
 import io.github.offlineglass.hook.adapters.amap.AmapAdapter
 import io.github.offlineglass.hook.adapters.hellobike.HelloBikeAdapter
+import io.github.offlineglass.hook.adapters.hongguo.HongguoAdapter
 import io.github.offlineglass.hook.adapters.mi_community.MiCommunityAdapter
 import io.github.offlineglass.hook.adapters.xhs.XhsAdapter
 import io.github.offlineglass.hook.adapters.douyin.DouyinAdapter
@@ -105,6 +107,8 @@ internal interface TargetAdapter {
     fun isFirstVisitPage(source: ViewGroup, index: Int, slots: Int): Boolean = true
     /** Compound accessories may maintain their sibling order as one group. */
     val managesHostSiblingOrder: Boolean get() = false
+    /** Full-window content beneath an app-owned overlay such as a navigation drawer. */
+    fun navigationHostContainer(content: ViewGroup): ViewGroup = content
     val commitSelectionAfterTap: Boolean get() = false
     val skipNavigationSnapshot: Boolean get() = false
     val stagedNavigationSnapshot: Boolean get() = false
@@ -114,6 +118,8 @@ internal interface TargetAdapter {
     val navigationSignatureMaxDepth: Int get() = 5
     val redrawSurfaceAfterNavigationCapture: Boolean get() = false
     val usesCommittedSelection: Boolean get() = false
+    /** Keep the settled compact scene when its only backdrop is a live RenderNode. */
+    val reuseSettledCollapseScene: Boolean get() = false
     val usesContentDarkMode: Boolean get() = false
     val forceLightMode: Boolean get() = false
     val ownsHostNativeChrome: Boolean get() = false
@@ -133,6 +139,9 @@ internal interface TargetAdapter {
     val repeatImmersionRestoreWhileInactive: Boolean get() = false
     val suppressPlatformElevation: Boolean get() = false
     val contentAncestorMaxDepth: Int? get() = null
+    val feedCollapseUsesDwell: Boolean get() = false
+    fun pageFeedCollapseEnabled(config: GlassConfig): Boolean? = null
+    val feedCollapseUsesStructuralScrollTarget: Boolean get() = false
     val sourceParentVisibilityOnly: Boolean get() = false
     val sourceSwapGraceMs: Long get() = 0L
     val panelShadowBlurDp: Float? get() = null
@@ -208,10 +217,8 @@ internal interface TargetAdapter {
     /** Keep artwork in the foreground when using the inset tap contour. */
     val insetTapArtworkForegroundOnly: Boolean get() = false
     val foregroundMaskInsetDp: Float get() = 1f
-    /** Include the lower glass panel's own specular in the upper selection lens. */
+    /** Retain the shared combined selection path when a native hybrid backdrop supplies the scene. */
     val samplesPanelHighlightInIndicator: Boolean get() = true
-    /** Record animated sampled specular separately from the reusable material scene. */
-    val independentSampledIndicatorHighlight: Boolean get() = false
     val pressedIndicatorScale: Float? get() = io.github.offlineglass.rendering.BottomBarIndicatorStyle.PRESS_SCALE
     /** Default-on expansion is unchanged for bottom navigation and ordinary controls. */
     val indicatorInteractionPolicy: io.github.offlineglass.rendering.IndicatorInteractionPolicy
@@ -221,8 +228,6 @@ internal interface TargetAdapter {
     val activeIndicatorDispersion: Float get() = 0.40f
     /** Whole-button feedback; null preserves the navigation panel's width-derived growth. */
     val outerPanelPressScale: Float? get() = null
-    val sampledPanelHighlightWidthDp: Float get() = io.github.offlineglass.rendering.BottomBarIndicatorStyle.SPECULAR_WIDTH_DP
-    val sampledPanelHighlightMinimumAlpha: Float get() = io.github.offlineglass.rendering.BottomBarIndicatorStyle.SPECULAR_MIN_ALPHA
     val requestedFrameRateMax: Float? get() = null
     val continuousFramePump: Boolean get() = false
     val observeWindowTouches: Boolean get() = false
@@ -348,7 +353,30 @@ internal data class AdapterBarLayout(
     val actionHighlightScale: Float = 1f,
     /** Keep the supplied RGB and use the surface slider, including in solid bar mode. */
     val actionFillUsesOnlySurfaceOpacity: Boolean = false,
-)
+    val collapseProgress: Float = 0f,
+    val mainHeight: Float? = null,
+    val expandedMainWidth: Float = mainWidth,
+    val compactMainWidth: Float = mainWidth,
+    val collapsesToIconCircle: Boolean = false,
+    val anchoredMainBottom: Float? = null,
+    val anchoredActionBottom: Float? = null,
+    val mainLeft: Float = 0f,
+    /** Width reference for adapters whose detached action is not a native tab slot. */
+    val indicatorPressSlots: Int? = null,
+) {
+    val mainRight: Float get() = mainLeft + mainWidth
+    val isSettledMainCircle: Boolean get() = collapsesToIconCircle && collapseProgress >= 1f
+    val hidesAllCaptions: Boolean get() = collapsesToIconCircle && collapseProgress >= .5f
+    fun mainBottomY(hostHeight: Float): Float = anchoredMainBottom ?: (hostHeight + (mainHeight ?: hostHeight)) / 2f
+    fun mainCenterY(hostHeight: Float): Float = mainBottomY(hostHeight) - (mainHeight ?: hostHeight) / 2f
+    fun actionBottomY(hostHeight: Float): Float = anchoredActionBottom ?: (hostHeight + actionSize) / 2f
+    fun actionCenterY(hostHeight: Float): Float = actionBottomY(hostHeight) - actionSize / 2f
+    fun containsAction(hostHeight: Float, x: Float, y: Float): Boolean {
+        if (actionSize <= 0f || x < actionLeft || x > actionLeft + actionSize) return false
+        val bottom = actionBottomY(hostHeight)
+        return y in (bottom - actionSize)..bottom
+    }
+}
 
 internal data class AdapterNavigationFrame(
     val context: Context,
@@ -373,7 +401,31 @@ internal data class AdapterNavigationFrame(
     val managerEnglishLabels: Boolean = false,
     val detachedDirectSelection: Boolean = false,
     val topBarTabs: io.github.offlineglass.hook.topbar.TopBarTabLayout? = null,
+    val feedCollapseActive: Boolean = false,
+    val drawSelectedArtworkDirectly: Boolean = false,
 ) {
+    fun usesSelectedArtwork(index: Int): Boolean =
+        hideSelectedForOptics || (drawSelectedArtworkDirectly && index == selectedIndex)
+
+    val feedCollapseLayout get() = barLayout?.takeIf { feedCollapseActive }
+    fun labelFraction(index: Int): Float = io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+        .labelFraction(feedCollapseLayout, index == selectedIndex)
+    val artworkSlotWidth get() = io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+        .artworkSlotWidth(feedCollapseLayout, enabledIndices.size, 4f * density, slotWidth)
+
+    fun beginFeedArtwork(canvas: Canvas, visual: Int, index: Int, centerX: Float): Int =
+        io.github.offlineglass.hook.navigation.EdgeNavigationCollapse.beginArtwork(
+            canvas, feedCollapseLayout, visual, enabledIndices.size, index == selectedIndex,
+            centerX, height / 2f, artworkSlotWidth, 4f * density,
+        )
+
+    inline fun drawFeedArtwork(canvas: Canvas, visual: Int, index: Int, centerX: Float, draw: () -> Unit) {
+        if (!feedCollapseActive) { draw(); return }
+        val save = beginFeedArtwork(canvas, visual, index, centerX)
+        if (save < 0) return
+        try { draw() } finally { canvas.restoreToCount(save) }
+    }
+
     fun channelCenter(index: Int): Float =
         topBarTabs?.takeIf { index in 0 until it.size }?.center(index, width, 4f * density)
             ?: 4f * density + (index + .5f) * slotWidth
@@ -424,6 +476,15 @@ internal interface AppNavigationState {
     fun uniformSlotTouchX(x: Float, hostWidth: Int, padding: Float): Float = x
     /** Optional detached action feedback; zero preserves existing adapters. */
     fun actionButtonPressProgress(): Float = 0f
+    fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? = base
+    val ownsFeedCollapseGeometry: Boolean get() = false
+    fun animatedPanelCornerExtent(): Float? = null
+    fun feedCollapseDwellPage(host: GlassHostLayout): Any? = null
+    fun feedCollapsePage(host: GlassHostLayout): io.github.offlineglass.hook.navigation.FeedCollapsePage? = null
+    fun feedCollapseGestureScene(): View? = null
+    fun feedCollapseCompactLabelWidth(scaledDensity: Float, english: Boolean): Float? = null
+    /** True when the host can draw the active glyph without its caption. */
+    fun feedCircleArtworkReady(): Boolean = true
     /** Animated panel width; default retains the common layout. */
     fun hostPanelWidth(defaultWidth: Int): Int = defaultWidth
     /** Opt-in measured geometry; keeps optics and input in the panel's real coordinates. */
@@ -627,6 +688,8 @@ internal interface AppNavigationState {
     fun refreshNavigationSource(host: View): Boolean = false
     fun backdropSceneBaseColor(scene: View, fallback: Int): Int = android.graphics.Color.TRANSPARENT
     fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? = null
+    /** Native confirmation for adapters that otherwise retain the committed index. */
+    fun confirmCommittedSelection(source: ViewGroup?, slotCount: Int): Int? = null
     fun adjustFloatingActions(host: View, source: ViewGroup?) = Unit
     fun draw(canvas: Canvas, frame: AdapterNavigationFrame) = Unit
     fun logDiagnostic(message: String) = Unit
@@ -665,12 +728,14 @@ internal object TargetAdapterRegistry {
         QqMusicAdapter,
         SpotifyAdapter,
         AppleMusicAdapter,
+        io.github.offlineglass.hook.adapters.apple_classical.AppleClassicalAdapter,
         DouyinAdapter,
         io.github.offlineglass.hook.adapters.tiktok.TikTokAdapter,
         NeteaseAdapter,
         PddAdapter,
         AmapAdapter,
         HelloBikeAdapter,
+        HongguoAdapter,
         MiCommunityAdapter,
         XhsAdapter,
         BilibiliAdapter,

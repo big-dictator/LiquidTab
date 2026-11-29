@@ -88,6 +88,12 @@ internal class XhsTopBarRow(
         initialized = false
     }
 
+    fun showSearch(show: Boolean) {
+        val visibility = if (show) VISIBLE else GONE
+        if (controls[3].visibility != visibility) controls[3].visibility = visibility
+        glass[3]?.let { if (it.visibility != visibility) it.visibility = visibility }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
     }
@@ -101,15 +107,18 @@ internal class XhsTopBarRow(
         val density = resources.displayMetrics.density
         val gap = (7f * density).roundToInt()
         val button = minOf(height, (width - 2 * gap - 1).coerceAtLeast(0) / 2)
-        val available = (width - 2 * button - 2 * gap).coerceAtLeast(1)
+        val showSearch = controls[3].visibility == VISIBLE
+        val trailingWidth = if (showSearch) button + gap else 0
+        val fixedWidth = button + gap + trailingWidth
+        val available = (width - fixedWidth).coerceAtLeast(1)
         val extraGap = (gap * channelAlpha).roundToInt().coerceAtMost(available - 1)
         val actionWidth = channelWidth.roundToInt().coerceIn(0, available - extraGap - 1)
         val heightSpec = MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
         tabs.measure(MeasureSpec.makeMeasureSpec(available - actionWidth - extraGap, MeasureSpec.AT_MOST), heightSpec)
-        val total = 2 * button + 2 * gap + tabs.measuredWidth + actionWidth + extraGap
+        val total = fixedWidth + tabs.measuredWidth + actionWidth + extraGap
         val start = (width - total) / 2
         val tabStart = start + button + gap
-        val channelStart = tabStart + tabs.measuredWidth + gap
+        val channelStart = tabStart + tabs.measuredWidth + if (showSearch) gap else extraGap
         val shown = actionWidth > 0 && channelAlpha > 0f
         channel.alpha = channelAlpha
         glass[2]?.alpha = channelAlpha
@@ -119,7 +128,7 @@ internal class XhsTopBarRow(
         place(0, start, button, heightSpec)
         place(1, tabStart, tabs.measuredWidth, heightSpec)
         if (shown) place(2, channelStart, actionWidth, heightSpec)
-        place(3, channelStart + actionWidth + extraGap, button, heightSpec)
+        if (showSearch) place(3, channelStart + actionWidth + extraGap, button, heightSpec)
     }
 
     private fun place(index: Int, start: Int, childWidth: Int, heightSpec: Int) {

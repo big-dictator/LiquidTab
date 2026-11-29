@@ -1,0 +1,40 @@
+#include <dlfcn.h>
+#include <link.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "scene_menu_background.generated.h"
+extern "C" {
+__attribute__((visibility("hidden"))) uint64_t menu_scene_default=0,menu_scene_actual=0,menu_scene_config=0,menu_scene_valid=0,menu_scene_samples=0;
+__attribute__((visibility("hidden"))) void *menu_scene_params_resume,*menu_scene_observe_resume;
+void menu_scene_params_hook();void menu_scene_observe_hook();
+}
+static uintptr_t dart;static unsigned matches;static bool ready,enabled;
+static int modules(dl_phdr_info*i,size_t,void*){if(i->dlpi_name&&strstr(i->dlpi_name,"/libapp.so")){dart=i->dlpi_addr;++matches;}return 0;}
+struct Patch{uintptr_t offset;void*hook;void**resume;uint32_t saved;unsigned char*relay;};
+static Patch patches[]={{kShortcutSceneRadius,(void*)menu_scene_params_hook,&menu_scene_params_resume},{kSceneRadiusObserve,(void*)menu_scene_observe_hook,&menu_scene_observe_resume}};
+static void jump(unsigned char*p,void*t){const uint32_t words[]={0x58000051,0xd61f0220};memcpy(p,words,8);memcpy(p+8,&t,8);}
+__attribute__((constructor)) static void prepare(){
+ char name[128]{};FILE*f=fopen("/proc/self/cmdline","r");if(!f)return;fread(name,1,127,f);fclose(f);if(strcmp(name,"com.miui.home"))return;
+ dl_iterate_phdr(modules,nullptr);if(matches!=1)return;
+ if(memcmp((void*)(dart+kShortcutSceneRadius),kShortcutSceneRadiusBytes,24)||memcmp((void*)(dart+kSceneRadiusObserve),kSceneRadiusObserveBytes,24))return;
+ for(auto&p:patches)memcpy(&p.saved,(void*)(dart+p.offset),4);ready=true;
+}
+extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_bridge_target(){return ready?dart+kShortcutSceneRadius:0;}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){return (__atomic_load_n(&menu_scene_samples,__ATOMIC_RELAXED)<<8)|(ready?1:0)|(enabled?2:0);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_metrics(){
+ uint64_t a=__atomic_load_n(&menu_scene_default,__ATOMIC_ACQUIRE),b=__atomic_load_n(&menu_scene_actual,__ATOMIC_ACQUIRE);double original,actual;memcpy(&original,&a,8);memcpy(&actual,&b,8);
+ return (uint64_t(original*100+.5)<<32)|uint64_t(actual*100+.5);
+}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_menu_blur(uint64_t centi){if(centi>10000)return 0;double dp=double(centi)/100;uint64_t bits;memcpy(&bits,&dp,8);__atomic_store_n(&menu_scene_config,bits,__ATOMIC_RELEASE);__atomic_store_n(&menu_scene_valid,1,__ATOMIC_RELEASE);return 1;}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_set_enabled(int on){
+ if(!ready)return 0;if(!on)enabled=false;size_t page=getpagesize();
+ for(auto&p:patches){auto*t=(unsigned char*)(dart+p.offset);uintptr_t low=(uintptr_t)t&~(page-1);
+  if(on&&!p.relay){for(uintptr_t delta=page;delta<0x7f00000&&!p.relay;delta+=page)for(int side=0;side<2;side++){
+   void*m=mmap((void*)(side?low-delta:low+delta),page,3,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);if(m!=MAP_FAILED){p.relay=(unsigned char*)m;break;}}
+   if(!p.relay)return 0;jump(p.relay,p.hook);memcpy(p.relay+32,&p.saved,4);jump(p.relay+36,t+4);__builtin___clear_cache((char*)p.relay,(char*)p.relay+64);if(mprotect(p.relay,page,5))return 0;*p.resume=p.relay+32;}
+  if(mprotect((void*)low,page,7))return 0;uint32_t word=on?0x14000000|(((p.relay-t)>>2)&0x3ffffff):p.saved;__atomic_store_n((uint32_t*)t,word,__ATOMIC_RELEASE);__builtin___clear_cache((char*)t,(char*)t+4);if(mprotect((void*)low,page,5))return 0;
+ }enabled=on!=0;return mi_home_bridge_status();
+}

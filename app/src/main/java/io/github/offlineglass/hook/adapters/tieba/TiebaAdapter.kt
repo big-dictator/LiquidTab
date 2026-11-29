@@ -35,6 +35,8 @@ internal object TiebaAdapter : TargetAdapter {
     override val foregroundMaskInsetDp = 0f
     override val suppressPlatformElevation = true
     override val ownsNavigationSnapshotCapturePolicy = true
+    override val stagedNavigationSnapshot = true
+    override val supportsScheduledNavigationSnapshotRefresh = true
     override fun barLayout(config: GlassConfig, width: Int, height: Int, density: Float, slots: Int): AdapterBarLayout? {
         val gap = 12f * density
         if (!config.detachedPublish || !config.isTiebaPublishVisible() || slots != 5 ||

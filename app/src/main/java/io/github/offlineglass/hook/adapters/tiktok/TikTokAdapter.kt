@@ -11,6 +11,7 @@ import io.github.offlineglass.targets.TargetSpec
 /** Native five-cell rows verified in 47.0.3 and 47.1.4. */
 internal object TikTokAdapter : TargetAdapter {
     override val key = "tiktok"
+    override val feedCollapseUsesDwell = true
     override val supportsNativeEnglishLocale = true
     // As in Bilibili, the renderer owns each panel's shadow. The platform
     // outline covers the full host, including the detached action and gap.

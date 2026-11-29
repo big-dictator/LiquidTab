@@ -13,23 +13,35 @@ import io.github.offlineglass.targets.TargetSpec
 internal object DouyinAdapter : TargetAdapter {
     override fun installBootstrapHooks(param: io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage.LoadPackageParam) {
         DouyinStartupCompatibility.install(param)
+        if (param.processName == param.packageName) {
+            DouyinTopBar.install(param.classLoader)
+            DouyinCommentLayoutHooks.install(param.classLoader)
+        }
     }
     private var layoutCache: io.github.offlineglass.hook.adapters.AdapterBarLayout? = null
     private var layoutWidth = 0
     private var layoutHeight = 0
     private var layoutDensity = 0f
+    private var layoutAction = -1
+    private var layoutMask = -1
     override fun barLayout(config: io.github.offlineglass.config.GlassConfig, width: Int, height: Int, density: Float, slots: Int): io.github.offlineglass.hook.adapters.AdapterBarLayout? {
-        if (!config.detachedPublish || slots != 5 || width <= height || height <= 0 || config.hiddenMask and (1 shl 2) != 0) return null
-        if (layoutWidth != width || layoutHeight != height || layoutDensity != density || layoutCache == null) {
+        val search = config.douyinTopBar && config.douyinDetachedSearch
+        if (slots != 5 || height <= 0 || width <= height + 12f * density) return null
+        if (!search && (!config.detachedPublish || config.hiddenMask and 4 != 0)) return null
+        val action = if (search) DouyinTopBar.SEARCH_INDEX else 2
+        val indices = (0 until slots).filter { it != action && config.hiddenMask and (1 shl it) == 0 }
+        if (indices.isEmpty()) return null
+        if (layoutWidth != width || layoutHeight != height || layoutDensity != density || layoutAction != action || layoutMask != config.hiddenMask || layoutCache == null) {
             val gap = 12f * density
             val actionLeft = width - height.toFloat()
             layoutCache = io.github.offlineglass.hook.adapters.AdapterBarLayout(
-                mainWidth = (actionLeft - gap).coerceAtLeast(height.toFloat()),
-                actionLeft = actionLeft, actionSize = height.toFloat(), actionIndex = 2,
-                navigationIndices = listOf(0, 1, 3, 4),
+                mainWidth = actionLeft - gap,
+                actionLeft = actionLeft, actionSize = height.toFloat(), actionIndex = action,
+                navigationIndices = indices,
                 localActionOptics = true, localMainOptics = true,
             )
             layoutWidth = width; layoutHeight = height; layoutDensity = density
+            layoutAction = action; layoutMask = config.hiddenMask
         }
         return layoutCache
     }
@@ -50,11 +62,18 @@ internal object DouyinAdapter : TargetAdapter {
         DouyinPlayerTextureHooks.install(lpparam)
     }
     override val key = "douyin"
+    override fun pageFeedCollapseEnabled(config: io.github.offlineglass.config.GlassConfig) =
+        config.feedScrollCollapse
     override val acceptsVersionedStartupPreferences = true
     override fun onConfigurationReady(context: android.content.Context,
         param: io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage.LoadPackageParam) {
         DouyinPlayerTextureHooks.prepare(context)
-        if (param.processName == param.packageName) DouyinSplashHooks.prepare(context)
+        if (param.processName == param.packageName) {
+            DouyinSplashHooks.prepare(context)
+            (context as? android.app.Activity)?.window?.decorView?.let { root ->
+                root.post { DouyinTopBar.recoverAttachedRow(root) }
+            }
+        }
         val snapshot = io.github.offlineglass.hook.HookConfigReader.startupSnapshot(param.packageName) ?: return
         runCatching {
             java.io.File(context.getExternalFilesDir(null), "dy_startup_config_status.txt").writeText(
@@ -87,6 +106,7 @@ internal object DouyinAdapter : TargetAdapter {
     override val forceCompositorFrames = true
     override val restingOpticalMix = 0.86f
     override val hasPerFrameScene = true
+    override val updatesSceneDuringTapTransition = true
     override val sceneVisibilityAnimation = true
     override fun createNavigationState(context: android.content.Context): AppNavigationState =
         DouyinNavigationState(context)

@@ -21,7 +21,7 @@ internal class MiHealthTitleStyle {
         val now = android.os.SystemClock.uptimeMillis()
         if (selected != page || header?.get() !== nativeHeader || now - lastProbe >= 600L) {
             page = selected; header = nativeHeader?.let(::WeakReference); lastProbe = now
-            val found = if (selected == 1 && reactTitle != null) listOf(reactTitle) else {
+            val found = if (selected in 0..1 && reactTitle != null) listOf(reactTitle) else {
                 val scope = nativeHeader?.let { root ->
                     // fragment_data_v2 and device_tab_parent_v4 both use
                     // HomeHeaderTabTitleView / layout_home_header_tab.

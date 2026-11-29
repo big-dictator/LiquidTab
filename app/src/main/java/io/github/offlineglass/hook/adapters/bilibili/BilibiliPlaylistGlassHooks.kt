@@ -290,6 +290,18 @@ internal object BilibiliPlaylistGlassHooks {
             val radius = h / 2f; val pad = NativeBackdropBlur.padding(minOf(config.blurRadius, 8f) * dp, 28f * dp * config.refractionPaddingScale).toInt()
             val width = w + 2 * pad; val height = h + 2 * pad
             rect.set(0f, 0f, w.toFloat(), h.toFloat()); path.setBottomBarSquircle(rect, radius, -1f)
+            if (config.solidBarEnabled) {
+                if (node.hasDisplayList()) node.discardDisplayList()
+                if (ambient.hasDisplayList()) {
+                    ambient.discardDisplayList()
+                    key = ""
+                    invalidateShadow()
+                }
+                PostureGlass.track(host, false)
+                io.github.offlineglass.rendering.FlatGlassSurface.draw(canvas, path, paint,
+                    if (dark) Color.rgb(32, 32, 35) else Color.WHITE, dark, dp, config.outlineEnabled)
+                return
+            }
             PostureGlass.sync(lens, host, config.postureEffectsEnabled && config.liquidGlassEnabled && !config.solidBarEnabled,
                 config.liquidViscosity, config.flowHorizontalStrength, config.flowVerticalStrength)
             val geometry = "$width:$height:$dark:${config.hashCode()}"
@@ -325,14 +337,8 @@ internal object BilibiliPlaylistGlassHooks {
             paint.shader = null; paint.style = Paint.Style.FILL
             paint.color = if (config.solidBarEnabled) (if (dark) 0xFF202023.toInt() else Color.WHITE) else (if (dark) 0x70202023 else 0x80FFFFFF.toInt())
             canvas.drawPath(path, paint)
-            if (config.liquidGlassEnabled && !config.solidBarEnabled) {
-                if (config.outlineEnabled) glassEdge.draw(canvas, path, dp, dark, (if (dark) .42f else .6f) * 2f * config.darkBarHighlightStrength)
-            } else {
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = .7f * dp
-                paint.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0x90FFFFFF.toInt(), 0x15FFFFFF, 0x55FFFFFF), null, Shader.TileMode.CLAMP)
-                canvas.drawPath(path, paint); paint.shader = null; paint.style = Paint.Style.FILL
-            }
-            if (flash > 0f) { paint.color = Color.argb((flash * 65).toInt(), 255, 255, 255); canvas.drawPath(path, paint) }
+            if (config.outlineEnabled) glassEdge.draw(canvas, path, dp, dark, (if (dark) .42f else .6f) * 2f * config.darkBarHighlightStrength)
+            if (config.liquidGlassEnabled && flash > 0f) { paint.color = Color.argb((flash * 65).toInt(), 255, 255, 255); canvas.drawPath(path, paint) }
         }
         fun shadow(canvas: Canvas, root: View) {
             if (!host.isShown || !ambient.hasDisplayList()) return

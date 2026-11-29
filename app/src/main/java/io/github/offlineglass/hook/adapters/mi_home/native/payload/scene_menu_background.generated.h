@@ -1,0 +1,44 @@
+#pragma once
+#include <stdint.h>
+#define HOME_BACKDROP_DIM_SPILL -8
+static constexpr long kBackdropColordimSpill=-112;
+static constexpr long kBackdropColorcontextSpill=-32;
+static constexpr long kBackdropColorcontrollerField=19;
+static constexpr long kBackdropColormodeField=39;
+static constexpr long kBackdropColormodePool=510976;
+static constexpr long kBackdropColorcolorCid=9429;
+static constexpr long kBackdropColorcolorTag=38621980;
+static constexpr long kBackdropColorvisibilityCid=8428;
+static constexpr long kBackdropColorcolorSpacePool=51696;
+static constexpr long kBackdropColorcoloredTag=32465436;
+static constexpr long kBackdropColorignoreTag=32490012;
+static constexpr long kBackdropColorexpandTag=32555548;
+static constexpr long kBackdropColorexpandPool=485232;
+static constexpr uintptr_t kBackdropWrapFirst=0x11ddf20;
+static constexpr unsigned char kBackdropWrapFirstBytes[]={239,3,29,170,253,121,193,168,192,3,95,214,102,127,76,249,101,171,65,145,165,36,71,249};
+static constexpr uintptr_t kBackdropWrapSecond=0x11de1c8;
+static constexpr unsigned char kBackdropWrapSecondBytes[]={239,3,29,170,253,121,193,168,192,3,95,214,128,144,41,148,127,144,41,148,253,121,191,169};
+static constexpr uintptr_t kBackdropVisibleFirst=0x11ddce8;
+static constexpr unsigned char kBackdropVisibleFirstBytes[]={161,131,95,248,160,3,30,248,114,199,24,148,161,3,95,248,160,131,26,248,111,199,24,148};
+static constexpr uintptr_t kBackdropVisibleSecond=0x11ddf94;
+static constexpr unsigned char kBackdropVisibleSecondBytes[]={161,131,95,248,160,131,31,248,199,198,24,148,161,3,95,248,160,131,26,248,196,198,24,148};
+static constexpr uintptr_t kBackdropDimColorFirst=0x11ddc04;
+static constexpr unsigned char kBackdropDimColorFirstBytes[]={227,3,0,170,160,3,94,248,163,131,31,248,1,240,64,184,33,128,28,139,162,131,93,248};
+static constexpr uintptr_t kBackdropDimColorSecond=0x11ddc24;
+static constexpr unsigned char kBackdropDimColorSecondBytes[]={162,131,95,248,99,171,65,145,99,132,71,249,160,3,31,248,53,139,41,148,225,3,22,170};
+static constexpr uintptr_t kLauncherBackdropVisible=0x11dda18;
+static constexpr unsigned char kLauncherBackdropVisibleBytes[]={2,194,145,154,163,3,94,248,162,131,28,248,100,240,64,184,132,128,28,139,133,176,65,184};
+static constexpr uintptr_t kShortcutSceneRadius=0x1780248;
+static constexpr unsigned char kShortcutSceneRadiusBytes[]={0,112,0,252,0,16,110,30,0,240,0,252,113,163,64,145,32,58,68,253,0,112,1,252};
+static constexpr uintptr_t kSceneRadiusObserve=0xeb2b00;
+static constexpr unsigned char kSceneRadiusObserveBytes[]={160,3,31,252,32,240,66,184,0,128,28,139,225,3,0,170,160,131,31,248,44,163,249,151};
+static constexpr uintptr_t kShortcutSceneDim=0x1780250;
+static constexpr unsigned char kShortcutSceneDimBytes[]={0,240,0,252,113,163,64,145,32,58,68,253,0,112,1,252,113,35,64,145,32,106,65,253};
+static constexpr uintptr_t kShortcutSceneScale=0x178025c;
+static constexpr unsigned char kShortcutSceneScaleBytes[]={0,112,1,252,113,35,64,145,32,106,65,253,0,240,1,252,113,51,64,145,32,86,68,253};
+static constexpr uintptr_t kShortcutAnimateFirst=0x1780fa8;
+static constexpr unsigned char kShortcutAnimateFirstBytes[]={197,130,0,145,100,195,66,145,132,140,68,249,39,248,255,151,127,2,0,20,97,48,65,184};
+static constexpr uintptr_t kShortcutAnimateSecond=0x1781154;
+static constexpr unsigned char kShortcutAnimateSecondBytes[]={197,130,0,145,100,195,66,145,132,140,68,249,188,247,255,151,20,2,0,20,97,195,66,145};
+static constexpr uintptr_t kShortcutAnimateCapability=0x177eda8;
+static constexpr unsigned char kShortcutAnimateCapabilityBytes[]={197,194,0,145,100,95,67,249,168,0,0,148,224,3,22,170,239,3,29,170,253,121,193,168};

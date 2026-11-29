@@ -20,6 +20,7 @@ internal object ChatGptLiveConfig {
                 val bundle = intent?.extras ?: return
                 if (bundle.getString(ConfigContract.KEY_PACKAGE) != "com.openai.chatgpt") return
                 HookConfigReader.acceptPushedConfig("com.openai.chatgpt", GlassConfig.fromBundle(bundle),
+                    transient = bundle.getBoolean(ConfigContract.KEY_TRANSIENT_PREVIEW, false),
                     revision = bundle.getLong(ConfigContract.KEY_REVISION, -1L))
                 ChatGptComposerGlass.refreshConfig()
             }

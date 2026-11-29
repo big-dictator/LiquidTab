@@ -280,13 +280,7 @@ internal class BilibiliStoryDanmakuGlass(private val activity: Activity, private
                 canvas.drawRenderNode(node); canvas.restoreToCount(saved)
             }
             paint.style = Paint.Style.FILL; paint.color = if (config.solidBarEnabled) 0xFF1C1C20.toInt() else 0x251C1C20; canvas.drawPath(path, paint)
-            if (config.liquidGlassEnabled && !config.solidBarEnabled) {
-                if (config.outlineEnabled) glassEdge.draw(canvas, path, dp, true, .84f * config.darkBarHighlightStrength)
-            } else {
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = .7f * dp
-            paint.shader = rim
-            canvas.drawPath(path, paint); paint.shader = null; paint.style = Paint.Style.FILL
-            }
+            if (config.outlineEnabled) glassEdge.draw(canvas, path, dp, true, .84f * config.darkBarHighlightStrength)
         }
         fun exclude(canvas: Canvas) {
             if (!owner.isShown) return

@@ -32,6 +32,17 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
     }
     override fun shouldQueueOpticalRenderFromUi(animating: Boolean) = true
     private val pageLayout = TikTokPageLayout()
+    private data class DwellPage(val tab: Int, val viewport: View?, val channel: String?, val seconds: Int)
+
+    override fun feedCollapseDwellPage(host: io.github.offlineglass.hook.GlassHostLayout): Any? {
+        val root = host.rootView
+        if (!hostPageAllowsNavigation(host, root)) return null
+        val tab = host.adapterSelectedIndex
+        val seconds = host.config.douyinCollapseSeconds
+        if (tab !in 0..1) return DwellPage(tab, null, null, seconds)
+        val viewport = TikTokFeedVisibility.viewport(root) ?: return null
+        return DwellPage(tab, viewport, if (tab == 0) TikTokTopBar.activeChannel(root) else null, seconds)
+    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val actionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -361,10 +372,10 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
         with(frame) {
             val snapshot = cells
             text.textSize = textSize * scaledDensity
-            barLayout?.let { layout ->
+            barLayout?.takeIf { it.actionIndex == 2 && it.actionSize > 0f }?.let { layout ->
                 if (!hideSelectedForOptics) {
                     val cx = layout.actionLeft + layout.actionSize / 2f
-                    val cy = height / 2f
+                    val cy = layout.actionCenterY(height.toFloat())
                     // The shared local-action surface owns blur/refraction;
                     // this foreground contributes only the fixed white plus.
                     actionPaint.style = Paint.Style.STROKE
@@ -379,8 +390,9 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
                 if (i !in snapshot.indices) continue
                 if (barLayout?.actionIndex == i) continue
                 val cell = snapshot[i]
-                val x = 4f * density + (visualIndex + .5f) * slotWidth
-                val save = canvas.save()
+                val x = 4f * density + (visualIndex + .5f) * artworkSlotWidth
+                val save = beginFeedArtwork(canvas, visualIndex, i, x)
+                if (save < 0) continue
                 canvas.scale(extraScale, extraScale, x, height / 2f)
                 val originalIconHeight = 27f * density * iconScale
                 val iconHeight = (if (i == 2) 40f * density * iconScale else originalIconHeight * 1.32f)
@@ -389,7 +401,9 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
                 // enlarged icon/text block instead of two fixed percentages.
                 val gap = (height * .78f + metrics.ascent - (height * .32f + originalIconHeight / 2f)) * .5f
                 val blockTop = (height - iconHeight - gap - (metrics.descent - metrics.ascent)) / 2f
-                val iconY = if (i == 2 || iconOnly) height / 2f else blockTop + iconHeight / 2f
+                val labelVisibility = labelFraction(i)
+                val iconY = if (i == 2 || iconOnly) height / 2f else
+                    height / 2f + (blockTop + iconHeight / 2f - height / 2f) * labelVisibility
                 val baseline = blockTop + iconHeight + gap - metrics.ascent
                 cell.icon?.let { bitmap ->
                     val h = iconHeight
@@ -402,6 +416,7 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
                 }
                 if (i != 2 && !iconOnly) {
                     text.color = cell.color
+                    text.alpha = (Color.alpha(cell.color) * labelVisibility).toInt()
                     canvas.drawText(frame.localizeNavigationLabel(cell.label), x, baseline, text)
                 }
                 if (cell.badge != null || cell.dot) {

@@ -1,0 +1,556 @@
+// Phone Dock experiment. Kyant supplies optics; native PassBlur supplies pixels.
+// No icons, input handlers, whole-screen capture or per-frame tree scans.
+#include <android/log.h>
+#include <dlfcn.h>
+#include <link.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include <math.h>
+#include <initializer_list>
+#include "kyant_engine.generated.h"
+#include "semantic_contract.h"
+#include "interaction_state.h"
+#include "interaction_engine_v43.generated.h"
+#include "native_shape.h"
+#include "native_readback.generated.h"
+#include "owned_relay_pool.h"
+#include "kyant_shader_v62.generated.h"
+extern "C" void mi_home_save_layer_hook();
+extern "C" void mi_home_hyper_material_hook();
+extern "C" {
+__attribute__((visibility("hidden"))) void* mi_home_save_layer_original=nullptr;
+__attribute__((visibility("hidden"))) void* mi_home_hyper_material_original=nullptr;
+}
+static uintptr_t engine;
+static unsigned matches;
+static bool ready,enabled,failed;
+static uint64_t paints,created;
+static unsigned diagnostics;
+static uint64_t source_updates,source_generation;
+static thread_local uint64_t last_generation=~uint64_t(0);
+extern "C" void mi_home_clip_hook();
+extern "C" {__attribute__((visibility("hidden"))) void* mi_home_clip_original=nullptr;}
+static uint64_t (*source_status)();
+static int (*copy_bindings)(home_semantics::Snapshot*);
+static int (*filter_role)(void*);
+static int (*copy_interactions)(home_interactions::State*);
+static thread_local home_interactions::State interaction;
+static thread_local home_semantics::Snapshot semantic;
+static void* program;
+static void* owned_stage;
+struct Pair {void* object;void* control;};
+static thread_local Pair native_backdrop{}, texture_input{};
+static thread_local void* native_state;
+extern "C" void mi_home_runtime_hook();
+extern "C" {__attribute__((visibility("hidden"))) void* mi_home_runtime_original=nullptr;}
+template<class T> static T& at(void* p,size_t n){return *reinterpret_cast<T*>(static_cast<unsigned char*>(p)+n);}
+static void* zero(size_t n){return calloc(1,n);}
+static void log(const char* event){__android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","%s",event);}
+static uint16_t field(unsigned char* t,int index){auto* v=t-*reinterpret_cast<int32_t*>(t);int o=4+index*2;return o<*reinterpret_cast<uint16_t*>(v)?*reinterpret_cast<uint16_t*>(v+o):0;}
+static unsigned char* indirect(unsigned char* t,int index){int o=field(t,index);if(!o)return nullptr;auto* p=t+o;return p+*reinterpret_cast<uint32_t*>(p);}
+static int find_engine(dl_phdr_info* info,size_t,void*){
+ if(info->dlpi_name&&strstr(info->dlpi_name,"/libhyper_os_flutter.so")){engine=info->dlpi_addr;++matches;}return 0;
+}
+static bool init_program(){
+ auto* blob=static_cast<unsigned char*>(zero(sizeof(kHomeKyantShader)));if(!blob)return false;
+ memcpy(blob,kHomeKyantShader,sizeof(kHomeKyantShader));
+ auto* stage_table=indirect(blob+*reinterpret_cast<uint32_t*>(blob),4);if(!stage_table)return false;
+ void* mapping=zero(64),*mapping_ref=zero(16),*stage=zero(1024),*effect=zero(32);
+ if(!mapping||!mapping_ref||!stage||!effect)return false;
+ at<uintptr_t>(mapping,0)=engine+kVtMapping;
+ at<void*>(mapping,8)=blob;at<uint64_t>(mapping,16)=sizeof(kHomeKyantShader);
+ at<void*>(mapping_ref,0)=mapping;
+ reinterpret_cast<void(*)(void*,void*,void*)>(engine+kEngineRuntimeStage)(stage,stage_table,mapping_ref);
+ at<uintptr_t>(effect,0)=engine+kVtRuntimeEffect;at<int32_t>(effect,8)=1;at<void*>(effect,16)=stage;
+ owned_stage=stage;
+ program=zero(64);if(!program)return false;at<void*>(program,48)=effect;
+ return true;
+}
+struct Material {
+ void* original;void* filter;void* composed_filter;float* uniforms;
+ uint64_t layer;int owner;bool dock,shape_ready,search,interaction,menu;
+ float local_width,local_height;home_shape::Radii radii;
+ bool offscreen,full_scene,live;void* canvas;uint64_t used;Pair runtime_owner,composed_owner;Pair canonical;Pair offscreen_input;float input_matrix[16];
+ float scene_frame[4],scene_scale;float frame[4],owner_bounds[4],world[4],world_scale,world_radius[4],optical_scale;
+
+};
+struct SceneChecks {uint64_t owned_calls,owned_false,owned_true,last_flags,last_window,other_calls;};static SceneChecks scene_checks;
+extern "C" {__attribute__((visibility("hidden"))) void* mi_home_readback_original=nullptr;}
+extern "C" __attribute__((visibility("hidden"))) bool mi_home_observe_native_readback(void* filter){
+ bool native=reinterpret_cast<bool(*)(void*)>(mi_home_readback_original)(filter);
+ if(enabled&&filter&&at<uintptr_t>(filter,0)==engine+kVtGlassFilter&&filter_role&&filter_role(filter)==1){
+  __atomic_add_fetch(&scene_checks.owned_calls,1,__ATOMIC_RELAXED);__atomic_add_fetch(native?&scene_checks.owned_true:&scene_checks.owned_false,1,__ATOMIC_RELAXED);
+  __atomic_store_n(&scene_checks.last_flags,at<uint32_t>(filter,52),__ATOMIC_RELAXED);__atomic_store_n(&scene_checks.last_window,at<uint8_t>(filter,56),__ATOMIC_RELAXED);
+  return native;
+ }else __atomic_add_fetch(&scene_checks.other_calls,1,__ATOMIC_RELAXED);
+ return native;
+}
+static thread_local Material cache[128]{};
+static thread_local unsigned cache_size;static thread_local uint64_t cache_clock;
+static uint64_t cache_recycles,cache_rejections;
+static uint64_t moving_hits;
+static void* find_blur(void* p,int depth=0){
+ if(!p||depth>8)return nullptr;
+ uintptr_t vt=at<uintptr_t>(p,0);
+ if(vt==engine+kVtBlurFilter||vt==engine+kVtGlassFilter||vt==engine+kVtClassicBlurRect||vt==engine+kVtBlurRect)return p;
+ if(vt!=engine+kVtComposeFilter)return nullptr;
+ if(void* a=find_blur(at<void*>(p,40),depth+1))return a;
+ return find_blur(at<void*>(p,56),depth+1);
+}
+static thread_local uint64_t source_frame_id;
+static thread_local float source_owner_frame[4],source_glass_frame[4],source_frame_scale;
+static bool equal_bounds(const float*a,const float*b){for(unsigned i=0;i<4;i++)if(fabsf(a[i]-b[i])>2)return false;return true;}
+
+extern "C" void mi_home_copy_native_filter(Pair*,void*,uintptr_t);
+static bool make_material(Material& result,void* original){
+ void* native_blur=find_blur(original);if(!native_blur)return false;
+ void* data=zero(kHomeUniformBytes),*meta=zero(48),*samplers=zero(32),*shader=zero(96),*holder=zero(72);
+ if(!data||!meta||!samplers||!shader||!holder)return false;
+ at<void*>(meta,32)=data;at<uint64_t>(meta,40)=kHomeUniformBytes;
+ at<void*>(shader,48)=program;at<void*>(shader,56)=meta;
+ at<void*>(shader,64)=samplers;
+ at<unsigned char*>(shader,72)=static_cast<unsigned char*>(samplers)+32;
+ at<unsigned char*>(shader,80)=static_cast<unsigned char*>(samplers)+32;
+ reinterpret_cast<void(*)(void*,void*)>(engine+kEngineInitShader)(holder,shader);
+ void* runtime=at<void*>(holder,48);
+ if(!runtime||at<uintptr_t>(runtime,0)!=engine+kVtRuntimeFilter)return false;
+ float* uniforms=at<float*>(at<void*>(runtime,72),0);
+ if(!uniforms)return false;
+ uniforms[kHome_canvasSize]=semantic.viewport[0];uniforms[kHome_canvasSize+1]=semantic.viewport[1];
+ uniforms[kHome_depthEffect]=.2f;uniforms[kHome_tintStrength]=.08f;uniforms[kHome_nativeClipInfo+3]=-1;
+ result.runtime_owner=at<Pair>(holder,48);
+ result.original=original;result.filter=runtime;result.uniforms=uniforms;
+ if(result.menu&&at<uintptr_t>(original,0)!=engine+kVtGlassFilter){
+  void* input=find_blur(original);if(!input)return false;
+  Pair retained{};uintptr_t shared=reinterpret_cast<uintptr_t>(at<void*>(at<void*>(input,0),16));mi_home_copy_native_filter(&retained,input,shared);
+  alignas(16) unsigned char outer[72]{},inner[72]{},combined[72]{};
+  at<Pair>(outer,48)=at<Pair>(holder,48);at<Pair>(inner,48)=retained;
+  reinterpret_cast<void(*)(void*,void*,void*)>(engine+kEngineInitCompose)(combined,outer,inner);
+  result.composed_owner=at<Pair>(combined,48);result.composed_filter=result.composed_owner.object;
+  if(retained.control)reinterpret_cast<void(*)(void*)>(engine+kEngineReleaseTexture)(&retained);
+  if(!result.composed_filter||at<uintptr_t>(result.composed_filter,0)!=engine+kVtComposeFilter)return false;
+  void*a=at<void*>(original,40),*b=at<void*>(original,56);
+  __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","menu native filter chain retained: root=%lx children=%lx,%lx",at<uintptr_t>(original,0)-engine,a?at<uintptr_t>(a,0)-engine:0,b?at<uintptr_t>(b,0)-engine:0);
+ }
+
+ if(at<uintptr_t>(original,0)==engine+kVtGlassFilter&&!result.dock&&!result.search)
+  mi_home_copy_native_filter(&result.canonical,original,engine+kNativeGlassShared);
+ free(data);free(meta);free(samplers);free(shader);free(holder);
+ __atomic_add_fetch(&created,1,__ATOMIC_RELAXED);
+ return true;
+}
+static bool matrix(void* canvas,float out[16]){
+ uint64_t index=at<uint64_t>(canvas,0x138)+at<uint64_t>(canvas,0x140);
+ if(!index||index>10000)return false;
+ --index;void** blocks=at<void**>(canvas,0x120);if(!blocks)return false;
+ auto* state=static_cast<unsigned char*>(blocks[index/16])+(index%16)*0x260;
+ memcpy(out,state,64);for(unsigned i=0;i<16;i++)if(!isfinite(out[i]))return false;
+ return true;
+}
+struct Rect4 {float left,top,right,bottom;};
+struct Radius2 {float x,y;};
+struct Radius4 {float tl,tr,br,bl;};
+struct ClipRecord {
+ void* canvas;float x,y,w,h,local_w,local_h,scale;Radius4 radii;
+ home_shape::Radii raw_radii;bool super;
+};
+static thread_local ClipRecord clips[32]{};static thread_local unsigned clip_tick;
+extern "C" __attribute__((visibility("hidden"))) void mi_home_observe_clip(void* canvas,void* geometry){
+ if(!enabled||!geometry)return;
+ uintptr_t vt=at<uintptr_t>(geometry,0);bool super=vt==engine+kVtRoundSuperellipse;
+ if(!super&&vt!=engine+kVtRoundRect&&vt!=engine+kVtFillRoundRect)return;
+ float m[16];if(!matrix(canvas,m))return;
+ Rect4 rect=reinterpret_cast<Rect4(*)(void*)>(engine+kEngineGeoRect)(geometry);
+ float scale=hypotf(m[0],m[1]);if(!isfinite(scale)||scale<.01f)return;
+ // Only axis aligned paint transforms are supported by this contour mapping.
+ if(fabsf(m[1])>.001f||fabsf(m[4])>.001f||fabsf(m[5]-scale)>.001f||m[0]<0)return;
+ Radius4 radii;home_shape::Radii raw{};
+ if(super){radii=reinterpret_cast<Radius4(*)(void*)>(engine+kEngineGeoRadii4)(geometry);memcpy(&raw,static_cast<unsigned char*>(geometry)+kNativeRadiiOffset,sizeof(raw));}
+ else {Radius2 r=reinterpret_cast<Radius2(*)(void*)>(engine+kEngineGeoRadii)(geometry);radii={r.x,r.x,r.x,r.x};raw={{r.x,r.y},{r.x,r.y},{r.x,r.y},{r.x,r.y}};}
+ for(float f:reinterpret_cast<const float(&)[8]>(raw))if(!isfinite(f)||f<0)return;
+ auto& c=clips[clip_tick++%32];
+ c={canvas,m[0]*(rect.left+rect.right)/2+m[4]*(rect.top+rect.bottom)/2+m[12],m[1]*(rect.left+rect.right)/2+m[5]*(rect.top+rect.bottom)/2+m[13],(rect.right-rect.left)*scale,(rect.bottom-rect.top)*scale,rect.right-rect.left,rect.bottom-rect.top,scale,{radii.tl*scale,radii.tr*scale,radii.br*scale,radii.bl*scale},raw,super};
+}
+static const ClipRecord* clip_for(void* canvas,float x,float y,float w,float h){
+ for(unsigned i=0;i<32&&i<clip_tick;i++){
+  const auto& c=clips[(clip_tick-i-1)%32];
+  if(c.canvas==canvas&&fabsf(c.w-w)<2&&fabsf(c.h-h)<2&&fabsf(c.x-x)<2&&fabsf(c.y-y)<2)return &c;
+ }return nullptr;
+}
+// These three coverages are actual native SaveLayer inputs/clip limits, not
+// guessed screen boxes. A stale clip record can never identify a fullscreen blur.
+struct NativeOptionalRect {Rect4 rect;unsigned char has;unsigned char padding[3];};
+// GetLocalCoverageLimit is already in physical render-pass coordinates in
+// this engine. ClipGeometry also supplies its own material rectangle, consumed
+// by DrawHyperMaterial even when regular clip coverage stays fullscreen.
+static const ClipRecord* interaction_clip(void* canvas,const float m[16],const void* layer_bounds,bool classic,void* original){
+ if(classic){
+  const double*r=&at<double>(original,kClassicClipRect);
+  if(isfinite(r[0])&&isfinite(r[1])&&isfinite(r[2])&&isfinite(r[3])&&r[2]>r[0]&&r[3]>r[1]){
+   float x=m[0]*(r[0]+r[2])/2+m[12],y=m[5]*(r[1]+r[3])/2+m[13];
+   if(const auto*c=clip_for(canvas,x,y,(r[2]-r[0])*m[0],(r[3]-r[1])*m[5]))return c;
+  }
+ }
+ NativeOptionalRect options[2]{};
+ auto coverage=reinterpret_cast<void(*)(void*,void*,bool)>(engine+kEngineGetLocalCoverage);
+ coverage(&options[0],canvas,false);coverage(&options[1],canvas,true);
+ if(at<unsigned char>(canvas,kNativeMaterialHasShape)==1){
+  const auto&r=at<Rect4>(canvas,kNativeMaterialRect);
+  if(isfinite(r.left)&&isfinite(r.top)&&isfinite(r.right)&&isfinite(r.bottom)&&r.right>r.left&&r.bottom>r.top){
+   const auto*c=clip_for(canvas,(r.left+r.right)/2,(r.top+r.bottom)/2,r.right-r.left,r.bottom-r.top);
+   bool owned_coverage=classic;
+   // Native reveal animation intersects the same shape with an outer clip.
+   // Fullscreen Compose filters cannot satisfy this containment relation.
+   for(const auto&o:options)if(o.has==1&&o.rect.right>o.rect.left&&o.rect.bottom>o.rect.top&&
+    o.rect.left>=r.left-2&&o.rect.top>=r.top-2&&o.rect.right<=r.right+2&&o.rect.bottom<=r.bottom+2)owned_coverage=true;
+   if(c&&owned_coverage)return c;
+  }
+ }
+ const ClipRecord* found=nullptr;
+ for(const auto&optional:options){
+  const auto&r=optional.rect;if(optional.has!=1||!isfinite(r.left)||!isfinite(r.top)||!isfinite(r.right)||!isfinite(r.bottom)||r.right<=r.left||r.bottom<=r.top)continue;
+  const auto*c=clip_for(canvas,(r.left+r.right)/2,(r.top+r.bottom)/2,r.right-r.left,r.bottom-r.top);
+  if(!c||c->radii.tl<=0)continue;
+  if(found&&(fabsf(found->x-c->x)>2||fabsf(found->y-c->y)>2||fabsf(found->w-c->w)>2||fabsf(found->h-c->h)>2))return nullptr;found=c;
+ }
+ return found;
+}
+static bool folder_contains(const home_semantics::Owner& owner,float x,float y,float w,float h,float tolerance){
+ const float* b=owner.bounds;
+ float left=x-w/2-b[0],right=b[2]-x-w/2;
+ float top=y-h/2-b[1],bottom=b[3]-y-h/2;
+ // Native folder background is a symmetric inset of the semantic owner;
+ // the remaining lower area belongs to its native caption. No size table.
+ return left>=-tolerance&&right>=-tolerance&&top>=-tolerance&&bottom>=-tolerance&&
+  fabsf(left-right)<tolerance*2&&bottom>=top-tolerance&&w>0&&h>0;
+}
+static bool known_folder_material(void*original,const ClipRecord&clip){
+ for(unsigned i=0;i<cache_size;i++){const auto&v=cache[i];
+  if(v.dock||v.search||!v.canonical.object)continue;
+  if(reinterpret_cast<bool(*)(void*,void*)>(engine+kNativeGlassEquals)(v.canonical.object,original))return true;
+ }return false;
+}
+static bool source_frame(const ClipRecord& clip,const float*r){
+ if(!copy_interactions||!copy_interactions(&interaction)||!interaction.source_id||!interaction.source_active||interaction.density<=0||interaction.density>10)return false;
+ const double*a=interaction.anchor;double pw=a[2]-a[0],ph=a[3]-a[1];
+ for(unsigned i=0;i<4;i++)if(!isfinite(a[i])||!isfinite(r[i]))return false;
+ // The native source wrapper supplies the real widget frame before the first
+ // offscreen paint. Its own Glass rectangle is centered horizontally, with
+ // caption space below, exactly as for the semantic folder-owner contract.
+ double right=pw-r[0]-r[2],bottom=ph-r[1]-r[3];
+ if(pw<=0||ph<=0||r[2]<=0||r[3]<=0||r[0]<-.5||r[1]<-.5||right<-.5||bottom<-.5||fabs(r[0]-right)>1||bottom<r[1]-.5||fabs(r[2]-clip.local_w)>.05||fabs(r[3]-clip.local_h)>.05)return false;
+ float density=interaction.density;
+ for(unsigned i=0;i<4;i++)source_owner_frame[i]=a[i]*density;
+ source_glass_frame[0]=(a[0]+r[0]+r[2]/2)*density;source_glass_frame[1]=(a[1]+r[1]+r[3]/2)*density;
+ source_glass_frame[2]=r[2]*density;source_glass_frame[3]=r[3]*density;
+ source_frame_id=interaction.source_id;source_frame_scale=density;return true;
+}
+static bool apply_shape(Material& material,const ClipRecord& c){
+ float* u=material.uniforms;
+ for(unsigned i=0;i<4;i++)u[kHome_cornerRadii+i]=reinterpret_cast<const float*>(&c.radii)[i];
+ u[kHome_nativeClipInfo]=c.super?1:0;u[kHome_nativeClipInfo+2]=c.scale;
+ if(!c.super)return true;
+ if(!material.shape_ready||material.local_width!=c.local_w||material.local_height!=c.local_h||memcmp(&material.radii,&c.raw_radii,sizeof(c.raw_radii))){
+  home_shape::Rect rect{0,0,c.local_w,c.local_h};home_shape::Parameters params{};
+  reinterpret_cast<void(*)(void*,const void*,const void*)>(engine+kEngineMakeSuperellipse)(&params,&rect,&c.raw_radii);
+  const float* raw=reinterpret_cast<const float*>(&params);
+  for(unsigned i=0;i<104;i++)if(!isfinite(raw[i]))return false;
+  home_shape::pack(u+kHome_nativeClipParameters,params);u[kHome_nativeClipInfo+1]=params.same?1:0;
+  material.local_width=c.local_w;material.local_height=c.local_h;material.radii=c.raw_radii;material.shape_ready=true;
+  __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","native contour layer=%llu owner=%d local=%.2fx%.2f radius=%.2f n=%.3f same=%u",(unsigned long long)material.layer,material.owner,c.local_w,c.local_h,c.radii.tl,params.quadrants[0].top.n,params.same);
+ }
+ return true;
+}
+extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(void* canvas,void* original,const uint64_t* call_context,const void* layer_bounds){
+ if(!enabled||failed||!source_status||!original||!copy_bindings)return original;
+ uint64_t source=source_status();if((source&3)!=3||!((source>>8)&0xffffff))return original;
+ const uintptr_t vt=at<uintptr_t>(original,0);
+ bool glass=vt==engine+kVtGlassFilter;
+ bool classic=false; // Native classic blur passes are retained in full.
+ bool composed=vt==engine+kVtComposeFilter;
+ if(!glass&&!classic&&!composed)return original;
+ if(!copy_bindings(&semantic))return original;
+ float m[16];if(!matrix(canvas,m))return original;
+ float scale=hypotf(m[0],m[1]);if(!isfinite(scale)||scale<.01f)return original;
+ bool interaction_ready=!glass&&copy_interactions&&copy_interactions(&interaction);
+ const ClipRecord* clip=nullptr;float x,y,width,height;
+ if(glass){
+  const float* r=&at<float>(original,8);for(int i=0;i<4;i++)if(!isfinite(r[i]))return original;
+  if(r[2]<=0||r[3]<=0)return original;
+  x=m[0]*(r[0]+r[2]/2)+m[4]*(r[1]+r[3]/2)+m[12];y=m[1]*(r[0]+r[2]/2)+m[5]*(r[1]+r[3]/2)+m[13];
+  width=r[2]*scale;height=r[3]*scale;clip=clip_for(canvas,x,y,width,height);
+ }else{
+  clip=interaction_clip(canvas,m,layer_bounds,classic,original);if(!clip){static thread_local uint64_t seen[16]{};static thread_local unsigned n;uint64_t id=call_context[2];bool known=false;for(unsigned i=0;i<n;i++)known|=seen[i]==id;
+   if(classic&&!known&&n<16){seen[n++]=id;const double*r=&at<double>(original,kClassicClipRect);__android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","unmatched classic layer=%llu rect=%.2f,%.2f,%.2f,%.2f",(unsigned long long)id,r[0],r[1],r[2],r[3]);}return original;}
+  x=clip->x;y=clip->y;width=clip->w;height=clip->h;
+ }
+ uint64_t layer_id=call_context[3]==1?call_context[2]:0;if(!layer_id)return original;
+ Material* material=nullptr;
+ for(unsigned i=0;i<cache_size;i++)if(cache[i].layer==layer_id){material=&cache[i];break;}
+ if(!material){
+  if(!clip)return original;
+  int owner_id=-1;bool dock=false,search=false,menu=false,transient=false;
+  if(glass&&semantic.has_hotseat){
+   const float* b=semantic.hotseat.bounds;float bw=b[2]-b[0],bh=b[3]-b[1];
+   dock=width>bw*.85f&&width<bw*1.05f&&fabsf(height-bh)<16*scale&&fabsf(x-(b[0]+b[2])/2)<12*scale&&fabsf(y-(b[1]+b[3])/2)<12*scale;
+   if(dock)owner_id=semantic.hotseat.id;
+  }
+  unsigned role=filter_role?filter_role(original):0;
+  if(owner_id==-1&&role==2){owner_id=-2;search=true;}
+  if(owner_id==-1&&role==4){owner_id=-4;menu=true;transient=true;}
+  bool offscreen=false;
+  if(owner_id==-1&&glass&&clip&&source_frame(*clip,&at<float>(original,8))){owner_id=-5;transient=true;offscreen=true;interaction_ready=true;}
+  if(owner_id==-1&&glass&&(role==1||known_folder_material(original,*clip)))owner_id=-6;
+
+  if(owner_id==-1&&composed&&interaction_ready&&find_blur(original)){
+   unsigned matches=0;
+   for(unsigned i=0;i<interaction.graph.menu_count;i++){const auto&b=interaction.graph.menus[i].bounds;
+    if(fabsf((b[0]+b[2])/2-x)<3*scale&&fabsf((b[1]+b[3])/2-y)<3*scale&&fabsf((b[2]-b[0])-width)<6*scale&&fabsf((b[3]-b[1])-height)<6*scale)++matches;
+   }
+   if(matches==1){owner_id=-4;transient=menu=true;}
+  }
+  if(owner_id==-1&&!glass&&interaction_ready&&interaction.source_id){
+   // Verified native FolderInfo source lifecycle + actual rounded native clip
+   // coverage + backdrop filter kind. Ordinary fullscreen scrims fail this contract.
+   if(classic){owner_id=-3;transient=true;
+    for(unsigned i=0;i<interaction.graph.menu_count;i++){const auto&b=interaction.graph.menus[i].bounds;
+     if(fabsf((b[0]+b[2])/2-x)<2&&fabsf((b[1]+b[3])/2-y)<2&&fabsf(b[2]-b[0]-width)<2&&fabsf(b[3]-b[1]-height)<2)menu=true;}
+   }
+   else if(composed&&interaction.source_active&&find_blur(original)){owner_id=-4;transient=menu=true;}
+  }
+  if(owner_id==-1&&!glass&&interaction_ready&&!composed){
+   for(unsigned i=0;i<interaction.graph.folder_count;i++)if(folder_contains(interaction.graph.folders[i],x,y,width,height,2*scale)){
+    if(owner_id!=-1)return original;owner_id=interaction.graph.folders[i].id;transient=true;
+   }
+  }
+  if(owner_id==-1)return original;
+  bool fresh=cache_size<128;unsigned slot=cache_size;
+  if(!fresh){slot=128;uint64_t oldest=~uint64_t(0);for(unsigned i=0;i<128;i++)if(!cache[i].live&&cache[i].used<oldest){oldest=cache[i].used;slot=i;}
+   if(slot==128){++cache_rejections;return original;}
+   auto&old=cache[slot];for(Pair*q:{&old.composed_owner,&old.runtime_owner,&old.canonical,&old.offscreen_input})if(q->control)reinterpret_cast<void(*)(void*)>(engine+kEngineReleaseTexture)(q);
+   old={};++cache_recycles;
+  }
+  material=&cache[slot];material->layer=layer_id;material->owner=owner_id;material->dock=dock;material->search=search;material->interaction=transient||!glass;material->menu=menu;material->offscreen=offscreen;material->full_scene=!dock&&!search;
+  if(!make_material(*material,original)){log("material allocation rejected");return original;}
+  if(fresh)++cache_size;
+  __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","owned live semantic layer=%llu owner=%d dock=%d bounds=%.1f,%.1f %.1fx%.1f epoch=%llu interaction=%u menu=%u source=%llu",(unsigned long long)layer_id,owner_id,dock,x,y,width,height,(unsigned long long)semantic.epoch,material->interaction,material->menu,(unsigned long long)(interaction_ready?interaction.source_id:0));
+ }else __atomic_add_fetch(&moving_hits,1,__ATOMIC_RELAXED);
+ if(glass&&material->offscreen){
+  if(copy_interactions&&copy_interactions(&interaction)&&!interaction.source_active){material->offscreen=false;material->interaction=false;material->owner=-6;}
+  int rebound=-1;
+  for(unsigned i=0;i<semantic.count;i++)if(folder_contains(semantic.folders[i],x,y,width,height,2*scale)){
+   if(rebound!=-1){rebound=-2;break;}rebound=semantic.folders[i].id;
+  }
+  if(rebound>=0&&!interaction.source_active){material->owner=rebound;material->offscreen=false;material->interaction=false;}
+ }
+ material->scene_frame[0]=x;material->scene_frame[1]=y;material->scene_frame[2]=width;material->scene_frame[3]=height;material->scene_scale=scale;
+ material->canvas=canvas;material->live=true;material->used=++cache_clock;
+ if(clip&&!apply_shape(*material,*clip))return original;
+ if(!material->shape_ready&&material->uniforms[kHome_cornerRadii]==0)return original;
+ void* context=at<void*>(canvas,0);
+ void* owner=context?at<void*>(context,0):nullptr;
+ void* bridge=owner?at<void*>(owner,8):nullptr;
+ void* state=bridge?at<void*>(bridge,16):nullptr;
+ if(!state)return original;
+ if(at<void*>(state,0x28)&&at<void*>(state,0x60))reinterpret_cast<void(*)(void*)>(engine+kEngineConsumeBackdrop)(state);
+ Pair texture=at<Pair>(state,0);
+ if(!texture.object||!texture.control)return original;
+ if(!native_state)__android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","native PassBlur GPU texture available: state=%p texture=%p",state,texture.object);
+ native_backdrop=texture;native_state=state;
+ uint64_t generation=at<uint64_t>(state,24);
+ if(generation!=last_generation){last_generation=generation;__atomic_add_fetch(&source_updates,1,__ATOMIC_RELAXED);__atomic_store_n(&source_generation,generation,__ATOMIC_RELAXED);}
+ material->frame[0]=x;material->frame[1]=y;material->frame[2]=width;material->frame[3]=height;
+ if(!material->interaction&&!material->dock&&!material->search)for(unsigned i=0;i<semantic.count;i++)if(semantic.folders[i].id==material->owner)memcpy(material->owner_bounds,semantic.folders[i].bounds,16);
+ material->uniforms[kHome_sceneFlags]=material->full_scene?1:0;
+ material->world_scale=clip?clip->scale:scale;
+ material->uniforms[kHome_lensSize]=width; material->uniforms[kHome_lensSize+1]=height;
+ material->uniforms[kHome_offset]=-(x-width/2); material->uniforms[kHome_offset+1]=-(y-height/2);
+ material->uniforms[kHome_canvasSize]=semantic.viewport[0];material->uniforms[kHome_canvasSize+1]=semantic.viewport[1];
+ float optical_scale=material->interaction&&clip?clip->scale:scale;
+ material->uniforms[kHome_refractionHeight]=material->search?fminf(18*optical_scale,height*.22f):18*optical_scale;
+ material->uniforms[kHome_refractionAmount]=material->search?-fminf(20*optical_scale,height*.25f):-20*optical_scale;
+ memcpy(material->world,material->frame,16);material->optical_scale=optical_scale;
+ for(unsigned i=0;i<4;i++)material->world_radius[i]=material->uniforms[kHome_cornerRadii+i];
+ if(glass)memcpy(static_cast<unsigned char*>(material->filter)+8,static_cast<unsigned char*>(original)+8,32);
+ else{
+  // Classic/compose filters do not carry the Glass ABI's mutable XYWH fields.
+  // Supply the exact native clip rectangle in this SaveLayer's local space.
+  float* bounds=&at<float>(material->filter,8);
+  bounds[0]=(x-width/2-m[12])/m[0];bounds[1]=(y-height/2-m[13])/m[5];bounds[2]=width/m[0];bounds[3]=height/m[5];
+ }
+ __atomic_add_fetch(&paints,1,__ATOMIC_RELAXED);
+ if(material->composed_filter){memcpy(static_cast<unsigned char*>(material->composed_filter)+8,static_cast<unsigned char*>(material->filter)+8,32);return material->composed_filter;}
+ return material->filter;
+}
+extern "C" __attribute__((visibility("hidden"))) int mi_home_skip_native_material(void* filter){
+ if(!enabled||failed||!filter)return 0;
+ for(unsigned i=0;i<cache_size;i++)if(cache[i].filter==filter||cache[i].composed_filter==filter)return 1;
+ return 0;
+}
+static Material* contents_material(void*self){
+ void*v=at<void*>(self,0x2a8);if(!v)return nullptr;void*data=at<void*>(v,0);
+ for(unsigned i=0;i<cache_size;i++)if(cache[i].uniforms==data)return &cache[i];return nullptr;
+}
+extern "C" void mi_home_runtime_snapshot_hook();
+extern "C" {__attribute__((visibility("hidden"))) void* mi_home_runtime_snapshot_original=nullptr;}
+extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(void*self,void*snapshot,const void*entity){
+ if(!enabled||failed||at<void*>(self,0x298)!=owned_stage)return;
+ Material*v=contents_material(self);if(!v||!v->full_scene||at<unsigned char>(snapshot,136)!=1)return;
+ Pair t=at<Pair>(snapshot,0);if(!t.object)return;
+ struct Size{long w,h;};auto get=at<void*>(at<void*>(t.object,0),0x28);Size size=reinterpret_cast<Size(*)(void*)>(get)(t.object);
+ const float*sm=&at<float>(snapshot,16);const float*em=reinterpret_cast<const float*>(entity);
+ if(!isfinite(em[0])||!isfinite(em[5])||em[0]<=0||em[5]<=0||fabsf(em[1])>.001f||fabsf(em[4])>.001f)return;
+ // TextureFilterInput::GetSnapshot returns Entity * texture_transform.
+ // FlutterFragCoord addresses the input texture; cancel the entity placement
+ // before mapping the verified SaveLayer contour into that texture.
+ float mapped[16]{};for(unsigned i=0;i<16;i++)mapped[i]=(i%5==0)?1:0;
+ mapped[0]=sm[0]/em[0];mapped[5]=sm[5]/em[5];
+ mapped[12]=(sm[12]-em[12])/em[0];mapped[13]=(sm[13]-em[13])/em[5];
+ const float*m=mapped;float sx=m[0],sy=m[5];
+ if(size.w<1||size.h<1||sx<=0||fabsf(sx-sy)>.001f||fabsf(m[1])>.001f||fabsf(m[4])>.001f)return;
+ const float*frame=v->scene_frame;float optical=v->scene_scale;
+ float*u=v->uniforms;
+ u[kHome_sceneFlags]=1;
+ u[kHome_sceneToDesktop]=sx;u[kHome_sceneToDesktop+1]=sy;u[kHome_sceneToDesktop+2]=m[12];u[kHome_sceneToDesktop+3]=m[13];
+
+
+ auto get_y=at<void*>(at<void*>(t.object,0),0x38);float y_scale=reinterpret_cast<float(*)(void*)>(get_y)(t.object);if(y_scale!=1&&y_scale!=-1)return;u[kHome_nativeClipInfo+3]=y_scale;
+ u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
+ u[kHome_lensSize]=frame[2]/sx;u[kHome_lensSize+1]=frame[3]/sy;
+ u[kHome_offset]=-((frame[0]-frame[2]/2-m[12])/sx);u[kHome_offset+1]=-((frame[1]-frame[3]/2-m[13])/sy);
+ u[kHome_nativeClipInfo+2]=v->scene_scale/sx;
+ for(unsigned i=0;i<4;i++)u[kHome_cornerRadii+i]=v->world_radius[i]*v->scene_scale/v->world_scale/sx;
+ u[kHome_refractionHeight]=18*optical/sx;u[kHome_refractionAmount]=-20*optical/sx;
+ static unsigned logs;if(logs++<40)__android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","menu native scene snapshot layer=%llu texture=%ldx%ld transform=%.3f,%.3f,%.2f,%.2f yscale=%.0f",(unsigned long long)v->layer,size.w,size.h,sx,sy,m[12],m[13],y_scale);
+}
+extern "C" __attribute__((visibility("hidden"))) void* mi_home_runtime_inputs(void* self,void* original){
+ if(!enabled||failed||at<void*>(self,0x298)!=owned_stage||!native_backdrop.object||!native_backdrop.control)return original;
+ Material* selected=contents_material(self);
+ void* descriptors=at<void*>(self,0x2b8);uintptr_t length=reinterpret_cast<uintptr_t>(at<void*>(self,0x2c0))-reinterpret_cast<uintptr_t>(descriptors);
+ if(!selected||!descriptors||length!=80)return original;
+ Pair& background=at<Pair>(descriptors,64);
+ if(background.object!=native_backdrop.object){__atomic_add_fetch(reinterpret_cast<int64_t*>(native_backdrop.control)+1,1,__ATOMIC_RELAXED);if(background.control)reinterpret_cast<void(*)(void*)>(engine+kEngineReleaseTexture)(&background);background=native_backdrop;}
+ at<uint16_t>(descriptors,40)=0x101;
+ selected->uniforms[kHome_desktopSize]=semantic.viewport[0];selected->uniforms[kHome_desktopSize+1]=semantic.viewport[1];
+ auto ys=at<void*>(at<void*>(native_backdrop.object,0),0x38);selected->uniforms[kHome_sceneFlags+1]=reinterpret_cast<float(*)(void*)>(ys)(native_backdrop.object);
+
+ if(selected&&selected->full_scene){
+  void*samplers=at<void*>(self,0x2b8);if(samplers)at<uint16_t>(samplers,0)=0x101;return original;
+ }
+ if(!texture_input.object){
+  Pair copy=native_backdrop;
+  __atomic_add_fetch(reinterpret_cast<int64_t*>(copy.control)+1,1,__ATOMIC_RELAXED);
+  float identity[16]{};for(int i=0;i<4;i++)identity[i*5]=1;
+  struct TextureSize{long width,height;};
+  void* get_size=at<void*>(at<void*>(native_backdrop.object,0),0x28);
+  TextureSize size=reinterpret_cast<TextureSize(*)(void*)>(get_size)(native_backdrop.object);
+  if(size.width<1||size.height<1||size.width>16384||size.height>16384){failed=true;return original;}
+  identity[0]=semantic.viewport[0]/size.width;identity[5]=semantic.viewport[1]/size.height;
+  __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","live wallpaper texture=%ldx%ld mapping=%.2f,%.2f",size.width,size.height,identity[0],identity[5]);
+  reinterpret_cast<void(*)(void*,void*,void*)>(engine+kEngineMakeTextureInput)(&texture_input,&copy,identity);
+  if(!texture_input.object){failed=true;return original;}
+  log("owned Kyant shader connected to native wallpaper GPU texture");
+ }
+ Pair& bound=at<Pair>(texture_input.object,8);
+ if(bound.object!=native_backdrop.object){
+  __atomic_add_fetch(reinterpret_cast<int64_t*>(native_backdrop.control)+1,1,__ATOMIC_RELAXED);
+  reinterpret_cast<void(*)(void*)>(engine+kEngineReleaseTexture)(&bound);
+  bound=native_backdrop;
+  struct TextureSize{long width,height;};
+  void* get_size=at<void*>(at<void*>(native_backdrop.object,0),0x28);
+  TextureSize size=reinterpret_cast<TextureSize(*)(void*)>(get_size)(native_backdrop.object);
+  if(size.width<1||size.height<1||size.width>16384||size.height>16384){failed=true;return original;}
+  float* mapping=&at<float>(texture_input.object,24);
+  mapping[0]=semantic.viewport[0]/size.width;mapping[5]=semantic.viewport[1]/size.height;
+ }
+ void* samplers=at<void*>(self,0x2b8);
+ if(!samplers||reinterpret_cast<uintptr_t>(at<void*>(self,0x2c0))-reinterpret_cast<uintptr_t>(samplers)!=80)return original;
+ at<uint16_t>(samplers,0)=0x101; // verified min/mag linear descriptor, target shader only.
+ static thread_local void* vector[3];
+ vector[0]=&texture_input;vector[1]=reinterpret_cast<unsigned char*>(&texture_input)+sizeof(Pair);vector[2]=vector[1];
+ return vector;
+}
+extern "C" void mi_home_end_replay_hook();
+extern "C" {__attribute__((visibility("hidden"))) void* mi_home_end_replay_original=nullptr;}
+extern "C" __attribute__((visibility("hidden"))) void mi_home_end_replay(void*canvas){for(unsigned i=0;i<cache_size;i++)if(cache[i].canvas==canvas)cache[i].live=false;}
+struct Patch {uintptr_t offset;void* hook;void** original;unsigned char saved[4];unsigned char* relay;bool borrowed;unsigned char previous_jump[64];};
+static Patch patches[]={
+ {0xc424a8,reinterpret_cast<void*>(mi_home_end_replay_hook),&mi_home_end_replay_original,{},nullptr},
+ {kRuntimeSnapshotJoin,reinterpret_cast<void*>(mi_home_runtime_snapshot_hook),&mi_home_runtime_snapshot_original,{},nullptr},
+ {kEngineClipGeometry,reinterpret_cast<void*>(mi_home_clip_hook),&mi_home_clip_original,{},nullptr},
+ {kEngineRuntimeRender,reinterpret_cast<void*>(mi_home_runtime_hook),&mi_home_runtime_original,{},nullptr},
+ {kNativeNeedsReadback,reinterpret_cast<void*>(mi_home_observe_native_readback),&mi_home_readback_original,{},nullptr},
+ {kEngineSaveLayer,reinterpret_cast<void*>(mi_home_save_layer_hook),&mi_home_save_layer_original,{},nullptr},
+ {kEngineHyperMaterial,reinterpret_cast<void*>(mi_home_hyper_material_hook),&mi_home_hyper_material_original,{},nullptr}};
+static void jump(unsigned char* p,void* target){const uint32_t code[2]={0x58000051,0xd61f0220};memcpy(p,code,8);memcpy(p+8,&target,8);}
+static bool patch(Patch& p,bool on){
+ const size_t page=getpagesize();auto* target=reinterpret_cast<unsigned char*>(engine+p.offset);
+ uintptr_t low=reinterpret_cast<uintptr_t>(target)&~(page-1);
+ if(on&&!p.relay){
+  for(uintptr_t delta=page;delta<0x07f00000&&!p.relay;delta+=page)for(int side=0;side<2;side++){
+   uintptr_t hint=side?low-delta:low+delta;
+   void* memory=mmap(reinterpret_cast<void*>(hint),page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+   if(memory!=MAP_FAILED){p.relay=static_cast<unsigned char*>(memory);break;}
+  }
+  if(!p.relay)return false;
+  jump(p.relay,p.hook);memcpy(p.relay+32,target,4);jump(p.relay+36,target+4);
+  __builtin___clear_cache(reinterpret_cast<char*>(p.relay),reinterpret_cast<char*>(p.relay+64));
+  if(mprotect(p.relay,page,PROT_READ|PROT_EXEC))return false;
+  *p.original=p.relay+32;
+ }
+ if(p.borrowed){
+  if(mprotect(p.relay,page,PROT_READ|PROT_WRITE|PROT_EXEC))return false;
+  if(on){jump(p.relay,p.hook);memcpy(p.relay+32,p.saved,4);jump(p.relay+36,target+4);*p.original=p.relay+32;}else memcpy(p.relay,p.previous_jump,64);
+  __builtin___clear_cache(reinterpret_cast<char*>(p.relay),reinterpret_cast<char*>(p.relay+64));if(mprotect(p.relay,page,PROT_READ|PROT_EXEC))return false;
+ }
+ if(mprotect(reinterpret_cast<void*>(low),page,PROT_READ|PROT_WRITE|PROT_EXEC))return false;
+ if(on){intptr_t delta=p.relay-target;uint32_t branch=0x14000000|((delta>>2)&0x03ffffff);__atomic_store_n(reinterpret_cast<uint32_t*>(target),branch,__ATOMIC_RELEASE);}
+ else memcpy(target,p.saved,4);
+ __builtin___clear_cache(reinterpret_cast<char*>(target),reinterpret_cast<char*>(target+4));
+ return mprotect(reinterpret_cast<void*>(low),page,PROT_READ|PROT_EXEC)==0;
+}
+__attribute__((constructor)) static void prepare(){
+ char name[128]{};FILE* f=fopen("/proc/self/cmdline","r");if(!f)return;
+ fread(name,1,sizeof(name)-1,f);fclose(f);if(strcmp(name,"com.miui.home"))return;
+ dl_iterate_phdr(find_engine,nullptr);if(matches!=1)return;
+ for(const auto& check:kNativeChecks)if(memcmp(reinterpret_cast<void*>(engine+check.offset),check.bytes,24))return;
+ if(memcmp(reinterpret_cast<void*>(engine+kNativeGlassEquals),kNativeGlassEqualsBytes,24))return;
+ if(memcmp(reinterpret_cast<void*>(engine+kNativeNeedsReadback),kNativeNeedsReadbackBytes,24))return;
+ if(memcmp(reinterpret_cast<void*>(engine+kRuntimeSnapshotJoin),kRuntimeSnapshotJoinBytes,24))return;
+ if(memcmp(reinterpret_cast<void*>(engine+kEngineGetLocalCoverage),kEngineLocalCoverageBytes,24))return;
+ void* owner=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_probe_v3.so",RTLD_NOW|RTLD_NOLOAD);
+ if(!owner)return;source_status=reinterpret_cast<uint64_t(*)()>(dlsym(owner,"mi_home_bridge_status"));
+ void* provider=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_semantic_provider.so",RTLD_NOW|RTLD_NOLOAD);
+ if(!provider)return;copy_bindings=reinterpret_cast<int(*)(home_semantics::Snapshot*)>(dlsym(provider,"mi_home_copy_semantic_bindings"));
+ void* roles=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_material_roles_v19.so",RTLD_NOW|RTLD_NOLOAD);
+ if(roles)filter_role=reinterpret_cast<int(*)(void*)>(dlsym(roles,"mi_home_filter_role"));
+ if(!filter_role)return;
+ void* interaction_owner=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_folder_interactions_v6.so",RTLD_NOW|RTLD_NOLOAD);
+ if(interaction_owner){copy_interactions=reinterpret_cast<int(*)(home_interactions::State*)>(dlsym(interaction_owner,"mi_home_copy_interaction_state"));copy_bindings=reinterpret_cast<int(*)(home_semantics::Snapshot*)>(dlsym(interaction_owner,"mi_home_copy_semantic_bindings"));}
+ if(!copy_bindings||!source_status||!copy_interactions||!init_program())return;
+ const uintptr_t old_offsets[]={kRuntimeSnapshotJoin,kEngineClipGeometry,kEngineRuntimeRender,kNativeNeedsReadback,kEngineSaveLayer,kEngineHyperMaterial};
+ for(auto& p:patches){memcpy(p.saved,reinterpret_cast<void*>(engine+p.offset),4);
+  p.relay=home_relay::claim(engine+p.offset,engine,old_offsets,6,"/liquidtab-home-probe/libliquidtab_home_kyant_");
+  if(p.relay){p.borrowed=true;memcpy(p.previous_jump,p.relay,64);}
+ }
+
+ ready=true;log("Kyant program ready; engine and owned producer verified; replacement disabled");
+}
+extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_bridge_target(){return ready?engine+kEngineSaveLayer:0;}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_motion(){return __atomic_load_n(&moving_hits,__ATOMIC_RELAXED);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_metrics(){return (__atomic_load_n(&source_updates,__ATOMIC_RELAXED)<<32)|(__atomic_load_n(&source_generation,__ATOMIC_RELAXED)&0xffffffff);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){return (__atomic_load_n(&paints,__ATOMIC_RELAXED)<<8)|(ready?1:0)|(enabled?2:0)|(failed?4:0);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_set_enabled(int value){
+ if(!ready)return 0;
+ if(value){
+  for(auto& p:patches)if(!patch(p,true)){for(auto& q:patches)patch(q,false);enabled=false;return 0;}
+  enabled=true;
+ }else {enabled=false;for(auto& p:patches)patch(p,false);}
+ return mi_home_bridge_status();
+}
+
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_scene_metrics(){scene_checks.last_flags=cache_recycles;scene_checks.last_window=cache_rejections;return reinterpret_cast<uintptr_t>(&scene_checks);}

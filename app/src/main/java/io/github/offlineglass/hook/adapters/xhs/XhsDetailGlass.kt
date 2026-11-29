@@ -595,8 +595,10 @@ internal object XhsDetailGlass {
             val lineHeight = fontMetrics.descent - fontMetrics.ascent
             val gap = minOf(3f * dp, (availableHeight - lineHeight).coerceAtLeast(0f))
             val iconHeight = minOf(18f * dp, availableHeight - lineHeight - gap).coerceAtLeast(0f)
-            val centerX = if (actionCapsule.isEmpty) button.width / 2f else
-                actionCapsule.left + actionCapsule.width() * (index + 0.5f) / 3f - button.left
+            val centerX = if (actionCapsule.isEmpty) button.width / 2f else {
+                val spacing = actionCapsule.width() / 3f * 0.88f
+                actionCapsule.centerX() + (index - 1) * spacing - button.left
+            }
             val centerY = button.height / 2f
             val stackTop = centerY - (iconHeight + gap + lineHeight) / 2f
             val baseline = stackTop + iconHeight + gap - fontMetrics.ascent

@@ -211,9 +211,11 @@ internal object WeiboHomeTopBar {
             place(hosts[2], geometry.reward().roundToInt(), top, size, size)
             place(hosts[3], geometry.publish().roundToInt(), top, size, size)
             hosts[1].updateAdapterSlotCount(2, selected)
+            // Reserve the reconstructed row even while native channels are absent or rebinding.
+            viewport.topReservation = top + size
+            updateChannels(top + size)
             viewport.contentDark = dark()
             viewport.update()
-            updateChannels()
             WeiboHomeTopProbe.record(activity, "ready: native channels=2 actions=3 selected=$selected feed=${feed != null} top=$top height=$size ${viewport.report()}")
             hosts.forEach { if (it.visibility != View.VISIBLE) it.visibility = View.VISIBLE }
         }
@@ -227,7 +229,7 @@ internal object WeiboHomeTopBar {
         private var channelProbeAt = 0L
         private var offsetSource: View? = null
         private var offsetReader: java.lang.reflect.Method? = null
-        private fun updateChannels() {
+        private fun updateChannels(targetTop: Int) {
             val page = feed?.branch as? ViewGroup ?: return
             if (channelRow?.isAttachedToWindow != true && SystemClock.uptimeMillis() >= channelProbeAt) {
                 channelProbeAt = SystemClock.uptimeMillis() + 1000L
@@ -299,7 +301,6 @@ internal object WeiboHomeTopBar {
                 }
             }
             row.getLocationInWindow(channelPosition)
-            val targetTop = hosts.firstOrNull()?.let { it.top + it.height } ?: 0
             val nativeTop = channelPosition[1] - contentPosition[1] - row.translationY
             val desiredY = targetTop - nativeTop.toFloat()
             if (row.translationY != desiredY) row.translationY = desiredY

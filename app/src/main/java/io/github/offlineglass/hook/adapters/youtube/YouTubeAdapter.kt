@@ -17,6 +17,8 @@ internal object YouTubeAdapter : TargetAdapter {
     override val ownsNavigationFinding = true
     override val recheckNavigationBindingOnLayout = true
     override val ownsNavigationTap = true
+    override val feedCollapseUsesStructuralScrollTarget = true
+    override fun pageFeedCollapseEnabled(config: GlassConfig) = config.feedScrollCollapse
     private var pivotDiagnosticWritten = false
 
     override fun findNavigation(root: android.view.View, spec: io.github.offlineglass.targets.TargetSpec): NavigationCandidate? {

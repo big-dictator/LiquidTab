@@ -19,6 +19,11 @@ import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
     private lateinit var settingsState: MutableState<ManagerSettings>
+
+    override fun onStop() {
+        super.onStop()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -36,6 +41,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (BuildConfig.DEBUG) diagnosticActivity = java.lang.ref.WeakReference(this)
+        io.github.offlineglass.hook.adapters.mi_home.HomeRootController.synchronize(this)
         if (::settingsState.isInitialized) refresh(refreshInstalledPackages = true)
         io.github.offlineglass.config.InstalledDouyinChannels.refresh(this) {
             if (!isFinishing && !isDestroyed && ::settingsState.isInitialized) refresh()
@@ -57,8 +63,9 @@ class MainActivity : ComponentActivity() {
         setOutlineEnabled = { LocalSettings.setOutlineEnabled(this, it); refresh() },
         setAppEnabled = { packageName, enabled ->
             LocalSettings.setAppEnabled(this, packageName, enabled)
+            if (packageName == "com.miui.home") io.github.offlineglass.hook.adapters.mi_home.HomeRootController.synchronize(this)
             refresh()
-            stopTargetAfterSwitch(packageName)
+            if (packageName != "com.miui.home") stopTargetAfterSwitch(packageName)
         },
         setMiMarketTabEnabled = { key, enabled ->
             LocalSettings.setMiMarketTabEnabled(this, key, enabled)
@@ -71,9 +78,36 @@ class MainActivity : ComponentActivity() {
         previewGlassConfig = {},
         setAppConfig = { packageName, config ->
             LocalSettings.setAppConfig(this, packageName, config)
+            if (packageName == "com.miui.home") io.github.offlineglass.hook.adapters.mi_home.HomeRootController.synchronize(this)
             refresh()
         },
-        clearAppConfig = { packageName -> LocalSettings.clearAppConfig(this, packageName); refresh() },
+        setHomeDockMargin = { value ->
+            LocalSettings.setHomeDockGeometry(this, margin = value)
+            io.github.offlineglass.hook.adapters.mi_home.HomeNativeSettings.publish(this)
+            refresh()
+        },
+        setHomeDockHeight = { value ->
+            LocalSettings.setHomeDockGeometry(this, height = value)
+            io.github.offlineglass.hook.adapters.mi_home.HomeNativeSettings.publish(this)
+            refresh()
+        },
+        setHomeWidgetTint = { value ->
+            LocalSettings.setHomeGlassOptics(this, widgetTint = value)
+            refresh()
+        },
+        setHomeGlassHighlight = { value ->
+            LocalSettings.setHomeGlassOptics(this, highlightStrength = value)
+            refresh()
+        },
+        setHomeGlassTint = { value ->
+            LocalSettings.setHomeGlassOptics(this, tintOpacity = value)
+            refresh()
+        },
+        setHomeGlassBlur = { value ->
+            LocalSettings.setHomeGlassOptics(this, blurRadius = value)
+            refresh()
+        },
+        clearAppConfig = { packageName -> LocalSettings.clearAppConfig(this, packageName); if (packageName == "com.miui.home") io.github.offlineglass.hook.adapters.mi_home.HomeRootController.synchronize(this); refresh() },
         applyChanges = {
             LocalSettings.applyChanges(this)
             refresh()
@@ -107,6 +141,8 @@ class MainActivity : ComponentActivity() {
                 .putExtra(AppMasterSwitchReceiver.EXTRA_PACKAGE, packageName)
                 .addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES),
         )
+        // The launcher rebinds the overlay when its process exits. Keep the
+        // assistant out of the force-stopped package state so that can happen.
         targetRestartExecutor.execute {
             // Compatibility fallback for a target process started before the
             // self-stop receiver was introduced or registered.

@@ -77,12 +77,29 @@ internal object QqMusicBinding {
     const val MINIBAR_ROOT_CLASS = "com.tencent.qqmusic.ui.minibar.music.view.MinibarRootLayout"
     const val SKIN_PLATE_CLASS = "com.tencent.qqmusic.ui.MiniBarContentChangeImageView"
     const val MAIN_CHILD_PAGER_CLASS = "com.tencent.qqmusic.ui.customview.viewpager.MainDesckChildViewPager"
+    private const val CLIPPED_PAGE_FRAME = "com.tencent.qqmusic.ui.customview.CleanClipTopFrameLayout"
     const val DISCOVERY_TAB_CLASS = "com.tencent.qqmusic.ui.DiscoveryDeskTitleTabViewNew"
     const val MUSIC_HALL_RECYCLER_CLASS =
         "com.tencent.qqmusic.modular.module.musichall.views.recycler.MusicHallCellRecyclerView"
 
     // Semantic resource entry name marking the main desktop page subtree.
     private const val MAIN_PAGER_ENTRY = "main_desk_fragment_pager"
+
+    /** Resolve the channel pager through its dedicated full-height clipping frame. */
+    fun mainChannelPagers(pager: ViewGroup): List<View> = (0 until pager.childCount).mapNotNull { index ->
+        val page = pager.getChildAt(index) as? ViewGroup ?: return@mapNotNull null
+        if (page !is android.widget.FrameLayout || page.width != pager.width || page.height != pager.height) return@mapNotNull null
+        val frame = (0 until page.childCount).map(page::getChildAt).singleOrNull {
+            it is ViewGroup && it.javaClass.name == CLIPPED_PAGE_FRAME &&
+                it.width == page.width && it.height == page.height
+        } as? ViewGroup ?: return@mapNotNull null
+        (0 until frame.childCount).map(frame::getChildAt).singleOrNull {
+            val params = it.layoutParams as? android.widget.FrameLayout.LayoutParams
+            it.javaClass.name == MAIN_CHILD_PAGER_CLASS && params != null &&
+                it.width == frame.width && it.top == frame.paddingTop &&
+                frame.height - frame.paddingBottom - it.bottom == params.bottomMargin
+        }
+    }
 
     // Standard ConstraintLayout.LayoutParams anchor fields (androidx, stable).
     private const val GUIDE_END = "guideEnd"

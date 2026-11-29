@@ -33,7 +33,8 @@ internal class ManagerGlassEdge {
     private val radii = FloatArray(8)
 
     fun draw(scope: DrawScope, shape: Shape, dark: Boolean, alpha: Float,
-        lightX: Float = .5f, lightY: Float = -.3f, blackOutline: Boolean = true) {
+        lightX: Float = .5f, lightY: Float = -.3f, blackOutline: Boolean = true,
+        hiddenProgress: Float? = null) {
         if (scope.size.width <= 0f || scope.size.height <= 0f) return
         val target = scope.drawContext.canvas.nativeCanvas
         if (!target.isHardwareAccelerated) return
@@ -63,7 +64,11 @@ internal class ManagerGlassEdge {
         effect.setFloatUniform("highlightAlpha", alpha.coerceAtMost(1f))
         effect.setFloatUniform("lightDir1", lightX, lightY, -.05f)
         paint.strokeWidth = scope.density
+        val transparency = managerHighlightTransparency.floatValue
         GlassEdgeHighlight.draw(target, path, paint, effect, scope.density, dark, alpha > 0f,
-            managerHighlightTransparency.floatValue, blackOutline = blackOutline)
+            if (hiddenProgress == null) transparency else GlassEdgeHighlight.hiddenTransparency(transparency, hiddenProgress),
+            blackOutline = blackOutline, outlineProgress = hiddenProgress ?: 1f,
+            outlineStrokeDp = if (hiddenProgress == null) GlassEdgeHighlight.BLACK_HAIRLINE_STROKE_DP
+                else GlassEdgeHighlight.HIDDEN_BLACK_HAIRLINE_STROKE_DP)
     }
 }

@@ -9,12 +9,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /** RN content is fully attached: sample its child without changing Yoga's viewport. */
-internal class MiHealthRnTopVeil {
+internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, private val sport: Boolean = false) {
     private var veil: DeviceVeilView? = null
     private var source: ViewGroup? = null
     private var overlayHost: android.widget.FrameLayout? = null
     private var container: ViewGroup? = null
     private var originalOrder = emptyList<View>()
+    private var controls = emptyList<MiHealthHeaderAction>()
+    private val visible = Rect()
     private var observer: ViewTreeObserver? = null
     private var listener: ViewTreeObserver.OnPreDrawListener? = null
     private var lastProbe = 0L
@@ -23,15 +25,36 @@ internal class MiHealthRnTopVeil {
 
     fun currentGlassScene(): View? = veil?.takeIf { it.isShown && it.isAttachedToWindow }
     fun currentRawScene(): View? = source?.getChildAt(0)?.takeIf { it.isAttachedToWindow && it.isShown }
-    fun currentHeaderTitle(): TextView? = originalOrder.filterIsInstance<TextView>().singleOrNull()
-        ?.takeIf { it.isAttachedToWindow && it.parent === container }
+    fun currentHeaderTitle(): TextView? = headerTitle?.takeIf { it.isAttachedToWindow && it.isShown }
+    private var headerTitle: TextView? = null
+
+    private fun findHeaderTitle(roots: List<View>): TextView? {
+        val stack = ArrayDeque<View>()
+        roots.forEach { stack += it }
+        var title: TextView? = null
+        var visited = 0
+        while (stack.isNotEmpty() && visited++ < 64) {
+            val view = stack.removeLast()
+            if (!view.isShown || view is android.widget.HorizontalScrollView) continue
+            if (view is TextView && view.text.isNotBlank()) {
+                if (title != null) return null
+                title = view
+            } else if (view is ViewGroup) {
+                for (index in 0 until view.childCount) stack += view.getChildAt(index)
+            }
+        }
+        return title.takeIf { stack.isEmpty() }
+    }
     /** Same unclipped RN draw as the accepted veil, before any blur is applied. */
     fun recordMineButtonBackdrop(host: io.github.offlineglass.hook.GlassHostLayout) {
         veil?.recordMineButtonBackdrop(host)
     }
-    fun currentHeaderControls(): List<MiHealthHeaderAction> {
+    fun currentHeaderControls(): List<MiHealthHeaderAction> =
+        controls.filter { it.view.isAttachedToWindow && it.view.isShown }
+
+    private fun resolveHeaderControls(roots: List<View>): List<MiHealthHeaderAction> {
         val candidates = LinkedHashMap<View, String>()
-        val stack = ArrayDeque<View>(); originalOrder.forEach { stack += it }
+        val stack = ArrayDeque<View>(); roots.forEach { stack += it }
         var visited = 0
         while (stack.isNotEmpty() && visited++ < 80) {
             val view = stack.removeLast()
@@ -44,7 +67,7 @@ internal class MiHealthRnTopVeil {
                 view.width > 0 && view.height > 0 && view.width <= 64f * view.resources.displayMetrics.density &&
                 view.height <= 64f * view.resources.displayMetrics.density) {
                 var control = view
-                while (control.parent is ViewGroup && (control.parent as View) !in originalOrder) {
+                while (control.parent is ViewGroup && control !in roots) {
                     val parent = control.parent as ViewGroup
                     if (parent.width <= 0 || parent.height <= 0 || parent.width > 64f * parent.resources.displayMetrics.density || parent.height > 64f * parent.resources.displayMetrics.density) break
                     control = parent
@@ -52,6 +75,7 @@ internal class MiHealthRnTopVeil {
                 candidates[control] = label
             } else if (view is ViewGroup) for (i in 0 until view.childCount) stack += view.getChildAt(i)
         }
+        if (stack.isNotEmpty()) return emptyList()
         if (candidates.size == 1) return candidates.keys.map { MiHealthHeaderAction(it, true) }
         if (candidates.size != 2) return emptyList()
         // Verified MessageIcon accessibility key, not a local-coordinate or obfuscated-symbol guess.
@@ -62,18 +86,23 @@ internal class MiHealthRnTopVeil {
 
     fun currentScrollSource(): ViewGroup? = source?.takeIf { it.isShown && it.isAttachedToWindow }
 
+    private fun isVisibleSource(view: View): Boolean =
+        view.isAttachedToWindow && view.isShown && view.getGlobalVisibleRect(visible) &&
+            visible.width() >= view.width * .9f && visible.height() > 0
+
     fun update(root: View, now: Long, forceProbe: Boolean = false) {
         if (android.os.Build.VERSION.SDK_INT < 33 || (!forceProbe && now - lastProbe < 600L)) return
         lastProbe = now
         val current = source
-        if (current?.isShown == true && veil?.isAttachedToWindow == true) return
+        if (current != null && isVisibleSource(current) && veil?.isAttachedToWindow == true &&
+            controls.isNotEmpty() && controls.all { it.view.isAttachedToWindow && it.view.isShown }) return
         val stack = ArrayDeque<View>(); stack += root
         val matches = ArrayList<Binding>()
         var visited = 0
         while (stack.isNotEmpty() && visited++ < 600) {
             val view = stack.removeLast()
             if (!view.isShown || view === veil) continue
-            if (view is ScrollView && isReactScroll(view) && view.childCount == 1 && view.getChildAt(0) is ViewGroup && view.getGlobalVisibleRect(Rect())) {
+            if (view is ScrollView && isReactScroll(view) && view.childCount == 1 && view.getChildAt(0) is ViewGroup && isVisibleSource(view)) {
                 val parent = view.parent as? ViewGroup
                 if (parent != null && isReactGroup(parent)) {
                     val siblings = (0 until parent.childCount).map { parent.getChildAt(it) }.filter { it !== view && it !== veil }
@@ -84,17 +113,34 @@ internal class MiHealthRnTopVeil {
                     }
                 }
             }
+            if (wrappedFeed && view is ScrollView &&
+                view.childCount == 1 && view.getChildAt(0) is ViewGroup && view.isShown) {
+                val wrapper = view.parent as? ViewGroup
+                val parent = wrapper?.parent as? ViewGroup
+                if (wrapper != null && parent != null && isReactGroup(parent) &&
+                    (0 until wrapper.childCount).count { wrapper.getChildAt(it) is ScrollView } == 1 && wrapper.top > 0 && wrapper.width >= parent.width * .9f) {
+                    val siblings = (0 until parent.childCount).map { parent.getChildAt(it) }.filter { it !== wrapper }
+                    if (siblings.count { it is TextView && it.isShown } == 1 &&
+                        resolveHeaderControls(siblings).isNotEmpty()) {
+                        matches += Binding(parent, view, wrapper)
+                    }
+                }
+            }
             if (view is ScrollView && isReactScroll(view) && view.childCount == 1 &&
-                view.getChildAt(0) is ViewGroup && view.getGlobalVisibleRect(Rect())) {
+                view.getChildAt(0) is ViewGroup && isVisibleSource(view)) {
                 var branch: View = view
                 var ancestor = view.parent as? ViewGroup
                 var pagerSeen = false
                 var depth = 0
                 while (ancestor != null && depth++ < 10) {
-                    if (ancestor.accessibilityClassName?.toString() == "androidx.viewpager.widget.ViewPager") pagerSeen = true
+                    if (hierarchy(ancestor).any {
+                        it.name == "androidx.viewpager.widget.ViewPager" ||
+                            it.name == "androidx.viewpager2.widget.ViewPager2"
+                    }) pagerSeen = true
                     if (pagerSeen && isReactGroup(ancestor)) {
                         val siblings = (0 until ancestor.childCount).map { ancestor.getChildAt(it) }
-                        if (siblings.any { it is TextView } && siblings.any { it is android.widget.HorizontalScrollView } && branch.top > 0) {
+                        if (siblings.any { it is android.widget.HorizontalScrollView } &&
+                            (siblings.any { it is TextView } || sport && findHeaderTitle(siblings) != null) && branch.top > 0) {
                             matches += Binding(ancestor, view, branch)
                             break
                         }
@@ -108,27 +154,51 @@ internal class MiHealthRnTopVeil {
         if (stack.isNotEmpty() || matches.size != 1) return
         val binding = matches.single()
         val parent = binding.parent; val scroll = binding.list; val shell = binding.shell
-        val extension = if (shell !== scroll) (64f * scroll.resources.displayMetrics.density).toInt() else 0
+        val extension = if (shell !== scroll && !wrappedFeed) (64f * scroll.resources.displayMetrics.density).toInt() else 0
         val height = shell.top + extension
-        val next = DeviceVeilView(scroll.context, scroll, parent, if (shell !== scroll) 1.25f else 1f, shell === scroll)
-        if (!next.enableBlur(height)) return
+        val next = DeviceVeilView(scroll.context, scroll, parent, if (shell !== scroll && !wrappedFeed) 1.25f else 1f, shell === scroll || wrappedFeed)
+        val chromeRoots = (0 until parent.childCount).map { parent.getChildAt(it) }.filter { it !== shell }
+        val nextControls = resolveHeaderControls(chromeRoots)
+        if (current === scroll && container === parent && veil?.isAttachedToWindow == true) {
+            controls = nextControls
+            return
+        }
         dispose()
-        source = scroll; container = parent; veil = next
-        originalOrder = (0 until parent.childCount).map { parent.getChildAt(it) }.filter { it !== shell }
+        source = scroll; container = parent
+        originalOrder = chromeRoots
+        controls = nextControls
+        headerTitle = if (sport) findHeaderTitle(originalOrder)
+            else originalOrder.filterIsInstance<TextView>().singleOrNull()
+        if (!next.enableBlur(height)) return
+        veil = next
         val host = android.widget.FrameLayout(scroll.context).apply {
             isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             clipChildren = false; clipToPadding = false
         }
         host.addView(next, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val chrome = object : View(scroll.context) {
+            private val origin = IntArray(2)
+            private val actionPosition = IntArray(2)
             override fun onDraw(canvas: Canvas) {
+                val chromeSave = canvas.save()
+                getLocationOnScreen(origin)
+                for (action in controls) {
+                    val target = action.view
+                    if (!action.plus || !target.isAttachedToWindow) continue
+                    target.getLocationOnScreen(actionPosition)
+                    val left = actionPosition[0] - origin[0]
+                    val top = actionPosition[1] - origin[1]
+                    canvas.clipOutRect(left, top, left + target.width, top + target.height)
+                }
                 originalOrder.forEach { child ->
                     if (child.visibility == View.VISIBLE && child.alpha > 0f && child.parent === parent) {
-                        val save = canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (child.alpha * 255).toInt())
+                        val save = if (child.alpha >= 1f) canvas.save() else
+                            canvas.saveLayerAlpha(0f, 0f, width.toFloat(), height.toFloat(), (child.alpha * 255).toInt())
                         canvas.translate(child.left.toFloat(), child.top.toFloat()); canvas.concat(child.matrix)
                         child.draw(canvas); canvas.restoreToCount(save)
                     }
                 }
+                canvas.restoreToCount(chromeSave)
             }
         }
         host.addView(chrome, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -169,7 +239,7 @@ internal class MiHealthRnTopVeil {
         observer = null; listener = null
         overlayHost?.let { container?.overlay?.remove(it) }
         overlayHost = null
-        originalOrder = emptyList(); source = null; container = null; veil = null
+        originalOrder = emptyList(); controls = emptyList(); headerTitle = null; source = null; container = null; veil = null
     }
 
     private class DeviceVeilView(

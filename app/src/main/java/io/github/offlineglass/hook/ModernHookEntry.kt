@@ -13,6 +13,14 @@ class ModernHookEntry : XposedModule() {
         processName = param.processName
         XposedBridge.initialize(this)
         android.util.Log.i("LiquidTabModern", "api=$apiVersion framework=$frameworkName process=$processName")
+        // HyperOS's native launcher APK can have no DEX: its Java shell lives
+        // in a platform shared library, so PackageReady is not a reliable sole
+        // entry. Framework scope still decides whether this callback is loaded.
+        if (processName == "com.miui.home" &&
+            io.github.offlineglass.targets.XiaomiSystemTargets.isAvailable(processName)
+        ) runCatching {
+            io.github.offlineglass.hook.adapters.mi_home.HomeLspBootstrap.installProcess(processName)
+        }.onFailure { XposedBridge.log("LiquidTab native launcher process entry failed: $it") }
     }
     override fun onPackageReady(param: PackageReadyParam) {
         val input = XC_LoadPackage.LoadPackageParam().apply {

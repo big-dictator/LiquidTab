@@ -31,8 +31,11 @@ internal object JdAdapter : TargetAdapter {
         JdNavigationBinding.resolve(group)?.slots?.size
     override val honorsBackdropCaptureSetting = true
     override val ownsNavigationDrawing = true
-    // The lens samples page content only, on both the host and Surface paths.
     override val foregroundNavigationOverSelection = true
+    override val usesNavigationOpticalMix = true
+    override val persistentNavigationOpticalMix = true
+    override val foregroundUsesRenderedSelectionOutline = true
+    override val foregroundRequiresSubmittedIndicatorArtwork = true
     override val stagedNavigationSnapshot = true
     override val ownsNavigationSnapshotCapturePolicy = true
     override val supportsScheduledNavigationSnapshotRefresh = true

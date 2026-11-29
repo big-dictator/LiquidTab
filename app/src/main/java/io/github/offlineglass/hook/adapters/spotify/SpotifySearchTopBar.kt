@@ -3,7 +3,6 @@ package io.github.offlineglass.hook.adapters.spotify
 import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.*
-import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.view.*
 import android.widget.FrameLayout
@@ -39,30 +38,23 @@ internal object SpotifySearchTopBar {
         private var config=GlassConfig()
         private var configAt=0L
         private val nativeChrome=SpotifyNativeTopChrome()
+        private val searchBinding=SpotifySearchBinding()
+        private var structure: SpotifySearchBinding.Layout?=null
+        private var titleLabel=""
+        private var searchLabel=""
+        private var semanticAttempts=0
+        private var semanticRetryAt=0L
         private var composeNodes=emptyList<Any>()
         private var composeField=false
         private var scanAt=0L
-        private var startupLayoutAttempts=0
+        private var structureDirty=true
         private val startupLayout=ViewTreeObserver.OnGlobalLayoutListener {
-            // Coalesce bounded startup layout signals into the existing pre-draw.
-            // No scans, scheduled retries or whole-window draw veto here.
-            if(!active && startupLayoutAttempts<12) {
-                startupLayoutAttempts++
-                scanAt=0L
-            }
+            structureDirty=true
         }
         private var root: ViewGroup?=null
         private var bar: ViewGroup?=null
-        private var face: ViewGroup?=null
-        private var field: ViewGroup?=null
-        private var camera: View?=null
         private var bound: SpotifySearchBinding.Result?=null
         private var active=false
-        private var savedAlpha=1f
-        private var savedBackground: Drawable?=null
-        private var savedElevation=0f
-        private var savedTranslation=0f
-        private var savedTop=0
         private var oldStatus=0
         private var oldContrast=false
         private var observer: ViewTreeObserver?=null
@@ -83,14 +75,19 @@ internal object SpotifySearchTopBar {
         private var protection: ViewGroup?=null
         private val protectionAlpha=WeakHashMap<View,Float>()
         private var attemptedPin=false
-        private val panels=ArrayList<GlassHostLayout>()
-        private var builtConfig: GlassConfig?=null
-        private var sceneAt=Long.MIN_VALUE
-        private var cachedScene=emptyList<View>()
+        private var panel: GlassHostLayout?=null
+        private var backdropSource: View?=null
+        private var backdropAttempts=0
+        private val visibilityBounds=Rect()
+        private val leftBox=Rect()
+        private val rightBox=Rect()
+        private val titlePaint=Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface=Typeface.DEFAULT_BOLD }
+        private val avatarAction: () -> Boolean = { click { it.avatar } }
+        private val cameraAction: () -> Boolean = { click { it.camera } }
         private var focused=false
         private val attachListener=object: View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
-                if(!stopped) { scanAt=0L;observe();content.postInvalidateOnAnimation() }
+                if(!stopped) { scanAt=0L;structureDirty=true;observe();content.postInvalidateOnAnimation() }
             }
             override fun onViewDetachedFromWindow(v: View) {
                 observer?.takeIf { it.isAlive }?.let { it.removeOnPreDrawListener(this@Session);it.removeOnGlobalLayoutListener(startupLayout) };observer=null
@@ -140,50 +137,87 @@ internal object SpotifySearchTopBar {
             if(!config.enabled || activity.resources.configuration.orientation!=Configuration.ORIENTATION_PORTRAIT) { restore();return }
             nativeChrome.maintain()
             val hasFocus=activity.hasWindowFocus()
-            if(hasFocus && !focused) { scanAt=0;sceneAt=Long.MIN_VALUE;panels.forEach { it.invalidateProjectionCache();it.invalidateNavigationSnapshot() } }
+            if(hasFocus && !focused) {
+                scanAt=0;structureDirty=true;backdropAttempts=0
+                panel?.invalidateNavigationSnapshot()
+            }
             focused=hasFocus
             if(content.windowVisibility!=View.VISIBLE)return
             SpotifyTopDrawer.bind(layer,activity)
-            val drawer=find(content,"sidedrawer_compose_view")
-            val drawerOpen=drawer?.isShown==true && drawer.alpha>.001f && drawer.getGlobalVisibleRect(Rect())
-            SpotifyLibraryCompose.maintain(composeNodes)
-            val nativeRoot=find(content,"browse_content_state") as? ViewGroup
-            if(!drawerOpen && (SpotifyTopContinuity.eager(activity,"search") || scanAt==0L || now-scanAt>=350L || (nativeRoot!=null && nativeRoot!==root && nativeRoot.isShown) || (active && root?.isAttachedToWindow!=true))) {
-                scanAt=now
+            if(composeNodes.isNotEmpty())SpotifyLibraryCompose.maintain(composeNodes)
+            val eager=SpotifyTopContinuity.eager(activity,"search")
+            val interval=if(active)1000L else 500L
+            val retry=semanticRetryAt!=0L && now>=semanticRetryAt
+            if(!SpotifyTopDrawer.isOpen(activity) && (hasFocus || !active) &&
+                (eager || structureDirty || retry || scanAt==0L || now-scanAt>=interval)) {
+                structureDirty=false
                 val query=find(content,"query")
-                if(query?.isShown==true && query.getGlobalVisibleRect(Rect())) { restore();return }
-                val discovered=SpotifySearchBinding.layout(content) ?: run { restore();return }
-                val next=discovered.root
-                val nextBar=discovered.bar
-                val nextFace=discovered.face
-                val nextField=discovered.field
-                val nextCamera=discovered.camera
-                val data=discovered.data
-                if(discovered.composeField) {
-                    val masked=SpotifyLibraryCompose.bindVisual(data.search.source,listOf(data.search.virtualId),this) ?: return
-                    SpotifyLibraryCompose.forget(composeNodes.filter { old -> masked.none { it===old } },this)
-                    composeNodes=masked
+                if(query?.isShown==true && query.getGlobalVisibleRect(visibilityBounds)) { scanAt=now;restore();return }
+                val discovered=searchBinding.layout(content)
+                if(discovered==null) {
+                    scanAt=now
+                    if(root?.isAttachedToWindow!=true || root?.isShown!=true)restore()
+                } else if(discovered!=structure || eager || retry || scanAt==0L ||
+                    now-scanAt>=interval) {
+                    scanAt=now
+                    bind(discovered,now)
                 }
-                SpotifyProfileArtwork.ensure(activity,data.avatar) { scanAt=0L;content.invalidate() }
-                if(!active || bar!==nextBar || root!==next) {
-                    restore();root=next;bar=nextBar;face=nextFace;field=nextField;camera=nextCamera
-                    savedAlpha=nextBar.alpha;savedBackground=nextBar.background;savedElevation=nextBar.elevation
-                    savedTranslation=nextBar.translationY;savedTop=nextBar.top
-                    oldStatus=activity.window.statusBarColor;oldContrast=activity.window.isStatusBarContrastEnforced
-                    rootTranslation=next.translationY
-                    active=true
-                }
-                face=nextFace;field=nextField;camera=nextCamera;bound=data;composeField=discovered.composeField
-                if(panels.isEmpty() || builtConfig!=config)build()
             }
-            if(!active)return
+            if(!active || !SpotifyTopContinuity.accepts(activity,SpotifyTopContinuity.Page.SEARCH))return
+            if(panel==null)build()
             pin()
 
-            bar?.let { nativeChrome.hide(it);it.translationY=0f
+            bar?.let { if(it.translationY!=0f)it.translationY=0f
                 if(!composeField && it.top!=0)it.offsetTopAndBottom(-it.top) }
             layer.visibility=View.VISIBLE
-            activity.window.statusBarColor=Color.TRANSPARENT;activity.window.isStatusBarContrastEnforced=false
-            layout();extendViewport();layoutFeed()
+            if(activity.window.statusBarColor!=Color.TRANSPARENT)activity.window.statusBarColor=Color.TRANSPARENT
+            if(activity.window.isStatusBarContrastEnforced)activity.window.isStatusBarContrastEnforced=false
+            layout();extendViewport();layoutFeed();refreshBackdrop()
+        }
+        private fun bind(next: SpotifySearchBinding.Layout,now: Long) {
+            val data=searchBinding.read(next)
+            // The CoordinatorLayout, browse app bar, toolbar container and
+            // search field establish ownership before Compose actions are ready.
+            // The isolated full-Compose field still needs its own mask.
+            if(!next.composeField)nativeChrome.hide(next.bar)
+            if(data==null && next.composeField)return
+            val masked=if(next.composeField && data!=null)
+                SpotifyLibraryCompose.bindVisual(data.search.source,listOf(data.search.virtualId),this) ?: return
+                else emptyList()
+            if(next!=structure) { semanticAttempts=0;semanticRetryAt=0L }
+            if(!active || bar!==next.bar || root!==next.root) {
+                restore();root=next.root;bar=next.bar
+                oldStatus=activity.window.statusBarColor;oldContrast=activity.window.isStatusBarContrastEnforced
+                rootTranslation=next.root.translationY
+                active=true
+            }
+            SpotifyLibraryCompose.forget(composeNodes.filter { old -> masked.none { it===old } },this)
+            composeNodes=masked
+            if(next!=structure)bound=null
+            if(data!=null) {
+                if(bound==null)android.util.Log.i("SpotifyGlass","Search toolbar bound: native camera=${next.nativeCamera!=null}, Compose field=${next.composeField}")
+                bound=data;semanticAttempts=0;semanticRetryAt=0L
+            } else if(semanticAttempts<3 && bound==null) {
+                val delay=32L shl semanticAttempts++
+                semanticRetryAt=now+delay
+                content.postInvalidateDelayed(delay)
+                if(semanticAttempts==3)android.util.Log.w("SpotifyGlass","Search actions pending: profile/title/scanner or search-field semantics did not uniquely bind")
+            } else semanticRetryAt=0L
+            structure=next;composeField=next.composeField
+            titleLabel=bound?.title?.label ?: searchBinding.title(next)
+            val hint=bound?.search?.label ?: searchBinding.hint(next)
+            if(searchLabel!=hint) {
+                searchLabel=hint
+                panel?.let { it.contentDescription=hint;it.invalidateNavigationSnapshot() }
+            }
+            if(next.composeField)nativeChrome.hide(next.bar)
+            bound?.avatar?.let { SpotifyProfileArtwork.ensure(activity,it) { scanAt=0L;content.invalidate() } }
+        }
+        private fun click(action: (SpotifySearchBinding.Result) -> SpotifyHeaderBinding.Button): Boolean {
+            if(!active || !activity.hasWindowFocus() || root?.isShown!=true || SpotifyTopDrawer.isOpen(activity))return false
+            val current=searchBinding.layout(content) ?: return false
+            if(current!=structure)return false
+            return searchBinding.read(current)?.let(action)?.click()==true
         }
         private fun pin() {
             if(attemptedPin)return
@@ -269,113 +303,107 @@ internal object SpotifySearchTopBar {
             }
         }
         private fun layout() {
-            if(panels.size!=1)return
+            val host=panel ?: return
             val screen=decor.width.takeIf { it>0 } ?: return
             val side=((screen-glassHostWidthPx(content,5,config,density))/2).coerceAtLeast(0)
             val inset=decor.rootWindowInsets?.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())?.top ?: 0
             layer.topGradient.setFadeHeight(inset+dp(168f))
             val top=inset+dp(6f);val size=dp(48f)
-            val text=Paint().apply { textSize=24f*activity.resources.displayMetrics.scaledDensity;typeface=Typeface.DEFAULT_BOLD }
-            val wanted=dp(64f)+(text.measureText(bound?.title?.label.orEmpty())).roundToInt()
+            val label=titleLabel
+            titlePaint.textSize=24f*activity.resources.displayMetrics.scaledDensity
+            val wanted=dp(64f)+titlePaint.measureText(label).roundToInt()
             val titleWidth=wanted.coerceAtMost((screen-2*side-size-dp(12f)).coerceAtLeast(size)).coerceAtLeast(size)
-            val positions=listOf(intArrayOf(side,top,titleWidth,size),intArrayOf(screen-side-size,top,size,size),
-                intArrayOf(side,top+size+dp(8f),screen-2*side,dp(48f)))
-            SpotifyTopContinuity.show(activity,SpotifyTopContinuity.Page.SEARCH,config,
-                Rect(side,top,side+titleWidth,top+size),Rect(screen-side-size,top,screen-side,top+size),
-                bound?.title?.label.orEmpty(),(camera as? ImageView)?.drawable,
-                { face?.let { f -> field?.let { s -> SpotifySearchBinding.read(f,s) } }?.avatar?.click()==true },
-                { camera?.takeIf { it.isAttachedToWindow }?.performClick()==true },root ?: return)
-            panels.forEachIndexed { index,view ->
-                val values=positions[2];val old=view.layoutParams as? FrameLayout.LayoutParams
-                if(old==null || old.leftMargin!=values[0] || old.topMargin!=values[1] || old.width!=values[2] || old.height!=values[3])
-                    view.layoutParams=FrameLayout.LayoutParams(values[2],values[3],Gravity.TOP or Gravity.LEFT).apply { leftMargin=values[0];topMargin=values[1] }
+            leftBox.set(side,top,side+titleWidth,top+size)
+            rightBox.set(screen-side-size,top,screen-side,top+size)
+            val camera=(structure?.nativeCamera as? ImageView)?.drawable
+            SpotifyTopContinuity.show(activity,SpotifyTopContinuity.Page.SEARCH,config,leftBox,rightBox,label,camera,
+                avatarAction,cameraAction,root ?: return)
+            val fieldTop=top+size+dp(8f)
+            val width=(screen-2*side).coerceAtLeast(1)
+            val params=host.layoutParams as FrameLayout.LayoutParams
+            if(params.leftMargin!=side || params.topMargin!=fieldTop || params.width!=width || params.height!=size) {
+                params.leftMargin=side;params.topMargin=fieldTop;params.width=width;params.height=size
+                host.layoutParams=params
+            }
+        }
+        private fun refreshBackdrop() {
+            val host=panel ?: return
+            val page=root ?: return
+            if(!focused || config.solidBarEnabled || !config.backdropCapture || !host.isShown)return
+            if(backdropSource!==page) {
+                backdropSource=page;backdropAttempts=0
+                host.invalidate()
+            }
+            // The first traversal can precede Android's display-list commit.
+            // Keep the existing glass input during that handoff and wake only
+            // this control, with a fixed retry budget.
+            if(backdropAttempts<3 && host.retainedBackdropNodeForAdapter(page)==null) {
+                backdropAttempts++
+                host.postInvalidateOnAnimation()
             }
         }
         private fun build() {
-            layer.removeAllViews();panels.clear();builtConfig=config
-            for(kind in 2..2) {
-                val paint=Paint(Paint.ANTI_ALIAS_FLAG)
-                val path=Path()
-                val state=object: AppNavigationState {
-                    override val allowsSoftwareBackdropCapture=false
-                    override val backdropSceneViewsAreDescendants=true
-                    override fun resolveBackdropScene(host: View): View=content
-                    override fun backdropSceneViews(content: ViewGroup,hostIndex: Int)=scene()
-                    override fun backdropSceneBaseColor(scene: View,fallback: Int)=0xFF121212.toInt()
-                    override fun forceLiveBackdropFrame(selectedIndex: Int)=true
-                    override fun resolveAutoDarkMode(host: View)=true
-                    override fun retainNavigationWithoutNativeSource(selectedIndex: Int)=true
-                    override fun suppressRedrawnSource()=false
-                    override fun forceNavigationBarImmersed(host: GlassHostLayout)=false
-                    override fun pauseBackdropWork(host: View)=stopped || !active || !activity.hasWindowFocus() || !host.isShown
-                    override fun allowsHostTouch()=!SpotifyTopDrawer.isOpen(activity)
-                    override fun performTap(host: View,source: ViewGroup?,index: Int,slotCount: Int): Boolean {
-                        if(!active || !activity.hasWindowFocus() || root?.isShown!=true ||
-                            face?.isAttachedToWindow!=true || field?.isAttachedToWindow!=true)return false
-                        return when(kind) {
-                            0 -> face?.let { f -> field?.let { s -> SpotifySearchBinding.read(f,s) } }?.avatar?.click()==true
-                            1 -> camera?.takeIf { it.isAttachedToWindow }?.performClick()==true
-                            else -> face?.let { f -> field?.let { s -> SpotifySearchBinding.read(f,s) } }?.search?.click()==true
-                        }
+            val paint=android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+            var label=""
+            var clippedLabel=""
+            var labelWidth=0f
+            var labelSize=0f
+            val state=object: AppNavigationState {
+                override val allowsSoftwareBackdropCapture=false
+                // The verified browse root contains the live feed and none of
+                // the injected controls (which are siblings in DecorView).
+                override fun resolveBackdropScene(host: View): View?=root
+                override fun backdropSceneBaseColor(scene: View,fallback: Int)=0xFF121212.toInt()
+                override fun resolveAutoDarkMode(host: View)=true
+                override fun retainNavigationWithoutNativeSource(selectedIndex: Int)=true
+                override fun suppressRedrawnSource()=false
+                override fun forceNavigationBarImmersed(host: GlassHostLayout)=false
+                override fun pauseBackdropWork(host: View)=stopped || !active || !activity.hasWindowFocus() || !host.isShown
+                override fun allowsHostTouch()=!SpotifyTopDrawer.isOpen(activity)
+                override fun performTap(host: View,source: ViewGroup?,index: Int,slotCount: Int)=click { it.search }
+                override fun draw(canvas: Canvas,frame: AdapterNavigationFrame) {
+                    paint.color=Color.BLACK;paint.textSize=16f*frame.scaledDensity
+                    paint.style=Paint.Style.STROKE;paint.strokeWidth=2f*frame.density
+                    val x=22f*frame.density;val y=frame.height/2f;val r=7f*frame.density
+                    canvas.drawCircle(x,y-r*.2f,r,paint)
+                    canvas.drawLine(x+r*.7f,y+r*.5f,x+r*1.5f,y+r*1.3f,paint)
+                    paint.style=Paint.Style.FILL
+                    val available=(frame.width-56f*frame.density).coerceAtLeast(0f)
+                    if(label!=searchLabel || labelWidth!=available || labelSize!=paint.textSize) {
+                        label=searchLabel;labelWidth=available;labelSize=paint.textSize
+                        clippedLabel=android.text.TextUtils.ellipsize(label,paint,available,android.text.TextUtils.TruncateAt.END).toString()
                     }
-                    override fun draw(canvas: Canvas,frame: AdapterNavigationFrame) {
-                        val data=bound ?: return
-                        if(kind==0) {
-                            val image=dp(40f)*.72f;val center=frame.height/2f
-                            val save=canvas.save();canvas.translate(center-image/2,center-image/2)
-                            path.reset();path.addCircle(image/2,image/2,image/2,Path.Direction.CW);canvas.clipPath(path)
-                            SpotifyProfileArtwork.draw(activity,canvas,image);canvas.restoreToCount(save)
-                            paint.color=Color.WHITE;paint.typeface=Typeface.DEFAULT_BOLD;paint.textSize=24f*frame.scaledDensity
-                            canvas.drawText(data.title.label,dp(48f).toFloat(),frame.height/2-(paint.ascent()+paint.descent())/2,paint)
-                        } else if(kind==1) {
-                            val drawable=(camera as? ImageView)?.drawable
-                            if(drawable!=null) {
-                                val old=Rect(drawable.bounds);val side=dp(24f);val x=(frame.width-side)/2;val y=(frame.height-side)/2
-                                drawable.setBounds(x,y,x+side,y+side)
-                                drawable.draw(canvas);drawable.bounds=old
-                            }
-                        } else {
-                            paint.color=Color.BLACK;paint.typeface=Typeface.DEFAULT;paint.textSize=16f*frame.scaledDensity
-                            paint.style=Paint.Style.STROKE;paint.strokeWidth=2f*frame.density
-                            val x=22f*frame.density;val y=frame.height/2;val r=7f*frame.density
-                            canvas.drawCircle(x,y-r*.2f,r,paint);canvas.drawLine(x+r*.7f,y+r*.5f,x+r*1.5f,y+r*1.3f,paint)
-                            paint.style=Paint.Style.FILL
-                            val label=android.text.TextUtils.ellipsize(data.search.label,android.text.TextPaint(paint),
-                                (frame.width-56f*frame.density).coerceAtLeast(0f),android.text.TextUtils.TruncateAt.END).toString()
-                            canvas.drawText(label,44f*frame.density,frame.height/2-(paint.ascent()+paint.descent())/2,paint)
-                        }
-                    }
+                    canvas.drawText(clippedLabel,44f*frame.density,y-(paint.ascent()+paint.descent())/2,paint)
                 }
-                val adapter=object: TargetAdapter {
-                    override val key="spotify-search-button"
-                    override val outerPanelPressScale=1f+4f/48f
-                    override val pressedIndicatorScale=1f+4f/48f
-                    override val ownsNavigationDrawing=true
-                    override val ownsNavigationTap=true
-                    override val managesHostSiblingOrder=true
-                    override val skipNavigationSnapshot=true
-                    override val hasPerFrameScene=true
-                    override val allowRenderNodeRefresh=false
-                    override val retainsExistingBackdropRenderNode=true
-                    override val skipBackdropStableDelay=true
-                    override val allowsSystemBackgroundBlur=false
-                    private val matrix=Matrix()
-                    override fun liveBackdropTransform(parent: View,host: View,out: Matrix)=SpotifyBackdropSampling.transform(parent,host,out,matrix)
-                    override fun backdropBlurEffect(radius: Float)=SpotifyBackdropSampling.effect(radius)
-                    override fun createNavigationState(context: android.content.Context)=state
-                    override fun glassSurfaceFillColor(dark: Boolean,selectedIndex: Int,defaultColor: Int)=
-                        ((if(kind==2)Color.WHITE else 0xFF292929.toInt()) and 0xFFFFFF) or (Color.alpha(defaultColor) shl 24)
-                    override fun surfaceOpacityScale(config: GlassConfig)=if(kind==2)1f else config.spotifyBarOpacity
-                    override fun normalizeConfig(config: GlassConfig)=config.copy(detachedPublish=false,hiddenMask=0,iconOnly=true,
-                        barHeight=48f,cornerRadiusPercent=50f,selectedAccent=false)
-                }
-                val host=GlassHostLayout(activity,config,1,navigationSource=null,sliderEnabled=false,adapterOverride=adapter)
+            }
+            val adapter=object: TargetAdapter {
+                override val key="spotify-search-button"
+                override val outerPanelPressScale=1f+4f/48f
+                override val pressedIndicatorScale=1f+4f/48f
+                override val ownsNavigationDrawing=true
+                override val ownsNavigationTap=true
+                override val managesHostSiblingOrder=true
+                override val skipNavigationSnapshot=true
+                override val hasPerFrameScene=true
+                override val allowRenderNodeRefresh=false
+                override val retainsExistingBackdropRenderNode=true
+                override val skipBackdropStableDelay=true
+                override val allowsSystemBackgroundBlur=false
+                private val matrix=Matrix()
+                override fun liveBackdropTransform(parent: View,host: View,out: Matrix)=SpotifyBackdropSampling.transform(parent,host,out,matrix)
+                override fun backdropBlurEffect(radius: Float)=SpotifyBackdropSampling.effect(radius)
+                override fun createNavigationState(context: android.content.Context)=state
+                override fun glassSurfaceFillColor(dark: Boolean,selectedIndex: Int,defaultColor: Int)=
+                    0xFFFFFF or (Color.alpha(defaultColor) shl 24)
+                override fun normalizeConfig(config: GlassConfig)=config.copy(detachedPublish=false,hiddenMask=0,iconOnly=true,
+                    barHeight=48f,cornerRadiusPercent=50f,selectedAccent=false)
+            }
+            panel=GlassHostLayout(activity,config,1,navigationSource=null,sliderEnabled=false,adapterOverride=adapter).also { host ->
                 host.isClickable=true;host.isFocusable=false;host.elevation=0f
-                host.contentDescription=when(kind) { 0->bound?.title?.label;1->camera?.contentDescription;else->bound?.search?.label }
-                panels+=host;layer.addView(host,FrameLayout.LayoutParams(1,dp(48f)))
+                host.contentDescription=searchLabel
+                layer.addView(host,FrameLayout.LayoutParams(1,dp(48f)))
             }
         }
-        private fun scene(): List<View> = SpotifyBackdropScene.views(content)
         private fun restore() {
             SpotifyTopContinuity.leave(activity,SpotifyTopContinuity.Page.SEARCH)
             if(!config.enabled || activity.resources.configuration.orientation!=Configuration.ORIENTATION_PORTRAIT || stopped)nativeChrome.restore()
@@ -406,7 +434,10 @@ internal object SpotifySearchTopBar {
                 if(saved.padding && !saved.view.clipToPadding)saved.view.clipToPadding=true
             };viewportClips.clear()
             if(active) { activity.window.statusBarColor=oldStatus;activity.window.isStatusBarContrastEnforced=oldContrast }
-            attemptedPin=false;active=false;layer.visibility=View.GONE;sceneAt=Long.MIN_VALUE
+            attemptedPin=false;active=false;layer.visibility=View.GONE
+            structure=null;bound=null;root=null;bar=null
+            backdropSource=null;backdropAttempts=0
+            semanticAttempts=0;semanticRetryAt=0L
         }
         fun stop() {
             if(stopped)return
@@ -419,7 +450,7 @@ internal object SpotifySearchTopBar {
             // A main-queue task also runs if the old layer is already detached.
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 restore()
-                (layer.parent as? ViewGroup)?.removeView(layer);panels.clear()
+                (layer.parent as? ViewGroup)?.removeView(layer);panel=null
             }
         }
     }

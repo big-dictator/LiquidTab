@@ -7,8 +7,13 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.view.ViewGroup
 import android.view.View
+import android.view.MotionEvent
+import io.github.offlineglass.hook.GlassHostLayout
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.localizeNavigationLabel
+import io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+import kotlin.math.roundToInt
 
 /** Resize native Compose artwork after capture; no dependency on virtual View nodes. */
 internal class SpotifyNavigationState : AppNavigationState {
@@ -92,6 +97,7 @@ internal class SpotifyNavigationState : AppNavigationState {
     // RenderNode. Refresh the scene wrapper so the effect samples that update.
     override fun forceLiveBackdropFrame(selectedIndex: Int) = true
     override fun onHostWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) playerDock?.suspend()
         if (!hasFocus || !chromeEnabled) return
         chromePassDone = false
         sourceRef?.get()?.let { source ->
@@ -214,6 +220,26 @@ internal class SpotifyNavigationState : AppNavigationState {
     }
     private var chromeEnabled = true
     private val miniPlayerGlass = SpotifyMiniPlayerGlass()
+    private var playerDock: SpotifyPlayerDock? = null
+
+    override val ownsFeedCollapseGeometry = true
+
+    override fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? =
+        playerDock?.layout(base, width, height) ?: base
+
+    override fun interceptNavigationTouch(host: View, event: MotionEvent): Boolean? =
+        if (playerDock?.intercept(event) == true) true else null
+
+    override fun onHostPreDrawDuringTapTransition(host: View) {
+        val bar = host as? GlassHostLayout ?: return
+        val dock = playerDock ?: return
+        miniPlayerGlass.refreshDockGeometry(bar, dock)
+    }
+
+    override fun indicatorHorizontalGeometry(center: Float, width: Float): Pair<Float, Float>? {
+        val dock = playerDock ?: return null
+        return dock.indicatorGeometry(center, width)
+    }
     private val scrollPadding = java.util.WeakHashMap<ViewGroup, Pair<Int, Boolean>>()
     private fun updateScrollSafety(host: View, mini: View?) {
         val root = host.rootView
@@ -232,8 +258,11 @@ internal class SpotifyNavigationState : AppNavigationState {
         val scrollLocation = IntArray(2).also(scroll::getLocationInWindow)
         val coverLocation = IntArray(2).also(host::getLocationInWindow)
         if (mini != null && mini.isShown && mini.alpha > 0.001f && mini.height > 0) {
-            val miniLocation = IntArray(2).also(mini::getLocationInWindow)
-            coverLocation[1] = minOf(coverLocation[1], miniLocation[1])
+            // Reserve the expanded height throughout the motion. Reapplying
+            // list padding as the player moves would remeasure a scrolling feed.
+            val gap = io.github.offlineglass.hook.globalGlassBottomGapPx(host) / 2
+            val height = miniPlayerGlass.expandedHeight.takeIf { it > 0 } ?: mini.height
+            coverLocation[1] -= gap + height
         }
         val padding = maxOf(old.first, scrollLocation[1] + scroll.height - coverLocation[1] +
             (8f * host.resources.displayMetrics.density).toInt())
@@ -269,6 +298,7 @@ internal class SpotifyNavigationState : AppNavigationState {
         SpotifyNativeTabs.attach(host)
         if (!SpotifyNativeTabs.layoutKnown) {
             // Native chrome ownership is independent of model readiness.
+            playerDock?.suspend()
             return
         }
         val landscape = host.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -277,6 +307,7 @@ internal class SpotifyNavigationState : AppNavigationState {
             ?.let { it.detachedPublish && SpotifyNativeTabs.createVisible && it.hiddenMask and 16 == 0 } == true
         if (detachedCreate) createPending = false
         if (!chromeEnabled) {
+            playerDock?.suspend()
             restoreGradients()
             if (landscape) host.post {
                 (host.parent as? ViewGroup)?.removeView(host)
@@ -290,10 +321,25 @@ internal class SpotifyNavigationState : AppNavigationState {
         val displayed = (host as? io.github.offlineglass.hook.GlassHostLayout)?.adapterSelectedIndex
         if (desired != displayed) host.invalidate()
         suppressNativeChrome(source)
-        (host as? io.github.offlineglass.hook.GlassHostLayout)?.let {
+        (host as? GlassHostLayout)?.let {
             val fullWidth = io.github.offlineglass.hook.glassHostWidthPx(host.rootView, 5, it.config, density)
             fullArtworkSlotWidth = (fullWidth - 8f * density).coerceAtLeast(1f) / 5f
-            val mini = miniPlayerGlass.update(it, resolveBackdropScene(host))
+            val scene = resolveBackdropScene(host)
+            if (playerDock == null && it.config.feedScrollCollapse) {
+                playerDock = SpotifyPlayerDock(it) { resolveBackdropScene(it) }
+            }
+            val mini = miniPlayerGlass.update(it, scene, playerDock)
+            val nativeTabs = SpotifyNativeTabs.indices()
+            if (playerDock != null && (nativeTabs != dockNativeTabs || dockHiddenMask != it.config.hiddenMask)) {
+                dockNativeTabs = nativeTabs
+                dockHiddenMask = it.config.hiddenMask
+                dockVisibleTabs = nativeTabs.filter { it != 3 && dockHiddenMask and (1 shl it) == 0 }
+            }
+            playerDock?.let { dock ->
+                val previousPage = dock.page
+                dock.update(miniPlayerGlass.canDock() && it.isShown, desired, dockVisibleTabs, detachedCreate)
+                if (previousPage != dock.page && dock.progress > 0f) miniPlayerGlass.refreshDockGeometry(it, dock)
+            }
             updateScrollSafety(host, mini)
         }
     }
@@ -339,6 +385,8 @@ internal class SpotifyNavigationState : AppNavigationState {
     private fun restoreGradients() {
         chromePassDone = false
         chromePassSource.clear()
+        playerDock?.suspend()
+        playerDock = null
         miniPlayerGlass.restore()
         scrollPadding.forEach { (view, old) ->
             view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, old.first)
@@ -383,8 +431,12 @@ internal class SpotifyNavigationState : AppNavigationState {
     private var artworkDrawingTime = Long.MIN_VALUE
     private var artworkWidth = 0
     private var artworkHeight = 0
+    private var dockNativeTabs: List<Int>? = null
+    private var dockHiddenMask = -1
+    private var dockVisibleTabs: List<Int> = emptyList()
 
     override fun prepare(source: ViewGroup?, schedule: (Long, () -> Unit) -> Unit) {
+        if (sourceRef?.get() === source) return
         sourceRef = source?.let { java.lang.ref.WeakReference(it) }
         artworkDrawingTime = Long.MIN_VALUE
     }
@@ -439,29 +491,57 @@ internal class SpotifyNavigationState : AppNavigationState {
         // Geometric clipping, rather than the active page, chooses the visible color.
         val artworkColor = if (frame.hideSelectedForOptics) frame.accentColor else 0xFFB3B3B3.toInt()
         val selectedPaint = iconPaint(artworkColor)
+        val dockLayout = frame.barLayout?.takeIf { it.collapseProgress > 0f }
+        val collapse = dockLayout?.collapseProgress ?: 0f
+        val compactPage = playerDock?.page
+        val expandedSlot = if (dockLayout != null)
+            (dockLayout.expandedMainWidth - 8f * frame.density).coerceAtLeast(1f) / frame.enabledIndices.size.coerceAtLeast(1)
+            else frame.slotWidth
         frame.enabledIndices.forEachIndexed { visualIndex, index ->
             if (index == 4 && !SpotifyNativeTabs.createVisible) return@forEachIndexed
             val nativeIndex = nativeEntries.indexOf(index)
             if (nativeIndex < 0) return@forEachIndexed
             // Include the selected glyph as well: the foreground mask removes
             // its unrefracted copy inside the lens during optical mixing.
-            val cx = 4f * frame.density + (visualIndex + .5f) * frame.slotWidth
+            val expandedCenter = 4f * frame.density + (visualIndex + .5f) * expandedSlot
+            val detachedSearch = dockLayout?.actionIndex == 1 && index == 1
+            val remains = index == compactPage || detachedSearch
+            val opacity = if (remains) 1f else (1f - collapse * 2f).coerceAtLeast(0f)
+            if (opacity <= 0f) return@forEachIndexed
+            val cx = when {
+                dockLayout == null -> expandedCenter
+                detachedSearch -> dockLayout.actionLeft + dockLayout.actionSize / 2f
+                index == compactPage -> dockLayout.mainLeft + EdgeNavigationCollapse.selectedCenter(
+                    dockLayout, (visualIndex + .5f) / frame.enabledIndices.size, 4f * frame.density)
+                else -> dockLayout.mainLeft + 4f * frame.density + (visualIndex + .5f) * frame.slotWidth
+            }
+            val iconShrink = EdgeNavigationCollapse.artworkScale(collapse)
+            val compactY = if (detachedSearch) dockLayout!!.actionCenterY(frame.height.toFloat())
+                else dockLayout?.mainCenterY(frame.height.toFloat()) ?: frame.height / 2f
+            val iconY = SpotifyPlayerDock.mix(top + iconHeight / 2f, compactY, collapse)
+            val iconTopOnBar = iconY - iconHeight * iconShrink / 2f
+            val glyphColor = if (detachedSearch && collapse >= .5f) 0xFFB3B3B3.toInt() else artworkColor
+            val glyphPaint = if (glyphColor == artworkColor) selectedPaint else iconPaint(glyphColor)
             val nativeCx = (nativeIndex + .5f) * nativeSlotWidth
             fun label() {
-                if (frame.iconOnly) return
+                val alpha = opacity * (1f - 2f * collapse).coerceAtLeast(0f)
+                if (frame.iconOnly || alpha <= 0f) return
                 labelPaint.color = artworkColor
+                labelPaint.alpha = (255f * alpha).roundToInt()
                 canvas.drawText(frame.localizeNavigationLabel(navigationLabels[index]), cx, labelBaseline, labelPaint)
             }
             fun drawIcon() {
                 val saved = canvas.save()
-                canvas.translate(cx, top)
-                canvas.scale(iconDrawScale, iconDrawScale)
+                canvas.translate(cx, iconTopOnBar)
+                canvas.scale(iconDrawScale * iconShrink, iconDrawScale * iconShrink)
                 canvas.translate(-nativeCx, -iconTop)
                 canvas.clipRect(nativeIndex * nativeSlotWidth, iconTop, (nativeIndex + 1) * nativeSlotWidth, iconBottom)
                 // Tint only this glyph band. A null-bounds layer before the
                 // transform allocated the whole bar for every individual icon.
+                glyphPaint.alpha = (255f * opacity).roundToInt()
                 canvas.saveLayer(nativeIndex * nativeSlotWidth, iconTop,
-                    (nativeIndex + 1) * nativeSlotWidth, iconBottom, selectedPaint)
+                    (nativeIndex + 1) * nativeSlotWidth, iconBottom, glyphPaint)
+                glyphPaint.alpha = 255
                 canvas.drawRenderNode(artwork)
                 canvas.restoreToCount(saved)
             }
@@ -470,10 +550,11 @@ internal class SpotifyNavigationState : AppNavigationState {
                 // Draw its glyph independently so that plate never becomes artwork.
                 val paint = createPaint.apply {
                     color = artworkColor
+                    alpha = (255f * opacity).roundToInt()
                     strokeWidth = h * .027f * scale * iconScale
                 }
-                val size = h * .38f * iconDrawScale
-                val cy = top + iconHeight / 2f
+                val size = h * .38f * iconDrawScale * iconShrink
+                val cy = iconY
                 canvas.drawLine(cx - size / 2, cy, cx + size / 2, cy, paint)
                 canvas.drawLine(cx, cy - size / 2, cx, cy + size / 2, paint)
                 label()
@@ -488,8 +569,9 @@ internal class SpotifyNavigationState : AppNavigationState {
         if (!SpotifyNativeTabs.createVisible) return
         val layout = frame.barLayout ?: return
         if (layout.actionIndex != 4) return
+        if (layout.actionSize <= 0f) return
         val cx = layout.actionLeft + layout.actionSize / 2f
-        val cy = frame.height / 2f
+        val cy = layout.actionCenterY(frame.height.toFloat())
         val paint = detachedCreatePaint
         // Same runtime accent as the selected icon mask, not a separate green.
         paint.style = Paint.Style.FILL

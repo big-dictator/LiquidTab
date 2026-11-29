@@ -609,14 +609,29 @@ internal object BilibiliCommentGlass {
             val density = source.resources.displayMetrics.density
             val radius = min(width, height) / 2f
             val dark = source.resources.configuration.uiMode and 0x30 == 0x20
-            val scene = owner.capture()
             val saved = canvas.save()
             try {
-                val scale = 1f + press * if (circular) .075f else .035f
+                val scale = if (owner.config.liquidGlassEnabled && !owner.config.solidBarEnabled)
+                    1f + press * if (circular) .075f else .035f else 1f
                 canvas.scale(scale, scale, width / 2f, height / 2f)
                 shape.set(0f, 0f, width, height)
                 if (circular) { path.reset(); path.addOval(shape, Path.Direction.CW) }
                 else path.setBottomBarSquircle(shape, radius, owner.config.cornerSmoothing)
+                if (owner.config.solidBarEnabled) {
+                    if (node.hasDisplayList()) node.discardDisplayList()
+                    if (ambientNode.hasDisplayList()) {
+                        ambientNode.discardDisplayList()
+                        ambientSignature = ""
+                        owner.invalidateAmbient()
+                    }
+                    io.github.offlineglass.rendering.PostureGlass.track(source, false)
+                    io.github.offlineglass.rendering.FlatGlassSurface.draw(canvas, path, paint,
+                        if (dark) Color.rgb(33, 31, 38) else Color.WHITE, dark, density, owner.config.outlineEnabled)
+                    // Domestic DrawWithContent owns both the material and native foreground.
+                    if (!owner.api.international) XposedHelpers.callMethod(scope, owner.api.drawContentName)
+                    return
+                }
+                val scene = owner.capture()
                 val ambientPad = (24f * density).roundToInt()
                 val ambientKey = "$width/$height/$dark/${owner.config.cornerSmoothing}"
                 if (ambientKey != ambientSignature) {
@@ -671,19 +686,8 @@ internal object BilibiliCommentGlass {
                 paint.color = if (dark) Color.argb((owner.config.darkAlpha * 255f).toInt(), 33, 31, 38)
                     else Color.argb((owner.config.lightAlpha * 255f).toInt(), 255, 255, 255)
                 canvas.drawPath(path, paint)
-                if (owner.config.liquidGlassEnabled && !owner.config.solidBarEnabled) {
-                    if (owner.config.outlineEnabled) glassEdge.draw(canvas, path, density, dark, (if (dark) .42f else .6f) * 2f * owner.config.darkBarHighlightStrength)
-                } else {
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = density * .7f
-                paint.shader = LinearGradient(0f, 0f, width, height,
-                    intArrayOf(0xB3FFFFFF.toInt(), 0x18FFFFFF, 0x60FFFFFF), null, Shader.TileMode.CLAMP)
-                shape.inset(.35f * density, .35f * density)
-                if (circular) { outline.reset(); outline.addOval(shape, Path.Direction.CW) }
-                else outline.setBottomBarSquircle(shape, radius - .35f * density, owner.config.cornerSmoothing)
-                canvas.drawPath(outline, paint)
-                paint.shader = null; paint.style = Paint.Style.FILL
-                }
-                if (press > 0f || glow > 0f) {
+                if (owner.config.outlineEnabled) glassEdge.draw(canvas, path, density, dark, (if (dark) .42f else .6f) * 2f * owner.config.darkBarHighlightStrength)
+                if (owner.config.liquidGlassEnabled && (press > 0f || glow > 0f)) {
                     val highlight = ((max(press, 0f) * .20f + glow * .38f) * 255).toInt().coerceIn(0, 255)
                     paint.color = Color.WHITE
                     paint.shader = RadialGradient(width * touchX, height * touchY,

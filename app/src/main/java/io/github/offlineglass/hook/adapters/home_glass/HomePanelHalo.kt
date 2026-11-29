@@ -25,13 +25,20 @@ internal class HomePanelHalo(context: Context) : View(context) {
         private var enabled = false
         private var bindingSignature = Long.MIN_VALUE
         private val matrixValues = FloatArray(9)
+        private var searchWidth = 0
+        private var searchHeight = 0
+        private var blurDensity = 0f
+        private var blurEffect: RenderEffect? = null
 
         init { isClickable = false }
 
-        fun bind(hosts: List<GlassHostLayout>, smoothing: Float, dark: Boolean, enabled: Boolean) {
+        fun bind(hosts: List<GlassHostLayout>, smoothing: Float, dark: Boolean, enabled: Boolean,
+            searchWidth: Int = 0, searchHeight: Int = 0) {
             var signature = smoothing.toBits().toLong()
             signature = signature * 31 + if (dark) 1 else 0
             signature = signature * 31 + if (enabled) 1 else 0
+            signature = signature * 31 + searchWidth
+            signature = signature * 31 + searchHeight
             hosts.forEach { host ->
                 signature = signature * 31 + host.left
                 signature = signature * 31 + host.top
@@ -45,6 +52,8 @@ internal class HomePanelHalo(context: Context) : View(context) {
             this.smoothing = smoothing
             this.isDark = dark
             this.enabled = enabled
+            this.searchWidth = searchWidth
+            this.searchHeight = searchHeight
             visibility = if (enabled && dark) View.VISIBLE else View.GONE
             if (bindingSignature != signature) { bindingSignature = signature; invalidate() }
         }
@@ -53,11 +62,17 @@ internal class HomePanelHalo(context: Context) : View(context) {
             super.onDraw(canvas)
             if (!enabled || !isDark || !canvas.isHardwareAccelerated) return
             val density = resources.displayMetrics.density
+            if (blurDensity != density || blurEffect == null) {
+                blurDensity = density
+                val radius = 8f * density
+                blurEffect = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+            }
             hosts.take(4).forEachIndexed { index, host ->
                 if (!host.isShown || host.width <= 0 || host.height <= 0) return@forEachIndexed
-                val w = host.width; val h = host.height
+                val w = if (index == hosts.lastIndex && searchWidth > 0) searchWidth else host.width
+                val h = if (index == hosts.lastIndex && searchHeight > 0) searchHeight else host.height
                 val entry = entries[index]
-                val key = "$w/$h/$smoothing/$isDark"
+                val key = "$w/$h/$smoothing/$density"
                 if (entry.signature != key) {
                     val pad = (24f * density).roundToInt()
                     entry.node.setPosition(-pad, -pad, w + pad, h + pad)
@@ -69,8 +84,7 @@ internal class HomePanelHalo(context: Context) : View(context) {
                     paint.color = 0x52FFFFFF
                     recording.drawPath(shape, paint)
                     entry.node.endRecording()
-                    val blur = 8f * density
-                    entry.node.setRenderEffect(RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP))
+                    entry.node.setRenderEffect(blurEffect)
                     entry.signature = key
                 }
                 val save = canvas.save()

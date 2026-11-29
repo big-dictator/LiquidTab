@@ -28,6 +28,8 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
     private var publishAlpha = 1f
     private val publishPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private var lastAnimatedCapture = 0L
+    private var wasFeedCollapsed = false
+    private var snapshotRow = IntArray(0)
     private val bottomArtwork = TiebaBottomArtwork()
     private val bottomGradient = TiebaEdgeGradient(top = false)
     private val feedBottomInsets = TiebaFeedBottomInsets()
@@ -35,12 +37,21 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
 
     override fun onHostFrame(host: View) {
         isEnabled = glassHost.config.enabled
+        val collapsed = glassHost.usesFeedCollapseGeometry
+        if (isEnabled && wasFeedCollapsed && !collapsed) {
+            // Expansion returns from resource artwork to the native projection.
+            // Refresh even when the native row's layout signature is unchanged.
+            glassHost.invalidateProjectionCache()
+            glassHost.scheduleNavigationSnapshotRefresh(longArrayOf(48L, 120L, 240L))
+        }
+        wasFeedCollapsed = isEnabled && collapsed
         feedBottomInsets.update(glassHost, isEnabled)
         if (isEnabled) bottomArtwork.prepareOptical(glassHost.navigationSource)
         bottomGradient.updateBottom(glassHost, isEnabled)
     }
 
     override fun navigationOpticalMixEnabled(): Boolean = isEnabled && bottomArtwork.opticalReady
+    override fun feedCircleArtworkReady(): Boolean = bottomArtwork.opticalReady
 
     override fun includeNavigationInIndicatorScene(surfaceActive: Boolean): Boolean =
         navigationOpticalMixEnabled()
@@ -53,8 +64,10 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
         if (frame.hideSelectedForOptics) {
             if (bottomArtwork.opticalReady) {
                 bottomArtwork.drawOptical(canvas, frame, selected = true)
-                if (frame.barLayout == null) drawPublish(canvas, frame)
+                if (frame.barLayout?.actionSize?.let { it > 0f } != true) drawPublish(canvas, frame)
             }
+        } else if (frame.feedCollapseActive && bottomArtwork.opticalReady) {
+            bottomArtwork.drawOptical(canvas, frame, selected = false)
         } else {
             glassHost.drawOriginalNavigationForAdapter(canvas, frame.extraScale)
         }
@@ -62,6 +75,20 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
 
     override fun captureNavigation(source: ViewGroup, target: android.graphics.Bitmap): Boolean =
         glassHost.config.bottomBarIconOnly && bottomArtwork.capture(source, target)
+
+    override fun acceptCapturedNavigation(
+        source: ViewGroup?,
+        target: android.graphics.Bitmap,
+        selectedIndex: Int,
+    ): Boolean {
+        // A transient empty frame must never replace the last published bitmap.
+        if (snapshotRow.size != target.width) snapshotRow = IntArray(target.width)
+        for (y in 0 until target.height) {
+            target.getPixels(snapshotRow, 0, target.width, 0, y, target.width, 1)
+            if (snapshotRow.any { it ushr 24 != 0 }) return true
+        }
+        return false
+    }
 
     override fun sourceContentOffsetY(
         index: Int,
@@ -115,6 +142,8 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
     }
 
     override fun dispose() {
+        wasFeedCollapsed = false
+        snapshotRow = IntArray(0)
         bottomGradient.clear()
         feedBottomInsets.restore()
         bottomArtwork.clear()
@@ -167,7 +196,7 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
             val baseline = canvas.saveLayerAlpha(0f, 0f, frame.width.toFloat(), frame.height.toFloat(),
                 ((1f - mix) * 255f).toInt())
             drawSource()
-            if (frame.barLayout == null) drawPublish(canvas, frame)
+            if (frame.barLayout?.actionSize?.let { it > 0f } != true) drawPublish(canvas, frame)
             canvas.restoreToCount(baseline)
         }
         val outside = canvas.save()
@@ -175,21 +204,29 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
         val fade = if (mix < 1f) canvas.saveLayerAlpha(0f, 0f, frame.width.toFloat(), frame.height.toFloat(),
             (mix * 255f).toInt()) else -1
         bottomArtwork.drawOptical(canvas, frame, selected = false)
-        if (frame.barLayout == null) drawPublish(canvas, frame)
+        if (frame.barLayout?.actionSize?.let { it > 0f } != true) drawPublish(canvas, frame)
         if (fade >= 0) canvas.restoreToCount(fade)
         canvas.restoreToCount(outside)
-        if (frame.barLayout != null) drawPublish(canvas, frame)
+        if (frame.barLayout?.actionSize?.let { it > 0f } == true) drawPublish(canvas, frame)
         return true
     }
 
     private fun drawPublish(canvas: Canvas, frame: AdapterNavigationFrame) {
         if (publishArtwork?.isAttachedToWindow != true) return
-        val layout = frame.barLayout
-        if (layout == null && 2 !in frame.enabledIndices) return
+        val layout = frame.barLayout?.takeIf { it.actionSize > 0f }
+        val visual = frame.enabledIndices.indexOf(2)
+        if (layout == null && visual < 0) return
         val x = layout?.let { it.actionLeft + it.actionSize / 2f }
-            ?: frame.width * (frame.enabledIndices.indexOf(2) + 0.5f) / frame.enabledIndices.size
-        val y = frame.height / 2f
-        if (layout == null) {
+            ?: if (frame.feedCollapseActive) 4f * frame.density + (visual + .5f) * frame.artworkSlotWidth
+            else frame.width * (visual + 0.5f) / frame.enabledIndices.size
+        val y = layout?.actionCenterY(frame.height.toFloat()) ?: frame.height / 2f
+        if (layout == null) frame.drawFeedArtwork(canvas, visual, 2, x) { drawPublishGlyph(canvas, frame, x, y, false) }
+        else drawPublishGlyph(canvas, frame, x, y, true)
+    }
+
+    private fun drawPublishGlyph(canvas: Canvas, frame: AdapterNavigationFrame, x: Float, y: Float, detached: Boolean) {
+        val scale = if (detached) 1f - .22f * (frame.feedCollapseLayout?.collapseProgress ?: 0f) else 1f
+        if (!detached) {
             publishPaint.style = Paint.Style.FILL
             publishPaint.color = TIEBA_PUBLISH_BLUE
             val halfWidth = 16f * frame.density * TiebaAdapter.TAB_ICON_SCALE
@@ -199,9 +236,9 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
         }
         publishPaint.style = Paint.Style.STROKE
         publishPaint.strokeCap = Paint.Cap.ROUND
-        publishPaint.strokeWidth = 2f * frame.density * TiebaAdapter.TAB_ICON_SCALE
+        publishPaint.strokeWidth = 2f * frame.density * TiebaAdapter.TAB_ICON_SCALE * scale
         publishPaint.color = Color.WHITE
-        val arm = 6f * frame.density * TiebaAdapter.TAB_ICON_SCALE
+        val arm = 6f * frame.density * TiebaAdapter.TAB_ICON_SCALE * scale
         canvas.drawLine(x - arm, y, x + arm, y, publishPaint)
         canvas.drawLine(x, y - arm, x, y + arm, publishPaint)
     }

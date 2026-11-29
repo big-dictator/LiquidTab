@@ -68,13 +68,22 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
 
     fun draw(canvas: Canvas,node: Any,coordinate: Any,frame: XComposeBridge.Frame,shape: XComposeBridge.Shape): Boolean {
         val cfg=HookConfigReader.read(anchor.context,XAdapter.PACKAGE_NAME)
-        if (!cfg.enabled || !cfg.backdropCapture) { halo.hide();return false }
+        if (!cfg.enabled) { halo.hide();return false }
         val density=anchor.resources.displayMetrics.density
         val w=frame.width;val h=frame.height
         val radius=if(shape.radius>0) min(shape.radius,h/2f) else min(28f*density,h/2f)
         val next="$w/$h/$radius"
         val lens=shader
         prepareContour(frame,shape)
+        val dark=anchor.resources.configuration.uiMode and 0x30==0x20
+        val base=if(dark) Color.rgb(32,32,34) else Color.WHITE
+        if (cfg.solidBarEnabled) {
+            close()
+            io.github.offlineglass.rendering.FlatGlassSurface.draw(canvas, contour, paint,
+                base, dark, density, cfg.outlineEnabled)
+            return true
+        }
+        if (!cfg.backdropCapture) { halo.hide();return false }
         val blur=cfg.blurRadius*density
         // Follow measured native height continuously, including IME/line-count animations.
         // No dependency on private expanded-state fields or version-specific class names.
@@ -128,12 +137,10 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
             val gaussian=if(blur>0) NativeBackdropBlur.effect(blur,1.25f) else null
             currentEffect=if(optical!=null && gaussian!=null) RenderEffect.createChainEffect(optical,gaussian) else optical?:gaussian
         }
-        if(valid && (recorded || sampleEffect!==currentEffect)) {
+        if(sample.hasDisplayList() && (recorded || sampleEffect!==currentEffect)) {
             sample.setRenderEffect(currentEffect)
             sampleEffect=currentEffect
         }
-        val dark=anchor.resources.configuration.uiMode and 0x30==0x20
-        val base=if(dark) Color.rgb(32,32,34) else Color.WHITE
         if(exteriorVisible) halo.update(coordinate,contour,w,h,density,dark,next)
         paint.color=base
         // The complete native pass is clipped to this same contour upstream.
@@ -155,7 +162,7 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
         if(cfg.outlineEnabled) {
             paint.style=Paint.Style.STROKE;paint.strokeWidth=density
             paint.color=if(dark) 0x55ffffff else 0x77ffffff
-            highlight?.let {
+            highlight?.takeIf { cfg.liquidGlassEnabled }?.let {
                 var gx=if(cfg.postureEffectsEnabled) BloomTiltTracker.gravityX else 0f
                 var gy=if(cfg.postureEffectsEnabled) BloomTiltTracker.gravityY else 0f
                 when(anchor.display?.rotation) {

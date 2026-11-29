@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -42,7 +43,13 @@ internal object XhsVideoViewport {
     private class Session(activity: Activity) : ViewTreeObserver.OnPreDrawListener {
         private val root = activity.window.decorView as ViewGroup
         private val players = ArrayList<View>()
+        private val visiblePlayers = ArrayList<View>()
         private val bars = ArrayList<View>()
+        private val scrims = ArrayList<View>()
+        private val scrimBackgrounds = WeakHashMap<View, Drawable>()
+        private val scrimIds = listOf("video_feed_top_mask", "video_feed_bottom_mask").map {
+            root.resources.getIdentifier(it, "id", root.context.packageName)
+        }
         private val originals = WeakHashMap<View, ViewGroup.LayoutParams>()
         private val backgrounds = WeakHashMap<View, Drawable?>()
         private var lastScan = 0L
@@ -73,18 +80,37 @@ internal object XhsVideoViewport {
             if (lastScan == 0L || structureDirty && now - lastScan >= 100L || now - lastScan >= 500L) {
                 lastScan = now
                 structureDirty = false
-                players.clear(); bars.clear()
+                players.clear(); bars.clear(); scrims.clear()
                 fun visit(view: View) {
                     if (!view.isShown) return
+                    if (view.javaClass.name == ITEM && view is ViewGroup) {
+                        for (id in scrimIds) {
+                            if (id == 0) continue
+                            val scrim = view.findViewById<View>(id) ?: continue
+                            val chrome = scrim.parent as? ViewGroup ?: continue
+                            if (scrim.javaClass == View::class.java && !scrim.isClickable &&
+                                chrome.parent === view && scrim.width == view.width &&
+                                (scrim.background is GradientDrawable || scrimBackgrounds.containsKey(scrim))) {
+                                scrims.add(scrim)
+                            }
+                        }
+                    }
                     if (view.javaClass.name == PLAYER) { players.add(view); return }
                     if (view.javaClass.name == BAR) { bars.add(view); return }
                     if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i))
                 }
                 visit(root)
             }
+            if (buttons.isEnabled(root)) {
+                for (scrim in scrims) {
+                    val background = scrim.background as? GradientDrawable ?: continue
+                    scrimBackgrounds[scrim] = background
+                    scrim.background = null
+                }
+            } else restoreScrims()
             var activePlayer: View? = null
             var activeArea = 0L
-            val visiblePlayers = ArrayList<View>()
+            visiblePlayers.clear()
             for (player in players) {
                 if (!player.isAttachedToWindow || !player.getGlobalVisibleRect(visible)) continue
                 val layer = player.parent as? ViewGroup ?: continue
@@ -141,17 +167,22 @@ internal object XhsVideoViewport {
         }
         private fun restore() {
             buttons.restore()
+            restoreScrims()
             originals.forEach { (view, params) -> view.layoutParams = params }
             originals.clear()
             backgrounds.forEach { (view, background) -> if (view.background == null) view.background = background }
             backgrounds.clear()
+        }
+        private fun restoreScrims() {
+            scrimBackgrounds.forEach { (view, background) -> if (view.background == null) view.background = background }
+            scrimBackgrounds.clear()
         }
         fun stop() {
             if (listening && root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(this)
             if (listening && root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
             listening = false
             restore()
-            players.clear(); bars.clear()
+            players.clear(); visiblePlayers.clear(); bars.clear(); scrims.clear()
         }
     }
 }

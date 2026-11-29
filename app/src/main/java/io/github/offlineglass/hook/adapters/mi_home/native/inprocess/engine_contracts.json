@@ -1,0 +1,2478 @@
+{
+  "schema": 1,
+  "rows": [
+    {
+      "role": "kEngineReleaseTexture",
+      "semantic": "_ZN8impeller10BufferViewD2Ev",
+      "kind": 2,
+      "symbol_size": 112,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4162719742,
+        2835435508,
+        3019899072,
+        2852127731,
+        2432704513,
+        2457862144
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutter17DlBlurImageFilterC2EPKS0_@verified-structure",
+      "semantic": "_ZN7flutter17DlBlurImageFilterC2EPKS0_",
+      "kind": 2,
+      "symbol_size": 432,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2847760382,
+        2835437558,
+        2835501044,
+        1862329344,
+        3489680424,
+        2436129032
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        2667577375,
+        4290774015
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kNativeNeedsReadback",
+      "semantic": "_ZN7flutterL21BackdropNeedsReadbackEPKNS_13DlImageFilterE",
+      "kind": 2,
+      "symbol_size": 572,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4162654206,
+        2835437558,
+        2835501044,
+        3019899200,
+        4181721096,
+        2852127731
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kNativeMenuBlurMake",
+      "semantic": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib",
+      "kind": 2,
+      "symbol_size": 748,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506619391,
+        4244638702,
+        1828860909,
+        1828924395,
+        1828987881,
+        2835708925
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib@verified-structure",
+      "semantic": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib",
+      "kind": 2,
+      "symbol_size": 748,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2852127731,
+        302020872,
+        302020905,
+        1795817759,
+        313528330,
+        446670824
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib@verified-structure",
+      "semantic": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib",
+      "kind": 2,
+      "symbol_size": 748,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2852586486,
+        509624458,
+        509624427,
+        705037303,
+        704971768,
+        704906233
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib@verified-structure",
+      "semantic": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib",
+      "kind": 2,
+      "symbol_size": 748,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181744629,
+        1384131328,
+        505552896,
+        505433197,
+        505552928,
+        505498734
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib@verified-structure",
+      "semantic": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib",
+      "kind": 2,
+      "symbol_size": 748,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2840306685,
+        3944546581,
+        1409286496,
+        3086487029,
+        2853503968,
+        2485484999
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4278190111,
+        4294443039,
+        4294967295,
+        4227858432
+      ],
+      "calls": [
+        {
+          "word": 5,
+          "semantic": "_Znwm",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib@verified-structure",
+      "semantic": "_ZN7flutter17DlBlurImageFilter4MakeEffNS_10DlTileModeEiiidiiNSt3_fl6vectorIiNS2_9allocatorIiEEEES6_ddddliib",
+      "kind": 2,
+      "symbol_size": 748,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3108033513,
+        3108035563,
+        2432721557,
+        4181747688,
+        960725994,
+        1829350027
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kNativeClassicEquals",
+      "semantic": "_ZNK7flutter28DlClassicBlurRectImageFilter7equals_ERKNS_13DlImageFilterE",
+      "kind": 2,
+      "symbol_size": 532,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3175098368,
+        3175098401,
+        1384271336,
+        1923567720,
+        2124534784,
+        505872641
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kNativeGlassShared/kSearchShared",
+      "semantic": "_ZNK7flutter18DlGlassImageFilter6sharedEv",
+      "kind": 2,
+      "symbol_size": 512,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2847696894,
+        2835439608,
+        2835503094,
+        2835566580,
+        2852127732,
+        1384131328
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kNativeGlassEquals",
+      "semantic": "_ZNK7flutter18DlGlassImageFilter7equals_ERKNS_13DlImageFilterE",
+      "kind": 2,
+      "symbol_size": 1340,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3175098368,
+        3175098401,
+        1384271336,
+        1923567720,
+        2124534784,
+        505872641
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineGeoRect",
+      "semantic": "_ZNK8impeller15EllipseGeometry10GetGeoRectEv",
+      "kind": 2,
+      "symbol_size": 12,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        759235584,
+        759303170,
+        3596551104
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineMakeSuperellipse",
+      "semantic": "_ZN8impeller22RoundSuperellipseParam15MakeBoundsRadiiERKNS_5TRectIfEERKNS_13RoundingRadiiE",
+      "kind": 2,
+      "symbol_size": 1396,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506570239,
+        1828862959,
+        1828926445,
+        1828989931,
+        1829053417,
+        4177540094
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller13RoundingRadii6ScaledERKNS_5TRectIfEE@verified-structure",
+      "semantic": "_ZNK8impeller13RoundingRadii6ScaledERKNS_5TRectIfEE",
+      "kind": 2,
+      "symbol_size": 676,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        759203905,
+        3175088195,
+        3175091264,
+        505552992,
+        505431072,
+        1409286500
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller10RenderPassC2ENSt3_fl10shared_ptrIKNS_7ContextEEERKNS_12RenderTargetE@verified-structure",
+      "semantic": "_ZN8impeller10RenderPassC2ENSt3_fl10shared_ptrIKNS_7ContextEEERKNS_12RenderTargetE",
+      "kind": 2,
+      "symbol_size": 576,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181721728,
+        4181721096,
+        4181726472,
+        3594453248,
+        335544323,
+        2854159329
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432,
+        4294967295
+      ],
+      "calls": [
+        {
+          "word": 4,
+          "semantic": "_ZN8impeller10RenderPassC2ENSt3_fl10shared_ptrIKNS_7ContextEEERKNS_12RenderTargetE",
+          "offset": 312
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller10RenderPassC2ENSt3_fl10shared_ptrIKNS_7ContextEEERKNS_12RenderTargetE@verified-structure",
+      "semantic": "_ZN8impeller10RenderPassC2ENSt3_fl10shared_ptrIKNS_7ContextEEERKNS_12RenderTargetE",
+      "kind": 2,
+      "symbol_size": 576,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        960725640,
+        2840406665,
+        1895825695,
+        2592084264,
+        2592149833,
+        2432746080,
+        2853438433,
+        2835490408,
+        2550133833
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432
+      ],
+      "calls": [
+        {
+          "word": 8,
+          "semantic": "_ZN8impeller12RenderTargetC2ERKS0_",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineRuntimeStage",
+      "semantic": "_ZN8impeller12RuntimeStageC2EPKNS_2fb12RuntimeStageERKNSt3_fl10shared_ptrIN3fml7MappingEEE",
+      "kind": 2,
+      "symbol_size": 2708,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840849897,
+        2835446781,
+        2835509244,
+        2835572730,
+        2835636216,
+        2835699702
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineSaveLayer",
+      "semantic": "_ZN8impeller6Canvas9SaveLayerERKNS_5PaintENSt3_fl8optionalINS_5TRectIfEEEEPKN7flutter13DlImageFilterENS_20ContentBoundsPromiseEjbNS5_IlEENS5_ImEE",
+      "kind": 2,
+      "symbol_size": 17380,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840722925,
+        1828793323,
+        1828856809,
+        2835577853,
+        2835640316,
+        2835703802
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineClipGeometry",
+      "semantic": "_ZN8impeller6Canvas12ClipGeometryERKNS_8GeometryENS_6Entity13ClipOperationEbb",
+      "kind": 2,
+      "symbol_size": 7244,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840786411,
+        1828791273,
+        2835512317,
+        2835574780,
+        2835638266,
+        2835701752
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineGetLocalCoverage",
+      "semantic": "_ZNK8impeller6Canvas21GetLocalCoverageLimitEb",
+      "kind": 2,
+      "symbol_size": 1044,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840919533,
+        1828793323,
+        1828856809,
+        2835577853,
+        2835634166,
+        2835697652
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineConsumeBackdrop",
+      "semantic": "_ZN8impeller13PassBlurState17ConsumePendingAHBEv",
+      "kind": 2,
+      "symbol_size": 596,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506553855,
+        4177535998,
+        2835699702,
+        2835763188,
+        2852127731,
+        789046784
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineHyperMaterial",
+      "semantic": "_ZN8impeller6Canvas17DrawHyperMaterialEPKN7flutter13DlImageFilterERKNS_5TRectIfEERKNSt3_fl8optionalIS6_EENSA_IlEENSA_ImEEf",
+      "kind": 2,
+      "symbol_size": 22564,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840659439,
+        1828795373,
+        1828858859,
+        1828922345,
+        2835643389,
+        2835705852
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineEndReplay",
+      "semantic": "_ZN8impeller6Canvas9EndReplayEv",
+      "kind": 2,
+      "symbol_size": 5272,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840980969,
+        2835446781,
+        2835505144,
+        2835568630,
+        2835632116,
+        3507209215
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller16DlDispatcherBase21clipRoundSuperellipseERKNS_17RoundSuperellipseEN7flutter8DlClipOpEbb@verified-structure",
+      "semantic": "_ZN8impeller16DlDispatcherBase21clipRoundSuperellipseERKNS_17RoundSuperellipseEN7flutter8DlClipOpEbb",
+      "kind": 2,
+      "symbol_size": 824,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4026542632,
+        2434662664,
+        4177528808,
+        2432705512,
+        2432721152,
+        2432704770,
+        1856117792,
+        1015088096,
+        2549013610,
+        4181721768,
+        2853503968,
+        4181840136,
+        3594453248,
+        2432705505,
+        301990532,
+        705889250,
+        1384120355,
+        2550112639
+      ],
+      "masks": [
+        2667577375,
+        4290774015,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432
+      ],
+      "calls": [
+        {
+          "word": 8,
+          "semantic": "_ZNK8impeller13RoundingRadii6ScaledERKNS_5TRectIfEE",
+          "offset": 0
+        },
+        {
+          "word": 17,
+          "semantic": "_ZN8impeller6Canvas12ClipGeometryERKNS_8GeometryENS_6Entity13ClipOperationEbb",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "kWidgetImage_draw",
+      "semantic": "_ZN8impeller16DlDispatcherBase13drawImageRectE5sk_spIN7flutter7DlImageEERKNS_5TRectIfEES8_NS2_15DlImageSamplingEbNS2_19DlSrcRectConstraintE",
+      "kind": 2,
+      "symbol_size": 8060,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840659439,
+        1828795373,
+        1828858859,
+        1828922345,
+        2835643389,
+        2835705852,
+        2835769338,
+        2835832824,
+        2835896310,
+        2835959796,
+        3507307519,
+        4181721096,
+        704971770,
+        704906229,
+        2852324344,
+        2852127734,
+        2852258809,
+        4181840136,
+        2852193271,
+        2433008636,
+        3594453248,
+        4181721089,
+        2433319904,
+        2550094252
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432
+      ],
+      "calls": [
+        {
+          "word": 23,
+          "semantic": "_ZNK8impeller6Canvas18GetDataSpaceHelperEv",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller18CanvasDlDispatcherC2ERNS_14ContentContextERNS_12RenderTargetEbbNS_9BlendModeENS_5TRectIiEE@verified-structure",
+      "semantic": "_ZN8impeller18CanvasDlDispatcherC2ERNS_14ContentContextERNS_12RenderTargetEbbNS_9BlendModeENS_5TRectIiEE",
+      "kind": 2,
+      "symbol_size": 1304,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2433172096,
+        2550083857,
+        4177781395,
+        2840416244,
+        2840352758,
+        4181738494
+      ],
+      "masks": [
+        4294967295,
+        4227858432,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [
+        {
+          "word": 1,
+          "semantic": "_ZN8impeller6Canvas15SetupRenderPassEv",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller18CanvasDlDispatcher9GetCanvasEv@verified-structure",
+      "semantic": "_ZN8impeller18CanvasDlDispatcher9GetCanvasEv",
+      "kind": 2,
+      "symbol_size": 8,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2433171456,
+        3596551104
+      ],
+      "masks": [
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kWidgetSnapshot_target",
+      "semantic": "_ZN8impeller20DisplayListToTextureERK5sk_spIN7flutter11DisplayListEENS_5TSizeIlEERNS_11AiksContextEbbbNSt3_fl17basic_string_viewIcNSA_11char_traitsIcEEEENS_12RenderTarget10ColorGamutERKNS_6MatrixES7_",
+      "kind": 2,
+      "symbol_size": 3544,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1840849897,
+        2835446781,
+        2835509244,
+        2835572730,
+        2835636216,
+        2835699702
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK7flutter14AndroidContext18GetImpellerContextEv@verified-structure",
+      "semantic": "_ZNK7flutter14AndroidContext18GetImpellerContextEv",
+      "kind": 2,
+      "symbol_size": 40,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181724169,
+        1035994112,
+        1031799040,
+        3019899081,
+        4162785278,
+        2432704801,
+        1384120352,
+        2548636682
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432
+      ],
+      "calls": [
+        {
+          "word": 7,
+          "semantic": "__aarch64_ldadd8_relax",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "kWidgetImage_impeller_size",
+      "semantic": "_ZNK8impeller15DlImageImpeller7GetSizeEv",
+      "kind": 2,
+      "symbol_size": 36,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181723136,
+        3019899104,
+        4162785278,
+        4181721096,
+        4181726472,
+        3594453248,
+        3009444896,
+        4165011454
+      ],
+      "masks": [
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller19ColorSourceContents11GetCoverageERKNS_6EntityE@verified-structure",
+      "semantic": "_ZNK8impeller19ColorSourceContents11GetCoverageERKNS_6EntityE",
+      "kind": 2,
+      "symbol_size": 16,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181728256,
+        4181721097,
+        4181738786,
+        3592355904
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller15EllipseGeometry11GetCoverageERKNS_6MatrixE@verified-structure",
+      "semantic": "_ZNK8impeller15EllipseGeometry11GetCoverageERKNS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 356,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1384120361,
+        1031799043,
+        956317961,
+        3596551104
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller14FilterContents11GetCoverageERKNS_6EntityE@verified-structure",
+      "semantic": "_ZNK8impeller14FilterContents11GetCoverageERKNS_6EntityE",
+      "kind": 2,
+      "symbol_size": 532,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2432762499,
+        3546348808,
+        2853438432,
+        2657550598,
+        1334251681,
+        1019642855
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller14FilterContents11GetCoverageERKNS_6EntityE@verified-structure",
+      "semantic": "_ZNK8impeller14FilterContents11GetCoverageERKNS_6EntityE",
+      "kind": 2,
+      "symbol_size": 532,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3594453280,
+        960520840,
+        905970888,
+        960512616,
+        1895826719,
+        1409287265
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294443039,
+        4294967295,
+        4294967295,
+        4278190111
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE@verified-structure",
+      "semantic": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 84,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181722120,
+        2906718241,
+        2906655778,
+        2839729428,
+        2902655233,
+        2902592770
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE@verified-structure",
+      "semantic": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 84,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2906718241,
+        2906655778,
+        2839729428,
+        2902655233,
+        2902592770,
+        3944022687
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE@verified-structure",
+      "semantic": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 84,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2906655778,
+        2839729428,
+        2902655233,
+        2902592770,
+        3944022687,
+        1409286432
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE@verified-structure",
+      "semantic": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 84,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2839729428,
+        2902655233,
+        2902592770,
+        3944022687,
+        1409286432,
+        2852193267
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE@verified-structure",
+      "semantic": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 84,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2902655233,
+        2902592770,
+        3944022687,
+        1409286432,
+        2852193267,
+        4165011072
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE@verified-structure",
+      "semantic": "_ZN8impeller25FilterContentsFilterInput18SetEffectTransformERKNS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 84,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2902592770,
+        3944022687,
+        1409286432,
+        2852193267,
+        4165011072,
+        2853372897
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineMakeTextureInput",
+      "semantic": "_ZN8impeller11FilterInput4MakeENSt3_fl10shared_ptrINS_7TextureEEENS_6MatrixE",
+      "kind": 2,
+      "symbol_size": 128,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4162654206,
+        2835437558,
+        2835501044,
+        2852127733,
+        1384123136,
+        2852258803
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineRuntimeRender",
+      "semantic": "_ZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNSt3_fl6vectorINS1_10shared_ptrINS_11FilterInputEEENS1_9allocatorIS5_EEEERKNS_14ContentContextERKNS_6EntityERKNS_6MatrixERKNS_5TRectIfEERKNS1_8optionalISL_EE",
+      "kind": 2,
+      "symbol_size": 2180,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4229435370,
+        1828791273,
+        2835512317,
+        2835574780,
+        2835638266,
+        2835701752
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kRuntimeSnapshotJoin",
+      "semantic": "_ZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNSt3_fl6vectorINS1_10shared_ptrINS_11FilterInputEEENS1_9allocatorIS5_EEEERKNS_14ContentContextERKNS_6EntityERKNS_6MatrixERKNS_5TRectIfEERKNS1_8optionalISL_EE",
+      "kind": 2,
+      "symbol_size": 2180,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        960996328,
+        905973672,
+        2432812027,
+        4181752672,
+        3019903328,
+        4181721096
+      ],
+      "masks": [
+        4294967295,
+        4294443039,
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNSt3_fl6vectorINS1_10shared_ptrINS_11FilterInputEEENS1_9allocatorIS5_EEEERKNS_14ContentContextERKNS_6EntityERKNS_6MatrixERKNS_5TRectIfEERKNS1_8optionalISL_EE@verified-structure",
+      "semantic": "_ZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNSt3_fl6vectorINS1_10shared_ptrINS_11FilterInputEEENS1_9allocatorIS5_EEEERKNS_14ContentContextERKNS_6EntityERKNS_6MatrixERKNS_5TRectIfEERKNS1_8optionalISL_EE",
+      "kind": 2,
+      "symbol_size": 2180,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181808840,
+        4181809882,
+        3407151862,
+        4177530856,
+        2836032360,
+        3019899034
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_@verified-structure",
+      "semantic": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_",
+      "kind": 2,
+      "symbol_size": 768,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2969551720,
+        2433196296,
+        2432746487,
+        2906653952,
+        2852324339,
+        2852258804,
+        2852193269,
+        2852127734,
+        956359679,
+        2902689760,
+        2906718466,
+        251917825
+      ],
+      "masks": [
+        2667577375,
+        4290774015,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_@verified-structure",
+      "semantic": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_",
+      "kind": 2,
+      "symbol_size": 768,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        1833762817,
+        956380159,
+        956388351,
+        245486592,
+        1019838465,
+        2835775487,
+        1031808994,
+        4177539071,
+        4177557503
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_@verified-structure",
+      "semantic": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_",
+      "kind": 2,
+      "symbol_size": 768,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181744328,
+        1019904704,
+        1015579361,
+        3019899080,
+        2432704769,
+        1384120352,
+        1031799776,
+        2548452082,
+        1035994080,
+        2840323800,
+        1015644896,
+        3944219446
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [
+        {
+          "word": 7,
+          "semantic": "__aarch64_ldadd8_relax",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_@verified-structure",
+      "semantic": "_ZNSt3_fl10__function6__funcIZNK8impeller27RuntimeEffectFilterContents12RenderFilterERKNS_6vectorINS_10shared_ptrINS2_11FilterInputEEENS_9allocatorIS7_EEEERKNS2_14ContentContextERKNS2_6EntityERKNS2_6MatrixERKNS2_5TRectIfEERKNS_8optionalISN_EEE{lambda}NS8_ISU_EEFbSF_SI_RNS2_10RenderPassEEEclESF_SI_SX_",
+      "kind": 2,
+      "symbol_size": 768,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2432721896,
+        2432746464,
+        2853503969,
+        2853438434,
+        2853372899,
+        4177555447,
+        4177541096,
+        2483046225
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432
+      ],
+      "calls": [
+        {
+          "word": 7,
+          "semantic": "_ZNK8impeller21RuntimeEffectContents6RenderERKNS_14ContentContextERKNS_6EntityERNS_10RenderPassE",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller21RuntimeEffectContents14RegisterShaderERKNS_14ContentContextE@verified-structure",
+      "semantic": "_ZNK8impeller21RuntimeEffectContents14RegisterShaderERKNS_14ContentContextE",
+      "kind": 2,
+      "symbol_size": 2432,
+      "offset": 0,
+      "entry": false,
+      "validation": 1,
+      "field_scale": -1,
+      "words": [
+        4181739112,
+        4181740512,
+        1384120387,
+        960520457,
+        4181721098,
+        2839686412
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller21RuntimeEffectContents6RenderERKNS_14ContentContextERKNS_6EntityERNS_10RenderPassE@verified-structure",
+      "semantic": "_ZNK8impeller21RuntimeEffectContents6RenderERKNS_14ContentContextERKNS_6EntityERNS_10RenderPassE",
+      "kind": 2,
+      "symbol_size": 3392,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2847570941,
+        2835443708,
+        2835507194,
+        2835570680,
+        2835634166,
+        2835697652
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller16FillPathGeometry9GetSourceEv@verified-structure",
+      "semantic": "_ZNK8impeller16FillPathGeometry9GetSourceEv",
+      "kind": 2,
+      "symbol_size": 8,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2432745472,
+        3596551104
+      ],
+      "masks": [
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineGeoRadii",
+      "semantic": "_ZNK8impeller17RoundRectGeometry11GetGeoRadiiEv",
+      "kind": 2,
+      "symbol_size": 8,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        759366656,
+        3596551104
+      ],
+      "masks": [
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineGeoRadii4",
+      "semantic": "_ZNK8impeller25RoundSuperellipseGeometry12GetGeoRadii4Ev",
+      "kind": 2,
+      "symbol_size": 20,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3175094272,
+        3175096321,
+        3175100418,
+        3175098371,
+        3596551104
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller25RoundSuperellipseGeometry16GetSuperellipseNEv@verified-structure",
+      "semantic": "_ZNK8impeller25RoundSuperellipseGeometry16GetSuperellipseNEv",
+      "kind": 2,
+      "symbol_size": 100,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506897919,
+        2837150717,
+        2852127720,
+        2432709600,
+        2432704769,
+        2432721154
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK8impeller25RoundSuperellipseGeometry21GetSuperellipseParamsEv@verified-structure",
+      "semantic": "_ZNK8impeller25RoundSuperellipseGeometry21GetSuperellipseParamsEv",
+      "kind": 2,
+      "symbol_size": 16,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2432704513,
+        2432720898,
+        2852652000,
+        335544476
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432
+      ],
+      "calls": [
+        {
+          "word": 3,
+          "semantic": "_ZN8impeller12_GLOBAL__N_125ComputeSuperellipseParamsERKNS_5TRectIfEERKNS_13RoundingRadiiE",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "kDockScheduleFrame",
+      "semantic": "_ZN7flutter5Shell27OnPlatformViewScheduleFrameEv",
+      "kind": 2,
+      "symbol_size": 360,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506570239,
+        2835701758,
+        2835765238,
+        2835828724,
+        3577466965,
+        2852127732
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kSemanticsEnabled/kShellSemantics",
+      "semantic": "_ZN7flutter5Shell33OnPlatformViewSetSemanticsEnabledEb",
+      "kind": 2,
+      "symbol_size": 404,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506619391,
+        4177544190,
+        2835961846,
+        2836025332,
+        3577466965,
+        2852127732
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kShellFrame",
+      "semantic": "_ZN7flutter5Shell20OnAnimatorBeginFrameEN3fml9TimePointEm",
+      "kind": 2,
+      "symbol_size": 108,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2847823870,
+        2835435508,
+        2852127733,
+        2434596864,
+        2852258803,
+        2852193268
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4290774015,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kShellFrameThunk",
+      "semantic": "_ZThn8_N7flutter5Shell20OnAnimatorBeginFrameEN3fml9TimePointEm",
+      "kind": 2,
+      "symbol_size": 108,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2847823870,
+        2835435508,
+        2852127733,
+        2434588672,
+        2852258803,
+        2852193268
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4290774015,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutter12_GLOBAL__N_120DoMakeRasterSnapshotERK5sk_spINS_11DisplayListEEN8impeller5TSizeIiEEbbRKNSt3_fl12basic_stringIcNS9_11char_traitsIcEENS9_9allocatorIcEEEERKNS9_10shared_ptrINS6_11AiksContextEEE@verified-structure",
+      "semantic": "_ZN7flutter12_GLOBAL__N_120DoMakeRasterSnapshotERK5sk_spINS_11DisplayListEEN8impeller5TSizeIiEEbbRKNSt3_fl12basic_stringIcNS9_11char_traitsIcEENS9_9allocatorIcEEEERKNS9_10shared_ptrINS6_11AiksContextEEE",
+      "kind": 2,
+      "symbol_size": 1848,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181731297,
+        4177530856,
+        3107997672,
+        706675685,
+        2432803808,
+        301990790,
+        2853766114,
+        301990151,
+        2853700579,
+        2853635044,
+        2835513343,
+        3103790074,
+        2835380219,
+        2549600121,
+        4181735412
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4227858432,
+        4294967295
+      ],
+      "calls": [
+        {
+          "word": 13,
+          "semantic": "_ZN8impeller20DisplayListToTextureERK5sk_spIN7flutter11DisplayListEENS_5TSizeIlEERNS_11AiksContextEbbbNSt3_fl17basic_string_viewIcNSA_11char_traitsIcEEEENS_12RenderTarget10ColorGamutERKNS_6MatrixES7_",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "kWidgetSnapshot_call",
+      "semantic": "_ZN7flutter12_GLOBAL__N_120DoMakeRasterSnapshotERK5sk_spINS_11DisplayListEEN8impeller5TSizeIiEEbbRKNSt3_fl12basic_stringIcNS9_11char_traitsIcEENS9_9allocatorIcEEEERKNS9_10shared_ptrINS6_11AiksContextEEE",
+      "kind": 2,
+      "symbol_size": 1848,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2549600121,
+        4181735412,
+        3019900404,
+        1384126208,
+        2483785253,
+        4181736424
+      ],
+      "masks": [
+        4227858432,
+        4294967295,
+        4278190111,
+        4294967295,
+        4227858432,
+        4294967295
+      ],
+      "calls": [
+        {
+          "word": 0,
+          "semantic": "_ZN8impeller20DisplayListToTextureERK5sk_spIN7flutter11DisplayListEENS_5TSizeIlEERNS_11AiksContextEbbbNSt3_fl17basic_string_viewIcNSA_11char_traitsIcEEEENS_12RenderTarget10ColorGamutERKNS_6MatrixES7_",
+          "offset": 0
+        },
+        {
+          "word": 4,
+          "semantic": "_Znwm",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "kWidgetSnapshot_continuation",
+      "semantic": "_ZN7flutter12_GLOBAL__N_120DoMakeRasterSnapshotERK5sk_spINS_11DisplayListEEN8impeller5TSizeIiEEbbRKNSt3_fl12basic_stringIcNS9_11char_traitsIcEENS9_9allocatorIcEEEERKNS9_10shared_ptrINS6_11AiksContextEEE",
+      "kind": 2,
+      "symbol_size": 1848,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181735412,
+        3019900404,
+        1384126208,
+        2483785253,
+        4181736424,
+        1325659648
+      ],
+      "masks": [
+        4294967295,
+        4278190111,
+        4294967295,
+        4227858432,
+        4294967295,
+        4294967295
+      ],
+      "calls": [
+        {
+          "word": 3,
+          "semantic": "_Znwm",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineInitCompose",
+      "semantic": "_ZN5tonic13FfiDispatcherIN7flutter11ImageFilterEMS2_FvPS2_S3_EXadL_ZNS2_17initComposeFilterES3_S3_EEE4CallEPNS_13DartWrappableES8_S8_",
+      "kind": 2,
+      "symbol_size": 548,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506537471,
+        2835634174,
+        2835697652,
+        2852258804,
+        2852127731,
+        956366879
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kEngineInitShader",
+      "semantic": "_ZN5tonic13FfiDispatcherIN7flutter11ImageFilterEMS2_FvPNS1_22ReusableFragmentShaderEEXadL_ZNS2_10initShaderES4_EEE4CallEPNS_13DartWrappableES9_",
+      "kind": 2,
+      "symbol_size": 556,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        3506865151,
+        4177568765,
+        2836754430,
+        2836817914,
+        2836881400,
+        2836944886
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kWidgetImage_gpu_size",
+      "semantic": "_ZNK7flutter10DlImageGPU7GetSizeEv",
+      "kind": 2,
+      "symbol_size": 104,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2847823870,
+        2835435508,
+        4181723156,
+        3019899412,
+        2432705153,
+        1384120352,
+        2548047569,
+        4181725843
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4227858432,
+        4294967295
+      ],
+      "calls": [
+        {
+          "word": 6,
+          "semantic": "__aarch64_ldadd4_relax",
+          "offset": 0
+        }
+      ],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK7flutter26DlDeferredImageGPUImpeller16impeller_textureEv@verified-structure",
+      "semantic": "_ZNK7flutter26DlDeferredImageGPUImpeller16impeller_textureEv",
+      "kind": 2,
+      "symbol_size": 56,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181723146,
+        3019899242,
+        4181727561,
+        1019380032,
+        1031799040,
+        3019899081
+      ],
+      "masks": [
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZNK7flutter26DlDeferredImageGPUImpeller7GetSizeEv@verified-structure",
+      "semantic": "_ZNK7flutter26DlDeferredImageGPUImpeller7GetSizeEv",
+      "kind": 2,
+      "symbol_size": 24,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4181723144,
+        3019898984,
+        4181724416,
+        3596551104,
+        2854159328,
+        3596551104
+      ],
+      "masks": [
+        4294967295,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kGuardReclaimHelper",
+      "semantic": "_ZN7flutter12_GLOBAL__N_120madvise_skipping_pinEPvmPKNS0_8PinRangeEPm",
+      "kind": 2,
+      "symbol_size": 168,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4162654206,
+        2835437558,
+        2835501044,
+        2852324339,
+        2852193268,
+        3019899586
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4278190111
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kGuardReleaseCold",
+      "semantic": "_ZN7flutter28ReleaseApkAndSoColdMmapPagesEi",
+      "kind": 2,
+      "symbol_size": 2076,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        2847570941,
+        2835443708,
+        2835507194,
+        2835570680,
+        2835634166,
+        2835697652
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "_ZN7flutterL22madvise_resident_pagesEmmlPKNS_12_GLOBAL__N_18PinRangeE@verified-structure",
+      "semantic": "_ZN7flutterL22madvise_resident_pagesEmmlPKNS_12_GLOBAL__N_18PinRangeE",
+      "kind": 2,
+      "symbol_size": 292,
+      "offset": 0,
+      "entry": true,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [
+        4162588670,
+        2835439608,
+        2835503094,
+        2835566580,
+        2852127732,
+        3942645815
+      ],
+      "masks": [
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": [],
+      "target_in_window": 0
+    },
+    {
+      "role": "kVtMapping",
+      "semantic": "_ZTVN3fml15NonOwnedMappingE",
+      "kind": 1,
+      "symbol_size": 56,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtBlurFilter",
+      "semantic": "_ZTVN7flutter17DlBlurImageFilterE",
+      "kind": 1,
+      "symbol_size": 208,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtBlurRect",
+      "semantic": "_ZTVN7flutter21DlBlurRectImageFilterE",
+      "kind": 1,
+      "symbol_size": 208,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtClassicBlurRect",
+      "semantic": "_ZTVN7flutter28DlClassicBlurRectImageFilterE",
+      "kind": 1,
+      "symbol_size": 208,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtComposeFilter",
+      "semantic": "_ZTVN7flutter20DlComposeImageFilterE",
+      "kind": 1,
+      "symbol_size": 208,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtRuntimeFilter",
+      "semantic": "_ZTVN7flutter26DlRuntimeEffectImageFilterE",
+      "kind": 1,
+      "symbol_size": 208,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kMenuContinuousPathVtable",
+      "semantic": "_ZTVN8impeller19RoundRectPathSourceE",
+      "kind": 1,
+      "symbol_size": 72,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtGlassFilter",
+      "semantic": "_ZTVN7flutter18DlGlassImageFilterE",
+      "kind": 1,
+      "symbol_size": 208,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kWidgetImage_canvas_vtable",
+      "semantic": "_ZTVN8impeller18CanvasDlDispatcherE",
+      "kind": 1,
+      "symbol_size": 960,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kWidgetImage_impeller_vtable",
+      "semantic": "_ZTVN8impeller15DlImageImpellerE",
+      "kind": 1,
+      "symbol_size": 168,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtRuntimeEffect",
+      "semantic": "_ZTVN7flutter23DlRuntimeEffectImpellerE",
+      "kind": 1,
+      "symbol_size": 56,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtRoundRect",
+      "semantic": "_ZTVN8impeller17RoundRectGeometryE",
+      "kind": 1,
+      "symbol_size": 192,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kVtFillRoundRect",
+      "semantic": "_ZTVN8impeller21FillRoundRectGeometryE",
+      "kind": 1,
+      "symbol_size": 200,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kMenuContinuousVtable/kVtRoundSuperellipse",
+      "semantic": "_ZTVN8impeller25RoundSuperellipseGeometryE",
+      "kind": 1,
+      "symbol_size": 192,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kWidgetImage_gpu_vtable",
+      "semantic": "_ZTVN7flutter10DlImageGPUE",
+      "kind": 1,
+      "symbol_size": 168,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kWidgetImage_image_vtable",
+      "semantic": "_ZTVN7flutter26DlDeferredImageGPUImpellerE",
+      "kind": 1,
+      "symbol_size": 168,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kWidgetImage_wrapper_vtable",
+      "semantic": "_ZTVN7flutter26DlDeferredImageGPUImpeller12ImageWrapperE",
+      "kind": 1,
+      "symbol_size": 32,
+      "offset": 16,
+      "entry": false,
+      "validation": 0,
+      "field_scale": -1,
+      "words": [],
+      "masks": [],
+      "calls": []
+    },
+    {
+      "role": "kNativeMaterialRect",
+      "semantic": "_ZN8impeller6Canvas12ClipGeometryERKNS_8GeometryENS_6Entity13ClipOperationEbb",
+      "kind": 2,
+      "symbol_size": 7244,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": 4,
+      "target_in_window": 0,
+      "words": [
+        1031852032,
+        1409342112,
+        2840830569,
+        1384139787,
+        2332623112,
+        4181758569
+      ],
+      "masks": [
+        4290774015,
+        4278190111,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": []
+    },
+    {
+      "role": "kNativeMaterialHasShape",
+      "semantic": "_ZN8impeller6Canvas9SaveLayerERKNS_5PaintENSt3_fl8optionalINS_5TRectIfEEEEPKN7flutter13DlImageFilterENS_20ContentBoundsPromiseEjbNS5_IlEENS5_ImEE",
+      "kind": 2,
+      "symbol_size": 17380,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": 0,
+      "target_in_window": 0,
+      "words": [
+        957171327,
+        4181725856,
+        3036676503,
+        3036676448,
+        4181724840,
+        3036676392
+      ],
+      "masks": [
+        4290774015,
+        4294967295,
+        4278190111,
+        4278190111,
+        4294967295,
+        4278190111
+      ],
+      "calls": []
+    },
+    {
+      "role": "kNativeMaterialHasShapeRead",
+      "semantic": "_ZN8impeller6Canvas17DrawHyperMaterialEPKN7flutter13DlImageFilterERKNS_5TRectIfEERKNSt3_fl8optionalIS6_EENSA_IlEENSA_ImEEf",
+      "kind": 2,
+      "symbol_size": 22564,
+      "offset": 0,
+      "entry": false,
+      "validation": 0,
+      "field_scale": 0,
+      "target_in_window": 0,
+      "words": [
+        961365608,
+        905970632,
+        3175420513,
+        3175423586,
+        3175419488,
+        505421864
+      ],
+      "masks": [
+        4290774015,
+        4294443039,
+        4294967295,
+        4294967295,
+        4294967295,
+        4294967295
+      ],
+      "calls": []
+    }
+  ]
+}

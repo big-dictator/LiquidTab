@@ -85,13 +85,15 @@ internal class TiebaBottomArtwork {
             if (visualIndex < 0 || slot.iconFrame.height <= 0 || slot.iconFrame.width <= 0) return@forEach
             val glyphs = slot.glyphs ?: return@forEach
             val drawable = if (selected) glyphs.selected else glyphs.idle
-            val centerX = 4f * frame.density + (visualIndex + 0.5f) * frame.slotWidth
+            val centerX = 4f * frame.density + (visualIndex + 0.5f) * frame.artworkSlotWidth
+            val save = frame.beginFeedArtwork(canvas, visualIndex, slot.index, centerX)
+            if (save < 0) return@forEach
             val sourceCenterX = (slot.index + 0.5f) * row.width / frame.slotCount
             boundsInRow(row, slot.iconFrame)
             val iconCenter = rect.exactCenterY()
-            val sourceCenterY = if (frame.iconOnly) iconCenter else row.height / 2f
+            val caption = if (frame.iconOnly) 0f else frame.labelFraction(slot.index)
+            val sourceCenterY = iconCenter + (row.height / 2f - iconCenter) * caption
             val box = minOf(rect.width(), rect.height()) * TiebaAdapter.TAB_ICON_SCALE * frame.iconScale
-            val save = canvas.save()
             canvas.translate(centerX, hostCenter)
             canvas.scale(scale, scale)
             canvas.translate(-sourceCenterX, -sourceCenterY)
@@ -110,11 +112,12 @@ internal class TiebaBottomArtwork {
                 (glyphCenterX + glyphWidth / 2f).roundToInt(), (iconCenter + glyphHeight / 2f).roundToInt(),
             )
             drawable.draw(canvas)
-            if (!frame.iconOnly && slot.label.visibility == View.VISIBLE) {
+            if (caption > 0f && slot.label.visibility == View.VISIBLE) {
                 boundsInRow(row, slot.label)
                 textPaint.set(slot.label.paint)
                 textPaint.textAlign = Paint.Align.CENTER
                 textPaint.color = labelColor
+                textPaint.alpha = (textPaint.alpha * caption).toInt()
                 canvas.drawText(slot.label.text.toString(), rect.exactCenterX(),
                     rect.top + slot.label.translationY + slot.label.baseline, textPaint)
             }

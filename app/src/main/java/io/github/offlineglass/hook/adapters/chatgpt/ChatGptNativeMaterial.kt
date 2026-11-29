@@ -78,37 +78,6 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         val config = normalizedConfig(anchor)
         if (!config.enabled) { suspendRendering(); return false }
         val density = anchor.resources.displayMetrics.density
-        val radius = config.blurRadius * density
-        val pad = ceil(NativeBackdropBlur.padding(radius, 24f * density * config.refractionPaddingScale)).toInt()
-        val renderScale = if (inputContour) .75f else 1f
-        val width = ceil((shape.width+2*pad)*renderScale).toInt()
-        val height = ceil((shape.height+2*pad)*renderScale).toInt()
-        val producerKey = ChatGptHazeBackdrop.recordingKey(consumer, inputContour)
-        if (producerKey == null) {
-            independentShadow.hide()
-            return false
-        }
-        if (producerKey != recordingKey ||
-            recordedWidth != shape.width || recordedHeight != shape.height || recordedPad != pad || !sample.hasDisplayList()) {
-            sample.setPosition(0, 0, width, height)
-            val recording = sample.beginRecording(width, height)
-            try {
-                recording.scale(renderScale,renderScale)
-                sourceCount = ChatGptHazeBackdrop.draw(recording, anchor, consumer, screen, shape.width, shape.height, pad)
-            } finally { sample.endRecording() }
-            recordingKey = if (sourceCount > 0) producerKey else null
-            recordedWidth=shape.width;recordedHeight=shape.height;recordedPad=pad
-        }
-        val count = sourceCount
-        if(reportedShape!==shape||reportedConfig!==config||reportedSources!=count){
-        reportedShape=shape;reportedConfig=config;reportedSources=count
-        ChatGptDiagnostics.report(anchor.context, "material.$surface",
-            "nativeSources=$count; nativeSize=${shape.width}x${shape.height}; screen=$screen; blurPx=$radius; liquid=${config.liquidGlassEnabled}; lens=${lens != null}; nativeBorderSkipped=${ChatGptComposeBackground.hasSkippedBorder(consumer)}; nativeShadowSkipped=${ChatGptComposeBackground.hasSkippedShadow(consumer)}")
-        }
-        if (count == 0) {
-            independentShadow.hide()
-            return false
-        }
         // Composer may expose a generic Path outline, unlike header buttons.
         // Its cornerRadii array is then all zero; that is not a rectangular input.
         val geometryChanged=geometryShape!==shape||geometryDensity!=density
@@ -145,6 +114,45 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
             }
         }
         if (inputContour || surface == ChatGptSurface.POPUP) shape.contentClip = continuous
+        if (config.solidBarEnabled) {
+            if (recordingKey != null || sample.hasDisplayList()) suspendRendering()
+            PostureGlass.track(anchor, false)
+            val dark = anchor.resources.configuration.uiMode and 0x30 == 0x20
+            io.github.offlineglass.rendering.FlatGlassSurface.draw(canvas, continuous, paint,
+                if (dark) Color.rgb(32, 32, 34) else Color.WHITE, dark, density, config.outlineEnabled)
+            return true
+        }
+        val radius = config.blurRadius * density
+        val pad = ceil(NativeBackdropBlur.padding(radius, 24f * density * config.refractionPaddingScale)).toInt()
+        val renderScale = if (inputContour) .75f else 1f
+        val width = ceil((shape.width+2*pad)*renderScale).toInt()
+        val height = ceil((shape.height+2*pad)*renderScale).toInt()
+        val producerKey = ChatGptHazeBackdrop.recordingKey(consumer, inputContour)
+        if (producerKey == null) {
+            independentShadow.hide()
+            return false
+        }
+        if (producerKey != recordingKey ||
+            recordedWidth != shape.width || recordedHeight != shape.height || recordedPad != pad || !sample.hasDisplayList()) {
+            sample.setPosition(0, 0, width, height)
+            val recording = sample.beginRecording(width, height)
+            try {
+                recording.scale(renderScale,renderScale)
+                sourceCount = ChatGptHazeBackdrop.draw(recording, anchor, consumer, screen, shape.width, shape.height, pad)
+            } finally { sample.endRecording() }
+            recordingKey = if (sourceCount > 0) producerKey else null
+            recordedWidth=shape.width;recordedHeight=shape.height;recordedPad=pad
+        }
+        val count = sourceCount
+        if(reportedShape!==shape||reportedConfig!==config||reportedSources!=count){
+        reportedShape=shape;reportedConfig=config;reportedSources=count
+        ChatGptDiagnostics.report(anchor.context, "material.$surface",
+            "nativeSources=$count; nativeSize=${shape.width}x${shape.height}; screen=$screen; blurPx=$radius; liquid=${config.liquidGlassEnabled}; lens=${lens != null}; nativeBorderSkipped=${ChatGptComposeBackground.hasSkippedBorder(consumer)}; nativeShadowSkipped=${ChatGptComposeBackground.hasSkippedShadow(consumer)}")
+        }
+        if (count == 0) {
+            independentShadow.hide()
+            return false
+        }
         if (key != effectKey || radius != appliedRadius || pad != appliedPad || config.liquidGlassEnabled != appliedLiquid ||
             appliedRefraction != config.refractionStrength) {
         appliedRefraction = config.refractionStrength
@@ -176,12 +184,12 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         sample.setRenderEffect(if (refraction != null && blur != null)
             RenderEffect.createChainEffect(refraction, blur) else refraction ?: blur)
         }
-        lens?.let { PostureGlass.sync(it, anchor, config.postureEffectsEnabled, config.liquidViscosity,
+        lens?.let { PostureGlass.sync(it, anchor, config.liquidGlassEnabled && config.postureEffectsEnabled, config.liquidViscosity,
             config.flowHorizontalStrength, config.flowVerticalStrength) }
         val dark = anchor.resources.configuration.uiMode and 0x30 == 0x20
 
-        if (!dark && ChatGptBindings.exteriorShadow) {
-            runCatching { independentShadow.update(anchor,consumer,continuous,shape.width,shape.height,density,key) }
+        if ((!dark || surface == ChatGptSurface.ACTIONS) && ChatGptBindings.exteriorShadow) {
+            runCatching { independentShadow.update(anchor,consumer,continuous,shape.width,shape.height,density,key,glow = dark) }
                 .onFailure {
                     independentShadow.hide()
                     ChatGptDiagnostics.report(anchor.context, "exteriorShadowFailure.$surface", it.toString())

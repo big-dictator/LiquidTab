@@ -237,12 +237,6 @@ internal class JdCartLiquidButtons(context: Context, host: GlassHostLayout,
                 else if (dark) Color.argb(184, 28, 28, 30) else Color.argb(184, 255, 255, 255)
             canvas.drawRect(rect, paint)
             canvas.restoreToCount(save)
-            if (!glass.config.liquidGlassEnabled || glass.config.solidBarEnabled) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = .6f * density
-                paint.color = Color.argb(if (dark) 30 else 90, 255, 255, 255)
-                canvas.drawPath(path, paint)
-            }
             val light = canvas.save()
             canvas.clipPath(path)
             drawHighlight(canvas, i, glass, density)
@@ -269,7 +263,7 @@ internal class JdCartLiquidButtons(context: Context, host: GlassHostLayout,
 
     /** UI-owned chrome: never touch the host's worker-owned shader, Paint or Path. */
     private fun drawHighlight(canvas: Canvas, index: Int, glass: GlassHostLayout, density: Float) {
-        if (!glass.config.liquidGlassEnabled || !glass.config.outlineEnabled || glass.config.solidBarEnabled) return
+        if (!glass.config.outlineEnabled) return
         val shader = highlights[index] ?: return
         val rect = rects[index]
         var gx = if (glass.config.postureEffectsEnabled) BloomTiltTracker.gravityX else 0f

@@ -25,6 +25,7 @@ import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedHelpers
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.adapters.TargetAdapterRegistry
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
 import io.github.offlineglass.hook.adapters.wechat.WeChatChatTransitionState
 import io.github.offlineglass.targets.TargetSpec
@@ -134,7 +135,12 @@ internal fun symmetricGlassHostWidthPx(
     density: Float,
     config: GlassConfig,
     slots: Int,
+    compound: AdapterBarLayout? = null,
 ): Int {
+    if (compound != null && compound.actionIndex >= 0 && compound.actionSize > 0f &&
+        compound.navigationIndices.size in 3..4) {
+        return glassHostWidthPx(view, 5, config, density)
+    }
     val adapter = TargetAdapterRegistry.forPackage(view.context.packageName)
     val referenceSlots = adapter?.hostWidthSlotCount(slots, config) ?: slots
     if (referenceSlots != slots) {
@@ -187,7 +193,7 @@ object GlassInstaller {
     // Apps whose bottom bar is a natively floating pill inside a full-width
     // container: the host must follow the pill's real geometry instead of the
     // module's symmetric floating layout.
-    private val floatingPillKeys = setOf("mi_theme")
+    private val floatingPillKeys = setOf("mi_gallery", "mi_theme")
     // Theme Store's pill expands from the center right after attach, so the
     // first scans report a fraction of the final width. Track the last measured
     // rect per navigation and only trust geometry that was stable across two
@@ -202,7 +208,9 @@ object GlassInstaller {
     internal fun hasActiveNavigationBinding(activity: Activity, source: ViewGroup? = null): Boolean {
         val host = activeHosts[activity]?.get() ?: return false
         val navigation = host.navigationSource ?: return false
-        return host.isAttachedToWindow && host.parent === activity.findViewById<View>(android.R.id.content) &&
+        val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return false
+        val hostContainer = TargetAdapterRegistry.forPackage(activity.packageName)?.navigationHostContainer(content) ?: content
+        return host.isAttachedToWindow && host.parent === hostContainer &&
             navigation.isAttachedToWindow && navigation.isShown && navigation.width > 0 && navigation.height > 0 &&
             navigation.rootView === activity.window.decorView && (source == null || navigation === source)
     }
@@ -428,6 +436,7 @@ object GlassInstaller {
         val parent = navigation.parent as? ViewGroup ?: return false
         TargetAdapterRegistry.forSpec(spec)?.suppressNativeBottomChrome(navigation)
         val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return false
+        val hostContainer = TargetAdapterRegistry.forSpec(spec)?.navigationHostContainer(content) ?: content
         if (navigation === content || navigation === activity.window.decorView) return false
         if (spec.key == "qq" && !isActiveQqNavigation(activity, navigation)) return false
 
@@ -534,6 +543,7 @@ object GlassInstaller {
                 spec.supportsPostButton -> setOf(slots / 2)
                 // The rightmost gallery entry is the standalone search button:
                 // it stays a plain tap target and never receives the slider.
+                spec.key == "mi_gallery" -> setOf((slots - 1).coerceAtLeast(0))
                 // The file manager's main tab bar mirrors the gallery: 最近/浏览
                 // tabs plus a standalone circular search key on the right.
                 // The multi-select action bar (split_action_bar) is all plain
@@ -590,7 +600,7 @@ object GlassInstaller {
             // is stable, preserving optical and gesture state across the swap.
             val existingHost = activeHosts[activity]?.get()
                 ?.takeIf {
-                    it.isAttachedToWindow && it.parent === content
+                    it.isAttachedToWindow && it.parent === hostContainer
                 }
             if (existingHost != null) {
                 existingHost.rebindNavigationSource(navigation, qqBottomChrome, config)
@@ -652,7 +662,9 @@ object GlassInstaller {
                     0
                 }
             val finalWidth = if (symmetricFloatingLayout) {
-                symmetricGlassHostWidthPx(content, density, config, visibleSlots)
+                val compound = TargetAdapterRegistry.forSpec(spec)
+                    ?.barLayout(config, hostWidth, hostHeight, density, slots)
+                symmetricGlassHostWidthPx(content, density, config, visibleSlots, compound)
             } else {
                 hostWidth
             }
@@ -689,7 +701,7 @@ object GlassInstaller {
                     bottomMargin = desiredBottomMargin
                 }
             }
-            content.addView(createdHost, hostParams)
+            hostContainer.addView(createdHost, hostParams)
             activeHosts[activity] = WeakReference(createdHost)
             if (spec.key == "mi_theme") {
                 // The install-time hide already ran; force the projection to

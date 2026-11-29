@@ -287,7 +287,7 @@ internal class AppleMusicSettingsGlass(private val host: GlassHostLayout) {
             val dark = owner.resources.configuration.uiMode and 0x30 == 0x20
             val off = if (dark) 0x5c787880 else 0x33787878
             if (selected) activeColor = native.color() ?: activeColor
-            paint.color = colors.evaluate(fraction, off, activeColor) as Int
+            paint.color = colors.evaluate(fraction, off, AppleMusicClassicAccent.tint(activeColor)) as Int
             val left = width / 2 - 32 * density
             val mid = height / 2
             canvas.drawRoundRect(left, mid - 14 * density, left + 64 * density,

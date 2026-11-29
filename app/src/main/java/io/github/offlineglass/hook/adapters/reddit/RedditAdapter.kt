@@ -63,6 +63,28 @@ internal object RedditAdapter : TargetAdapter {
                 }
             })
         }.onFailure { XposedBridge.log("[LiquidTab][Reddit] native visibility contract failed: $it") }
+        runCatching {
+            val pager = param.classLoader.loadClass(
+                "com.reddit.feedslegacy.switcher.impl.homepager.compose.HomePagerScreen",
+            )
+            // This provider feeds LazyColumn content padding in HomeFeedScreen.
+            // Preserve the status-bar allowance at the list start after removing
+            // the separate, fixed inset from the viewport.
+            val padding = pager.declaredMethods.single {
+                it.returnType == Float::class.javaPrimitiveType && it.parameterCount == 0 &&
+                    pager.interfaces.any { api -> api.declaredMethods.any { contract ->
+                        contract.name == it.name && contract.returnType == it.returnType && contract.parameterCount == 0
+                    } }
+            }
+            XposedBridge.hookMethod(padding, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val original = param.result as? Float ?: return
+                    val session = sessions.values.singleOrNull { it.content.hasWindowFocus() } ?: return
+                    val inset = session.homeContentTopInset
+                    if (inset > 0f && original.isFinite()) param.result = original + inset
+                }
+            })
+        }.onFailure { XposedBridge.log("[LiquidTab][Reddit] home content padding contract failed: $it") }
     }
 
     override fun beforeNavigationScan(activity: Activity) {
@@ -73,6 +95,8 @@ internal object RedditAdapter : TargetAdapter {
         sessions.values.filter { it.content.rootView === root.rootView && it.ready }
             .singleOrNull()?.let { NavigationCandidate(it.proxy, it.binding!!.tabs.size, 1000) }
     override fun acceptsNavigationSource(navigation: ViewGroup) = navigation is Source
+    override fun navigationHostContainer(content: ViewGroup): ViewGroup =
+        sessions.values.singleOrNull { it.content === content }?.drawerContent ?: content
     override fun estimateSlotCount(group: ViewGroup, spec: TargetSpec): Int? =
         (group as? Source)?.session?.binding?.tabs?.size
     override fun createNavigationState(context: android.content.Context): AppNavigationState = State()
@@ -83,12 +107,20 @@ internal object RedditAdapter : TargetAdapter {
     private class Artwork(val layout: Any, var node: RenderNode = RenderNode("reddit-native-tab")) {
         var pending = RenderNode("reddit-native-tab-pending")
         var image: android.graphics.Bitmap? = null
+        var badgeImage: android.graphics.Bitmap? = null
         var recorded = false
         var requested = true
     }
     private class Session(val content: ViewGroup) {
         val proxy = Source(this)
         private val semantics = RedditSemantics()
+        private val feedInsets = RedditFeedInsets()
+        private val topChrome = RedditTopChrome()
+        private var drawer: RedditDrawer? = null
+        val drawerContent get() = drawer?.content
+        private var homeVisible = false
+        val homeContentTopInset get() = if (homeVisible) feedInsets.contentTopInsetDp else 0f
+        val drawerChromeFraction get() = drawer?.chromeFraction ?: 1f
         var binding: RedditSemantics.Binding? = null; private set
         var active = false
         private var ownsNativeVisuals = false
@@ -115,6 +147,9 @@ internal object RedditAdapter : TargetAdapter {
         private var artworks = emptyList<Artwork>()
         private val hooks = ArrayList<XC_MethodHook.Unhook>()
         private var recording = false
+        private val artworkSource = android.graphics.Rect()
+        private val artworkDestination = android.graphics.RectF()
+        private val artworkPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
         private var captureArtwork: (() -> Unit)? = null
         private var host: java.lang.ref.WeakReference<View>? = null
         val ready get() = expansion != null && binding != null && proxy.isAttachedToWindow && binding!!.owner.isShown &&
@@ -132,9 +167,18 @@ internal object RedditAdapter : TargetAdapter {
                     return true
                 }
             })
+            // The async home feed may publish semantics after the bottom bar is ready.
+            for (delay in listOf(500L, 1500L, 3500L)) {
+                content.postDelayed({
+                    if (content.isAttachedToWindow && (!feedInsets.hasFeed || !topChrome.ownsVisuals)) refresh(force = true)
+                }, delay)
+            }
             content.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) = Unit
                 override fun onViewDetachedFromWindow(v: View) {
+                    drawer?.dispose()
+                    topChrome.clear()
+                    feedInsets.clear()
                     clear(); (proxy.parent as? ViewGroup)?.removeView(proxy)
                     sessions.entries.removeAll { it.value === this@Session }
                 }
@@ -145,27 +189,43 @@ internal object RedditAdapter : TargetAdapter {
             if (!force && now - lastRefresh < 350L) return
             if (!force && binding?.owner?.let { !it.isDirty && !it.isLayoutRequested } == true && now-lastRefresh < 2000L) return
             lastRefresh = now
-            if (!HookConfigReader.read(content.context, "com.reddit.frontpage").enabled) { deactivate(); return }
+            val config = HookConfigReader.read(content.context, "com.reddit.frontpage")
+            if (!config.enabled) { deactivate(); return }
+            if (drawer == null) drawer = RedditDrawer.find(content)
             // Native alpha/height change without changing tab identities or artwork.
             // Clipped accessibility bounds during that animation are not a rebind.
-            if (ownsNativeVisuals && expandedFraction < .999f && binding?.owner?.isAttachedToWindow == true) return
+            val bottomAnimating = ownsNativeVisuals && expandedFraction < .999f && binding?.owner?.isAttachedToWindow == true
+            if (!force && bottomAnimating) return
             val owners = ArrayList<View>()
             var visited = 0
             fun visit(view: View, depth: Int) {
                 if (depth > 20 || visited++ >= 1600 || view === proxy || view is GlassHostLayout || !view.isShown) return
                 if (view.javaClass.methods.any { it.name == "getSemanticsOwner" && it.parameterCount == 0 }) owners += view
-                else if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i), depth + 1)
+                if (view is ViewGroup) for (i in 0 until view.childCount) visit(view.getChildAt(i), depth + 1)
             }
             visit(content, 0)
-            val matches = owners.mapNotNull(semantics::read)
+            val feeds = ArrayList<Any>()
+            val headers = ArrayList<List<RedditSemantics.TopControl>>()
+            val matches = owners.mapNotNull { owner ->
+                semantics.read(owner).also {
+                    semantics.homeFeedLayout?.let(feeds::add)
+                    if (semantics.topControls.isNotEmpty()) headers += semantics.topControls
+                }
+            }
             val next = matches.singleOrNull()
+            feedInsets.bind(feeds.singleOrNull(), next ?: binding)
+            homeVisible = feeds.size == 1
+            topChrome.bind(headers.singleOrNull().orEmpty(), next ?: binding, drawer, config)
+            feedInsets.clearToolbarBackground = topChrome.ownsVisuals
             val report = if (next == null) "native fallback: ${if (matches.size > 1) "multiple bottom bars" else semantics.failure}" else "verified ${next.tabs.size} native tabs"
-            if (report != lastReport) {
-                lastReport = report
+            val diagnostic = "$report\n${feedInsets.status}\n${topChrome.status}"
+            if (diagnostic != lastReport) {
+                lastReport = diagnostic
                 XposedBridge.log("[LiquidTab][Reddit] $report")
                 runCatching { java.io.File(content.context.getExternalFilesDir(null), "liquidtab-reddit-binding.txt")
-                    .writeText("pid=${android.os.Process.myPid()} owners=${owners.size} matches=${matches.size}\n$report\n") }
+                    .writeText("pid=${android.os.Process.myPid()} owners=${owners.size} matches=${matches.size} feeds=${feeds.size}\n$diagnostic\n") }
             }
+            if (bottomAnimating) return
             if (next == null) {
                 // A native scroll collapse can temporarily remove semantics/bounds.
                 // Keep the already-verified native draw mask through that transition.
@@ -228,13 +288,21 @@ internal object RedditAdapter : TargetAdapter {
             if(!HookConfigReader.read(content.context,"com.reddit.frontpage").enabled)deactivate()
         }
         fun deactivate() {
+            drawer?.dispose()
+            topChrome.clear()
+            feedInsets.clearToolbarBackground = false
+            feedInsets.clear()
             if (!active && host == null && !ownsNativeVisuals) return
             active = false; ownsNativeVisuals=false; host = null
             binding?.let { RedditNativeLayer.clear(it.maskLayout) }
             RedditNativeLayer.restoreRetired()
             binding?.let { it.invalidateLayers.invoke(null,it.root);it.owner.invalidate() }
         }
-        fun allowsNavigation() = available && ready && expandedFraction > 0f
+        fun allowsNavigation() = available && ready && expandedFraction > 0f && drawerChromeFraction > 0f
+        fun updateChromeFrame() {
+            drawer?.updateChrome()
+            topChrome.frame(drawer, homeVisible)
+        }
         private fun clear(restoreNative: Boolean = true) {
             binding?.let { if(restoreNative) RedditNativeLayer.clear(it.maskLayout) else RedditNativeLayer.retire(it.maskLayout) }
             if(restoreNative)RedditNativeLayer.restoreRetired()
@@ -269,7 +337,41 @@ internal object RedditAdapter : TargetAdapter {
                 try {
                 for ((index,art) in artworks.withIndex()) {
                     if(!art.requested)continue
-                    val rect=current.tabs[index].bounds
+                    val tab = current.tabs[index]
+                    val rect = tab.bounds
+                    val badge = tab.badge
+                    val parents = ArrayList<Any>()
+                    if (badge != null) {
+                        val type = current.root.javaClass
+                        val parent = RedditReflection.method(type) { it.parameterCount == 0 && it.returnType == type }
+                        var cursor: Any? = badge
+                        repeat(12) {
+                            val node = cursor ?: return@repeat
+                            parents += node
+                            cursor = if (node === art.layout) null else parent?.invoke(node)
+                        }
+                    }
+                    var badgeOnly = false
+                    var insideBadge = false
+                    var sawBadge = false
+                    val badgeHook = if (badge != null && badge !== art.layout && parents.lastOrNull() === art.layout) {
+                        XposedBridge.hookMethod(current.draw, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!recording || param.args[0] !== wrapper) return
+                                val node = param.thisObject
+                                if (node === badge) {
+                                    sawBadge = true
+                                    if (badgeOnly) insideBadge = true else param.result = null
+                                } else if (badgeOnly && !insideBadge && parents.none { it === node }) {
+                                    param.result = null
+                                }
+                            }
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                if (param.args[0] === wrapper && param.thisObject === badge) insideBadge = false
+                            }
+                        })
+                    } else null
+                    fun record(): android.graphics.Bitmap? {
                     art.pending.setPosition(0,0,rect.width(),rect.height())
                     val canvas=art.pending.beginRecording(rect.width(),rect.height())
                     var success=false
@@ -284,9 +386,19 @@ internal object RedditAdapter : TargetAdapter {
                         nativeCanvasField.set(wrapper,Canvas())
                         recording=false;art.pending.endRecording()
                     }
-                    if(!success)continue
-                    val image=runCatching { snapshot.invoke(null,art.pending,rect.width(),rect.height()) as? android.graphics.Bitmap }.getOrNull() ?: continue
-                    art.image=image
+                    return if (success) runCatching {
+                        snapshot.invoke(null,art.pending,rect.width(),rect.height()) as? android.graphics.Bitmap
+                    }.getOrNull() else null
+                    }
+                    try {
+                        val image = record() ?: continue
+                        badgeOnly = true
+                        val badgeImage = if (sawBadge) record() ?: continue else null
+                        art.image = image
+                        art.badgeImage = badgeImage
+                    } finally {
+                        badgeHook?.unhook()
+                    }
                     val old=art.node;art.node=art.pending;art.pending=old
                     art.recorded=true;art.requested=false
                 }
@@ -307,20 +419,59 @@ internal object RedditAdapter : TargetAdapter {
                 canvas.translate(cx, frame.height*.5f)
                 canvas.scale(scale, scale)
                 canvas.translate(-tab.bounds.width()*.5f, -tab.bounds.height()*.5f)
-                canvas.clipRect(0, 0, tab.bounds.width(), tab.bounds.height())
-                artwork.image?.let { canvas.drawBitmap(it,0f,0f,null) }
+                artwork.image?.let { image ->
+                    val density = b.owner.resources.displayMetrics.density
+                    // Both native labeled-tab producers place a 24 dp icon after
+                    // an 8 dp inset, followed by the original 2 dp label gap.
+                    val iconHeight = (24f * density).roundToInt()
+                    val topPadding = (8f * density).roundToInt()
+                    val bottomPadding = (2f * density).roundToInt()
+                    val align = (bottomPadding - topPadding) * .5f
+                    val split = topPadding + iconHeight
+                    if (split in 1 until image.height) {
+                        val growth = iconHeight * .2f
+                        val extraWidth = image.width * .1f
+                        artworkSource.set(0, 0, image.width, split)
+                        val labelShift = growth * .5f + align
+                        artworkDestination.set(-extraWidth, labelShift - split * .2f,
+                            image.width + extraWidth, split + labelShift)
+                        canvas.drawBitmap(image, artworkSource, artworkDestination, artworkPaint)
+                        artworkSource.set(0, split, image.width, image.height)
+                        artworkDestination.set(0f, split + labelShift, image.width.toFloat(), image.height + labelShift)
+                        canvas.drawBitmap(image, artworkSource, artworkDestination, artworkPaint)
+                    } else {
+                        canvas.drawBitmap(image, 0f, 0f, artworkPaint)
+                    }
+                }
+                // Keep the unread badge at its pre-centering position.
+                artwork.badgeImage?.let { badge ->
+                    val growth = (24f * b.owner.resources.displayMetrics.density).roundToInt() * .2f
+                    val split = (8f * b.owner.resources.displayMetrics.density).roundToInt() +
+                        (24f * b.owner.resources.displayMetrics.density).roundToInt()
+                    val badgeSave = canvas.save()
+                    canvas.translate(-badge.width * .1f, growth * .5f - split * .2f)
+                    canvas.scale(1.2f, 1.2f)
+                    canvas.drawBitmap(badge, 0f, 0f, artworkPaint)
+                    canvas.restoreToCount(badgeSave)
+                }
                 canvas.restoreToCount(save)
             }
         }
         fun click(index: Int): Boolean {
             refresh(true) // Never dispatch a callback retained across native screen reconstruction.
-            if (!available || !ready || expandedFraction <= 0f) return false
+            if (!available || !ready || expandedFraction <= 0f ||
+                drawer?.showing == true || drawerChromeFraction <= 0f) return false
             val tab = binding?.tabs?.getOrNull(index) ?: return false
             return semantics.click(tab).also { if (it) { lastRefresh=0; content.post { refresh(true) } } }
         }
     }
     private class State : AppNavigationState {
         private var session: Session? = null
+        override fun resolveBackdropScene(host: View): View? = session?.binding?.owner
+        override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View>? =
+            session?.binding?.owner?.let(::listOf)
+        override fun pauseBackdropWork(host: View): Boolean =
+            session?.drawerChromeFraction == 0f || !host.hasWindowFocus()
         override val readyForDrawing get() = session?.ready == true
         override fun prepare(source: ViewGroup?, schedule: (Long, () -> Unit) -> Unit) { session=(source as? Source)?.session }
         override fun onHostPreDraw(host: View, source: ViewGroup?, selected: () -> Int, enabled: Boolean,
@@ -330,10 +481,12 @@ internal object RedditAdapter : TargetAdapter {
             session = (source as? Source)?.session ?: session
             sampleExpansion()
             session?.let { s -> s.refresh(); if (!enabled) s.deactivate() else if (s.ready) s.attach(host) }
-            host.alpha=expandedFraction
+            if (enabled) session?.updateChromeFrame()
+            val fraction = expandedFraction * (session?.drawerChromeFraction ?: 1f)
+            host.alpha=fraction
             // Native placement uses round((1-fraction) * native measured height),
             // not the reconstructed capsule's different height (verified fallback DEX).
-            host.translationY=((1f-expandedFraction)*(session?.nativeTravelHeight ?: host.height)).roundToInt().toFloat()
+            host.translationY=((1f-fraction)*(session?.nativeTravelHeight ?: host.height)).roundToInt().toFloat()
         }
         override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? =
             session?.binding?.tabs?.indexOfFirst { it.entry.selected == true }?.takeIf { it >= 0 }

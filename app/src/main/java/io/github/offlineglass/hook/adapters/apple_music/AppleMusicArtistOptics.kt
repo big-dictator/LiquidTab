@@ -35,6 +35,28 @@ import kotlin.math.roundToInt
 internal fun albumHighlightStrength(slider: Float) = slider * .55f
 internal fun curatorHighlightStrength(slider: Float) = slider * .66f
 
+internal fun drawAppleMusicControlRim(
+    canvas: Canvas, contour: Path, paint: Paint, shader: RuntimeShader, width: Float, height: Float,
+    density: Float, dark: Boolean, alpha: Float, direction: Int,
+) {
+    shader.setFloatUniform("halfView", width / 2, height / 2)
+    shader.setFloatUniform("highlightAlpha", alpha)
+    shader.setColorUniform("strokeColor", Color.WHITE)
+    shader.setFloatUniform("strokeAlphaMul", .12f)
+    val x = (direction shr 16) / 256f
+    val y = direction.toShort() / 256f
+    shader.setFloatUniform("lightDir1", .7071068f * (x + y), .7071068f * (y - x), -.05f)
+    shader.setFloatUniform("lightDir2", 0f, .1f, -.5f)
+    shader.setFloatUniform("lightIntensity1", 1f)
+    shader.setFloatUniform("lightIntensity2", .4f)
+    shader.setColorUniform("lightColor1", Color.WHITE)
+    shader.setColorUniform("lightColor2", Color.WHITE)
+    paint.shader = shader
+    paint.strokeWidth = density
+    io.github.offlineglass.rendering.GlassEdgeHighlight.draw(canvas, contour, paint, shader, density, dark, alpha > 0f)
+    paint.shader = null
+}
+
 /** Uses the artwork layers already recorded by Apple Music's Haze modifier. */
 internal object AppleMusicArtistOptics {
     internal object BackdropSampling {
@@ -154,7 +176,7 @@ internal object AppleMusicArtistOptics {
                     return
                 }
                 val covering = covered[param.thisObject]
-                if (covering?.enabled == true && (covering.highlightOnly || covering.native.solid || covering.grouped || covering.hasRendered)) {
+                if (covering?.enabled == true && (covering.highlightOnly || covering.drawsOwnFace || covering.grouped || covering.hasRendered)) {
                     bridge.content.invoke(param.args[0])
                     param.result = null
                     return
@@ -173,7 +195,7 @@ internal object AppleMusicArtistOptics {
                     return
                 }
                 if (!target.updateGeometry(width, height)) return
-                if (target.highlightOnly) {
+                if (target.highlightOnly && !target.drawsFlatFace) {
                     val save = target.scaleForPress(canvas)
                     try {
                         target.drawAlbumFace(canvas)
@@ -184,7 +206,7 @@ internal object AppleMusicArtistOptics {
                     } finally { if (save >= 0) canvas.restoreToCount(save) }
                     return
                 }
-                if (target.native.solid) {
+                if (target.drawsOwnFace) {
                     val save = target.scaleForPress(canvas)
                     try {
                         val offset = target.groupLeft
@@ -535,7 +557,8 @@ internal object AppleMusicArtistOptics {
             return save
         }
         private fun pressScale(): Float =
-            1f + (4f * density / maxOf(48f * density, height)) * pressOwner.pressure.coerceIn(-.2f, 1.2f)
+            if (drawsFlatFace) 1f
+            else 1f + (4f * density / maxOf(48f * density, height)) * pressOwner.pressure.coerceIn(-.2f, 1.2f)
 
         private fun refreshShadow(dark: Boolean) {
             val shadow = ambient ?: return
@@ -585,7 +608,9 @@ internal object AppleMusicArtistOptics {
         var shift = 0
             private set
         val enabled get() = owner.isAttachedToWindow && owner.isShown &&
-            config.enabled && config.liquidGlassEnabled && config.backdropCapture
+            config.enabled
+        val drawsFlatFace get() = !config.liquidGlassEnabled || config.solidBarEnabled
+        val drawsOwnFace get() = native.solid || drawsFlatFace
 
         private data class EffectKey(
             val width: Int, val height: Int, val blur: Float,
@@ -749,9 +774,17 @@ internal object AppleMusicArtistOptics {
                 layer.width <= width + 100 * density && layer.height <= height + 100 * density
 
         fun effect(layer: RenderNode, scale: Float = 1f): RenderEffect? {
-            if (!enabled || (scale == 1f && !accepts(layer))) return null
+            if (!enabled || !config.backdropCapture || config.solidBarEnabled ||
+                (scale == 1f && !accepts(layer))) return null
             val cfg = config
             val blur = blurPx() * scale
+            if (!cfg.liquidGlassEnabled) {
+                if (cachedBlurRadius != blur) {
+                    cachedBlurRadius = blur
+                    cachedBlur = if (blur > 0f) NativeBackdropBlur.effect(blur, 1.25f) else null
+                }
+                return cachedBlur
+            }
             val refraction = (if (role.fixed) 15f else 18f) * density * cfg.refractionScale * scale
             val key = EffectKey(layer.width, layer.height, blur, cfg.postureEffectsEnabled, refraction,
                 scale, if (role.fixed) poseRevision else 0L)
@@ -796,6 +829,20 @@ internal object AppleMusicArtistOptics {
         }
 
         fun drawSolid(canvas: Canvas): Boolean {
+            if (config.solidBarEnabled) {
+                val dark = bottom.isDarkGlass()
+                io.github.offlineglass.rendering.FlatGlassSurface.draw(canvas, contour, tintPaint,
+                    native.color()?.takeIf { Color.alpha(it) > 0 } ?: config.surfaceTintColor(dark),
+                    dark, density, config.outlineEnabled)
+                onRendered()
+                return true
+            }
+            if (!config.backdropCapture) {
+                drawTint(canvas)
+                drawFinish(canvas)
+                onRendered()
+                return true
+            }
             val bounds = if (groupPartner != null || standaloneToolbar) faceBounds()?.let {
                 sampleBounds.set(it.left + groupLeft, it.top, it.left + groupLeft + width, it.top + height)
                 sampleBounds
@@ -825,7 +872,9 @@ internal object AppleMusicArtistOptics {
         }
 
         fun drawFinish(canvas: Canvas) {
-            drawRim(canvas)
+            val liquid = config.liquidGlassEnabled && !config.solidBarEnabled
+            if (liquid || config.outlineEnabled) drawRim(canvas)
+            if (!liquid) return
             val pressLight = if (albumDetail) detailStrength else 1f
             if (pressure > .001f && pressLight > 0f) {
                 val p = (pressure.coerceAtMost(1f) * pressLight).coerceAtMost(1f)
@@ -839,7 +888,7 @@ internal object AppleMusicArtistOptics {
             }
         }
 
-        private fun blurPx() = (if (role.fixed) 4f else config.blurRadius) * density
+        private fun blurPx() = (if (role.fixed && config.liquidGlassEnabled) 4f else config.blurRadius) * density
 
         private var recordingScale = 0f
         private var recordedPageColor = Color.TRANSPARENT
@@ -973,7 +1022,7 @@ internal object AppleMusicArtistOptics {
                             record.clipOutRect(radius + inset, inset, width - radius - inset, height - inset)
                         }
                     }
-                    recordRim(record, dark, alpha, direction)
+                    drawAppleMusicControlRim(record, contour, paint, rimShader, width, height, density, dark, alpha, direction)
                 } finally { layer.endRecording() }
                 rimLight = direction
                 rimAlpha = alpha
@@ -982,26 +1031,6 @@ internal object AppleMusicArtistOptics {
                 rimGeometry = contour.generationId
             }
             canvas.drawRenderNode(layer)
-        }
-
-        private fun recordRim(canvas: Canvas, dark: Boolean, alpha: Float, direction: Int) {
-            val rim = rimShader
-            rim.setFloatUniform("halfView", width / 2, height / 2)
-            rim.setFloatUniform("highlightAlpha", alpha)
-            rim.setColorUniform("strokeColor", Color.WHITE)
-            rim.setFloatUniform("strokeAlphaMul", .12f)
-            val x = (direction shr 16) / 256f
-            val y = direction.toShort() / 256f
-            rim.setFloatUniform("lightDir1", .7071068f * (x + y), .7071068f * (y - x), -.05f)
-            rim.setFloatUniform("lightDir2", 0f, .1f, -.5f)
-            rim.setFloatUniform("lightIntensity1", 1f)
-            rim.setFloatUniform("lightIntensity2", .4f)
-            rim.setColorUniform("lightColor1", Color.WHITE)
-            rim.setColorUniform("lightColor2", Color.WHITE)
-            paint.shader = rim
-            paint.strokeWidth = density
-            io.github.offlineglass.rendering.GlassEdgeHighlight.draw(canvas, contour, paint, rim, density, dark, alpha > 0f)
-            paint.shader = null
         }
 
         fun onRendered() {

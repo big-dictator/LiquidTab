@@ -9,6 +9,7 @@ import android.widget.ImageView
 
 internal object WeiboAdapter : TargetAdapter {
     override fun onConfigurationReady(context: Context, param: io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage.LoadPackageParam) {
+        WeiboDetailGlass.install(context)
         WeiboMessageProbe.record(context, "configuration ready: native message binding + centered artwork build")
         WeiboSplashHooks.install(context, param.classLoader)
         WeiboMessageBinding.install()

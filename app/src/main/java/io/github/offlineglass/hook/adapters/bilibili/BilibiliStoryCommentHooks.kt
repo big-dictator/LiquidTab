@@ -461,6 +461,18 @@ internal object BilibiliStoryCommentHooks {
             rect.set(bounds)
             if (circular) { path.reset(); path.addOval(rect, Path.Direction.CW) }
             else path.setBottomBarSquircle(rect, radius, config.cornerSmoothing)
+            if (config.solidBarEnabled) {
+                if (node.hasDisplayList()) node.discardDisplayList()
+                if (ambient.hasDisplayList()) {
+                    ambient.discardDisplayList()
+                    signature = ""
+                    invalidateAmbient()
+                }
+                io.github.offlineglass.rendering.PostureGlass.track(host, false)
+                io.github.offlineglass.rendering.FlatGlassSurface.draw(canvas, path, paint,
+                    if (dark) Color.rgb(33, 31, 38) else Color.WHITE, dark, d, config.outlineEnabled)
+                return
+            }
             val pad = (26f * d).roundToInt()
             io.github.offlineglass.rendering.PostureGlass.sync(lens, host,
                 config.postureEffectsEnabled && config.liquidGlassEnabled && !config.solidBarEnabled, config.liquidViscosity, config.flowHorizontalStrength, config.flowVerticalStrength)
@@ -512,15 +524,8 @@ internal object BilibiliStoryCommentHooks {
             paint.shader = null; paint.style = Paint.Style.FILL
             paint.color = if (dark) Color.argb((config.darkAlpha * 255).toInt(), 33, 31, 38) else Color.argb((config.lightAlpha * 255).toInt(), 255, 255, 255)
             canvas.drawPath(path, paint)
-            if (config.liquidGlassEnabled && !config.solidBarEnabled) {
-                if (config.outlineEnabled) glassEdge.draw(canvas, path, d, dark, (if (dark) .42f else .6f) * 2f * config.darkBarHighlightStrength)
-            } else {
-                paint.style = Paint.Style.STROKE; paint.strokeWidth = .7f * d
-                paint.shader = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), intArrayOf(0xB3FFFFFF.toInt(), 0x18FFFFFF, 0x60FFFFFF), null, Shader.TileMode.CLAMP)
-                canvas.drawPath(path, paint)
-                paint.style = Paint.Style.FILL; paint.shader = null
-            }
-            if (press > 0f || glow > 0f) {
+            if (config.outlineEnabled) glassEdge.draw(canvas, path, d, dark, (if (dark) .42f else .6f) * 2f * config.darkBarHighlightStrength)
+            if (config.liquidGlassEnabled && (press > 0f || glow > 0f)) {
                 val alpha = ((max(press, 0f) * .20f + glow * .38f) * 255).toInt().coerceIn(0, 255)
                 paint.shader = RadialGradient(w * x, h * y, max(h.toFloat(), w * (.22f + spread * .55f)), intArrayOf(Color.argb(alpha,255,255,255),0x00FFFFFF), null, Shader.TileMode.CLAMP)
                 canvas.drawPath(path, paint); paint.shader = null

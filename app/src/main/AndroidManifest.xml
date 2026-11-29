@@ -6,11 +6,16 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="io.github.offlineglass.permission.CONFIG_SYNC" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Launcher-intent visibility: the manager UI resolves target apps' icons
          via PackageManager; per-package entries drifted out of sync with
          AppCatalog before, so declare launcher visibility once for all apps. -->
     <queries>
+        <package android:name="com.miui.home" />
+        <package android:name="com.android.calendar" />
+        <package android:name="com.mi.health" />
         <package android:name="com.ss.android.ugc.aweme" />
         <package android:name="com.zhiliaoapp.musically" />
         <intent>
@@ -42,6 +47,14 @@
                 <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
             </intent-filter>
         </activity>
+
+        <receiver android:name=".hook.adapters.mi_home.HomeBootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.USER_UNLOCKED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name=".config.SettingsProvider"

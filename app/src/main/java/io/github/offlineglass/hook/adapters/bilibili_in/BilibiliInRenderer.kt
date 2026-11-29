@@ -56,6 +56,7 @@ internal object BilibiliInRenderer {
         darkGlass: Boolean,
         opticalSelected: Boolean = false,
         managerEnglishLabels: Boolean = false,
+        feedLayout: io.github.offlineglass.hook.adapters.AdapterBarLayout? = null,
     ) {
         if (slotCount != 4 || width <= 0 || height <= 0) return
         val horizontalPadding = 4f * density
@@ -63,31 +64,42 @@ internal object BilibiliInRenderer {
         val baseIconCenterY = (25f - SPACING_DP) * density
         val baseLabelBaseline = (48f + SPACING_DP) * density
         val unselectedColor = if (darkGlass) Color.rgb(205, 203, 210) else Color.rgb(44, 44, 44)
-        labelPaint.textSize = textSize * scaledDensity
-        val groupTop = baseIconCenterY - iconSize / 2f
-        val groupBottom = baseLabelBaseline + labelPaint.fontMetrics.bottom
-        val groupOffsetY = height / 2f - (groupTop + groupBottom) / 2f
-        val iconCenterY = if (iconOnly) height / 2f else baseIconCenterY + groupOffsetY
+        val showCaptions = !iconOnly && feedLayout?.hidesAllCaptions != true
+        val groupOffsetY = if (showCaptions) {
+            labelPaint.textSize = textSize * scaledDensity
+            val groupTop = baseIconCenterY - iconSize / 2f
+            val groupBottom = baseLabelBaseline + labelPaint.fontMetrics.bottom
+            height / 2f - (groupTop + groupBottom) / 2f
+        } else 0f
+        val iconCenterY = baseIconCenterY + groupOffsetY
         val labelBaseline = baseLabelBaseline + groupOffsetY
         for ((visualIndex, index) in enabledIndices.withIndex()) {
             if (index !in 0..3) continue
             val centerX = horizontalPadding + (visualIndex + 0.5f) * slotWidth
-            canvas.save()
+            val savedSlot = io.github.offlineglass.hook.navigation.EdgeNavigationCollapse.beginArtwork(
+                canvas, feedLayout, visualIndex, enabledIndices.size, index == selectedIndex,
+                centerX, height / 2f, slotWidth, horizontalPadding,
+            )
+            if (savedSlot < 0) continue
             canvas.scale(extraScale, extraScale, centerX, height / 2f)
             val selected = opticalSelected
             val path = if (selected) selectedPaths[index] else normalPaths[index]
+            val caption = if (!showCaptions) 0f else io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+                .labelFraction(feedLayout, index == selectedIndex)
+            val iconY = height / 2f + (iconCenterY - height / 2f) * caption
             iconPaint.color = if (selected) ACCENT else unselectedColor
             canvas.save()
-            canvas.translate(centerX - iconSize / 2f, iconCenterY - iconSize / 2f)
+            canvas.translate(centerX - iconSize / 2f, iconY - iconSize / 2f)
             canvas.scale(iconSize / VIEWPORT, iconSize / VIEWPORT)
             canvas.drawPath(path, iconPaint)
             canvas.restore()
-            if (!iconOnly) {
+            if (caption > 0f) {
                 labelPaint.color = if (selected) ACCENT else unselectedColor
+                labelPaint.alpha = (255f * caption).toInt()
                 val label = if (managerEnglishLabels) NavigationLabelLocalization.toEnglish("bilibili_in", labels[index]) else labels[index]
                 canvas.drawText(label, centerX, labelBaseline, labelPaint)
             }
-            canvas.restore()
+            canvas.restoreToCount(savedSlot)
         }
     }
 }

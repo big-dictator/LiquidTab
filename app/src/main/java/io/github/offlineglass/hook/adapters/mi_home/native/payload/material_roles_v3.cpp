@@ -1,0 +1,152 @@
+// Primitive leaf observers. Never allocate/call Dart or retain a Dart pointer.
+#include <android/log.h>
+#include <link.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "material_roles_v2.generated.h"
+#include "kyant_engine.generated.h"
+#include "interaction_engine_v43.generated.h"
+struct Pair {void* object;void* control;};
+static uintptr_t dart,engine;static unsigned dart_matches,engine_matches;
+static bool ready,enabled;static unsigned bootstrap_requested;static uintptr_t bootstrap_isolates[8];static unsigned bootstrap_count;
+static pthread_mutex_t mutex=PTHREAD_MUTEX_INITIALIZER;
+struct Handoff {Pair pair;unsigned role;};
+static Handoff queue[256];static uint64_t head,tail;
+static Handoff retained[128];static unsigned retained_count,next_slot;
+struct Signature {uint64_t bits[sizeof(kPrimitiveOffsets)/sizeof(unsigned)];unsigned role;};
+static Signature signatures[128];static unsigned signature_count;
+struct Unknown {uintptr_t pc;unsigned cid;};
+struct Stats {uint64_t factory,native,queued,bootstrap,nodes,folders,searches,filters,overflow;Unknown unknown[32];unsigned unknown_count;};
+static Stats stats;
+template<class T>static T read(uintptr_t p,int off=0){T v;__builtin_memcpy(&v,reinterpret_cast<void*>(p+off),sizeof(v));return v;}
+struct Heap {uintptr_t base,nil,dispatch;bool object(uintptr_t p)const{return (p&1)&&p!=nil&&(p>>32)==(base>>32)&&static_cast<uint32_t>(p)>65535;}uintptr_t ref(uintptr_t p,int off)const{return base+read<uint32_t>(p,off);}unsigned cid(uintptr_t p)const{return object(p)?(read<uint64_t>(p,-1)>>12)&0xfffff:0;}};
+static unsigned state_role(uintptr_t element,const Heap&h){
+ if(h.cid(element)!=kstatefulCid)return 0;uintptr_t s=h.ref(element,63);unsigned cid=h.cid(s);
+ return cid==kfolderCid?1:cid==ksearchCid?2:0;
+}
+static unsigned ancestor_role(uintptr_t element,const Heap&h){
+ unsigned found=0;for(unsigned n=0;n<64&&h.object(element);++n){found|=state_role(element,h);element=h.ref(element,7);}return found==3?0:found;
+}
+static void enqueue(Pair p,unsigned role){
+ if(!role||!p.object||!p.control||read<uintptr_t>(reinterpret_cast<uintptr_t>(p.object))!=engine+kVtGlassFilter)return;
+ uint64_t a=__atomic_load_n(&head,__ATOMIC_RELAXED),b=__atomic_load_n(&tail,__ATOMIC_ACQUIRE);
+ if(a-b>=256){++stats.overflow;return;}
+ __atomic_add_fetch(reinterpret_cast<uint64_t*>(static_cast<unsigned char*>(p.control)+8),1,__ATOMIC_RELAXED);
+ queue[a&255]={p,role};__atomic_store_n(&head,a+1,__ATOMIC_RELEASE);++stats.queued;
+}
+static void capture_wrapper(uintptr_t wrapper,unsigned role,const Heap&h){
+ if(h.cid(wrapper)!=10845)return;uintptr_t inner=h.ref(wrapper,7);if(!h.object(inner))return;
+ uintptr_t table=read<uintptr_t>(inner,7);if(!table||table&7)return;
+ uintptr_t holder=read<uintptr_t>(table);if(!holder||holder&7)return;
+ enqueue(read<Pair>(holder,48),role);
+}
+static void capture_filter(uintptr_t f,unsigned role,const Heap&h){
+ if(h.cid(f)!=9327)return;uintptr_t wrapper=h.ref(f,319);if(!h.object(wrapper))return;
+ // The native field is lazy; the sentinel has no native wrapper CID.
+ if(h.cid(wrapper)==10845)capture_wrapper(wrapper,role,h);
+}
+static Signature signature(uintptr_t object,unsigned role){Signature s{};s.role=role;for(unsigned i=0;i<sizeof(kPrimitiveOffsets)/sizeof(unsigned);i++)s.bits[i]=read<uint64_t>(object,kPrimitiveOffsets[i]);return s;}
+static bool same(const Signature&a,const Signature&b){return __builtin_memcmp(a.bits,b.bits,sizeof(a.bits))==0;}
+extern "C" __attribute__((visibility("hidden"))) void mi_home_role_factory(uintptr_t filter,uintptr_t state,uintptr_t heap,uintptr_t nil){
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;++stats.factory;Heap h{heap<<32,nil,0};
+ if(h.cid(filter)!=9327||!h.object(state))return;unsigned role=ancestor_role(h.ref(state,15),h);if(!role)return;
+ Signature s=signature(filter,role);for(unsigned i=0;i<signature_count;i++)if(same(signatures[i],s)){signatures[i].role|=role;return;}
+ if(signature_count<128)signatures[signature_count++]=s;else ++stats.overflow;
+}
+extern "C" __attribute__((visibility("hidden"))) void mi_home_role_native(uintptr_t source,uintptr_t wrapper,uintptr_t heap,uintptr_t nil){
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;++stats.native;Heap h{heap<<32,nil,0};if(h.cid(source)!=9327)return;
+ Signature s=signature(source,0);unsigned role=0;for(unsigned i=0;i<signature_count;i++)if(same(signatures[i],s))role|=signatures[i].role;
+ if(role&&role!=3)capture_wrapper(wrapper,role,h);
+}
+static void unknown(uintptr_t pc,unsigned cid){for(unsigned i=0;i<stats.unknown_count;i++)if(stats.unknown[i].pc==pc)return;if(stats.unknown_count<32)stats.unknown[stats.unknown_count++]={pc,cid};}
+struct Visit {uintptr_t element;unsigned depth;};static Visit pending[16384];
+extern "C" __attribute__((visibility("hidden"))) void mi_home_role_bootstrap(uintptr_t binding,uintptr_t heap,uintptr_t nil,uintptr_t dispatch,uintptr_t isolate){
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
+ if(__atomic_exchange_n(&bootstrap_requested,0,__ATOMIC_ACQ_REL))bootstrap_count=0;
+ for(unsigned i=0;i<bootstrap_count;i++)if(bootstrap_isolates[i]==isolate)return;
+ if(bootstrap_count==8)return;bootstrap_isolates[bootstrap_count++]=isolate;
+ Heap h{heap<<32,nil,dispatch};if(!h.object(binding))return;++stats.bootstrap;unsigned count=0,top=0;
+ uintptr_t root=h.ref(binding,291);if(!h.object(root))return;pending[top++]={root,0};
+ auto push=[&](uintptr_t child,uintptr_t parent,unsigned depth){if(h.object(child)&&h.ref(child,7)==parent&&depth<192&&top<16384)pending[top++]={child,depth};};
+ while(top&&count++<32768){Visit v=pending[--top];auto e=v.element;++stats.nodes;
+  unsigned sr=state_role(e,h);if(sr==1)++stats.folders;if(sr==2)++stats.searches;
+  uintptr_t widget=h.ref(e,23);
+  if(h.cid(widget)==7895){unsigned role=ancestor_role(e,h);if(role){capture_filter(h.ref(widget,15),role,h);++stats.filters;}}
+  if(sr==2){uintptr_t a=e;for(unsigned n=0;n<64&&h.object(a);++n){auto w=h.ref(a,23);if(h.cid(w)==7895){capture_filter(h.ref(w,15),2,h);++stats.filters;}a=h.ref(a,7);}}
+  unsigned cid=h.cid(e);if(cid>=20000)continue;uintptr_t visitor=read<uintptr_t>(dispatch,(cid+0xfc5)*8);const ChildContract* c=nullptr;
+  for(const auto&row:kChildContracts)if(visitor==dart+row.pc){c=&row;break;}
+  // Shared empty visitor is verified directly (no child reads or Dart call).
+  if(!c){if(visitor>=dart&&visitor<dart+0x2000000&&read<uint32_t>(visitor)==0xaa1603e0&&read<uint32_t>(visitor,4)==0xd65f03c0)continue;unknown(visitor-dart,cid);continue;}
+  if(c->kind==1){push(h.ref(e,c->offset),e,v.depth+1);if(c->extra)push(h.ref(e,c->extra),e,v.depth+1);}
+  if(c->kind==2){uintptr_t list=h.ref(e,c->offset);unsigned lc=h.cid(list);if(lc!=90&&lc!=92){unknown(visitor-dart,lc);continue;}int32_t length=read<int32_t>(list,11)>>1;if(length<0||length>4096)continue;
+   uintptr_t data=lc==92?h.ref(list,15):list;if(h.cid(data)!=90)continue;
+   for(int i=0;i<length;i++)push(h.ref(data,15+4*i),e,v.depth+1);
+  }
+ }
+ if(top)++stats.overflow;
+}
+static void release(Pair&p){if(p.control)reinterpret_cast<void(*)(void*)>(engine+kEngineReleaseTexture)(&p);p={};}
+static void consume(){uint64_t b=__atomic_load_n(&tail,__ATOMIC_RELAXED),a=__atomic_load_n(&head,__ATOMIC_ACQUIRE);while(b<a){auto v=queue[b&255];unsigned i=0;for(;i<retained_count;i++)if(retained[i].pair.object==v.pair.object)break;
+ if(i<retained_count){retained[i].role|=v.role;release(v.pair);}else{unsigned slot=retained_count<128?retained_count++:(next_slot++&127);release(retained[slot].pair);retained[slot]=v;}
+ ++b;__atomic_store_n(&tail,b,__ATOMIC_RELEASE);}}
+extern "C" __attribute__((visibility("default"))) int mi_home_filter_role(void* filter){
+ if(!filter||!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return 0;pthread_mutex_lock(&mutex);consume();unsigned role=0;
+ for(unsigned i=0;i<retained_count;i++)if(filter==retained[i].pair.object||reinterpret_cast<bool(*)(void*,void*)>(engine+kNativeGlassEquals)(retained[i].pair.object,filter))role|=retained[i].role;
+ pthread_mutex_unlock(&mutex);return role==3?0:role;
+}
+extern "C" {void mi_home_role_glass_hook();void mi_home_role_dark_hook();void mi_home_role_light_hook();void mi_home_role_native_hook();void mi_home_role_bootstrap_hook();
+__attribute__((visibility("hidden"))) void *mi_home_role_glass_original,*mi_home_role_dark_original,*mi_home_role_light_original,*mi_home_role_native_original,*mi_home_role_bootstrap_original;}
+struct Patch {uintptr_t offset;void* target;void** original;unsigned char saved[4];unsigned char* relay;};
+static Patch hooks[]={
+ {kRoleGlassFactory,reinterpret_cast<void*>(mi_home_role_glass_hook),&mi_home_role_glass_original,{},nullptr},
+ {kRoleDarkFactory,reinterpret_cast<void*>(mi_home_role_dark_hook),&mi_home_role_dark_original,{},nullptr},
+ {kRoleLightFactory,reinterpret_cast<void*>(mi_home_role_light_hook),&mi_home_role_light_original,{},nullptr},
+ {kRoleNativeReady,reinterpret_cast<void*>(mi_home_role_native_hook),&mi_home_role_native_original,{},nullptr},
+ {kRoleBootstrap,reinterpret_cast<void*>(mi_home_role_bootstrap_hook),&mi_home_role_bootstrap_original,{},nullptr}};
+static void jump(unsigned char* p,void* target){const uint32_t code[2]={0x58000051,0xd61f0220};memcpy(p,code,8);memcpy(p+8,&target,8);}
+static bool patch(Patch& hook,bool on){
+ const size_t page=getpagesize();auto* target=reinterpret_cast<unsigned char*>(dart+hook.offset);
+ uintptr_t low=reinterpret_cast<uintptr_t>(target)&~(page-1);
+ if(on&&!hook.relay){
+  for(uintptr_t delta=page;delta<0x07f00000&&!hook.relay;delta+=page)for(int side=0;side<2;side++){
+   uintptr_t hint=side?low-delta:low+delta;
+   void* memory=mmap(reinterpret_cast<void*>(hint),page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+   if(memory!=MAP_FAILED){hook.relay=static_cast<unsigned char*>(memory);break;}
+  }
+  if(!hook.relay)return false;
+  jump(hook.relay,hook.target);
+  memcpy(hook.relay+32,target,4);jump(hook.relay+36,target+4);
+  __builtin___clear_cache(reinterpret_cast<char*>(hook.relay),reinterpret_cast<char*>(hook.relay+64));
+  if(mprotect(hook.relay,page,PROT_READ|PROT_EXEC))return false;
+  *hook.original=hook.relay+32;
+ }
+ if(mprotect(reinterpret_cast<void*>(low),page,PROT_READ|PROT_WRITE|PROT_EXEC))return false;
+ if(on){intptr_t delta=hook.relay-target;uint32_t branch=0x14000000|((delta>>2)&0x03ffffff);__atomic_store_n(reinterpret_cast<uint32_t*>(target),branch,__ATOMIC_RELEASE);}
+ else memcpy(target,hook.saved,4);
+ __builtin___clear_cache(reinterpret_cast<char*>(target),reinterpret_cast<char*>(target+4));
+ return mprotect(reinterpret_cast<void*>(low),page,PROT_READ|PROT_EXEC)==0;
+}
+
+static int modules(dl_phdr_info* info,size_t,void*){if(info->dlpi_name&&strstr(info->dlpi_name,"/libapp.so")){dart=info->dlpi_addr;++dart_matches;}if(info->dlpi_name&&strstr(info->dlpi_name,"/libhyper_os_flutter.so")){engine=info->dlpi_addr;++engine_matches;}return 0;}
+__attribute__((constructor)) static void prepare(){
+ char name[128]{};FILE*f=fopen("/proc/self/cmdline","r");if(!f)return;fread(name,1,127,f);fclose(f);if(strcmp(name,"com.miui.home"))return;
+ dl_iterate_phdr(modules,nullptr);if(dart_matches!=1||engine_matches!=1)return;
+ for(const auto&c:kRoleChecks)if(memcmp(reinterpret_cast<void*>(dart+c.pc),c.bytes,24))return;
+ if(memcmp(reinterpret_cast<void*>(engine+kNativeGlassEquals),kNativeGlassEqualsBytes,24))return;
+ for(auto&hook:hooks)memcpy(hook.saved,reinterpret_cast<void*>(dart+hook.offset),4);ready=true;
+}
+extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_bridge_target(){return ready?dart+kRoleGlassFactory:0;}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_metrics(){return reinterpret_cast<uintptr_t>(&stats);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){return (__atomic_load_n(&head,__ATOMIC_ACQUIRE)<<8)|(ready?1:0)|(__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)?2:0);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_set_enabled(int value){
+ if(!ready)return 0;if(!value)__atomic_store_n(&enabled,false,__ATOMIC_RELEASE);
+ for(auto&hook:hooks)if(!patch(hook,value!=0)){for(auto&undo:hooks)patch(undo,false);return 0;}
+ if(value){__atomic_store_n(&bootstrap_requested,1,__ATOMIC_RELEASE);__atomic_store_n(&enabled,true,__ATOMIC_RELEASE);}return mi_home_bridge_status();
+}
+// Retain a bounded native-only role cache across disabling/re-enabling; no Dart
+// objects, textures, timers, allocations or work survive in the disabled path.
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_cleanup(){return 1;}

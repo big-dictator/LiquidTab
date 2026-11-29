@@ -1,0 +1,7 @@
+[
+  {
+    "pc": 12868768,
+    "semantic": "_ZN8impeller16DlDispatcherBase13clipRoundRectERKNS_9RoundRectEN7flutter8DlClipOpEbb",
+    "reason": "replace redundant native control-flow probe with required geometry getter/vtable ABI contracts"
+  }
+]

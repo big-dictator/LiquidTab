@@ -43,8 +43,11 @@ internal object XAdapter : TargetAdapter {
         object : AppNavigationState {
             private val collapse = XChromeCollapseController(host).also { collapseControllers[host] = it }
             private val indicatorGeometry = android.graphics.RectF()
-            override fun hostPanelWidth(defaultWidth: Int) = collapse.width(defaultWidth)
-            override fun hostPanelHeight(defaultHeight: Int) = collapse.height(defaultHeight)
+            override fun animatedBarLayout(base: io.github.offlineglass.hook.adapters.AdapterBarLayout?, width: Int, height: Int) =
+                collapse.panelLayout() ?: base
+            override fun animatedPanelCornerExtent() = collapse.panelLayout()?.let {
+                minOf(it.mainWidth, collapse.panelHeight.toFloat())
+            }
             override fun interceptNavigationTouch(host: View, event: android.view.MotionEvent) = collapse.intercept(event)
             override fun allowsHostTouch(): Boolean = !drawerActive
             override fun navigationBarGeometry(): android.graphics.RectF? {
@@ -53,8 +56,9 @@ internal object XAdapter : TargetAdapter {
                 val h = if (XBottomBarHooks.selectedIndex == 0)
                     XChromeCollapsePolicy.mix(collapse.fullHeight.toFloat(), collapse.collapsedPanelSize.toFloat(), collapse.progress)
                     else (if (collapse.expanding) collapse.fullHeight else collapse.collapsedPanelSize).toFloat()
-                val center = host.height / 2f
-                indicatorGeometry.set(0f, center - h / 2f, host.width.toFloat(), center + h / 2f)
+                val panel = collapse.panelLayout()
+                val center = panel?.mainCenterY(host.height.toFloat()) ?: host.height / 2f
+                indicatorGeometry.set(0f, center - h / 2f, panel?.mainWidth ?: host.width.toFloat(), center + h / 2f)
                 return indicatorGeometry
             }
             override fun indicatorHorizontalGeometry(center: Float, width: Float): Pair<Float, Float>? {
@@ -100,9 +104,18 @@ internal object XAdapter : TargetAdapter {
             }
             override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int) =
                 dispatchNavigationTap(source, index, slotCount)
-            override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) =
-                drawNavigation(canvas, frame, collapse.progress, collapse.fullWidth, collapse.collapsedPanelSize,
+            override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
+                val panel = collapse.panelLayout()
+                val save = canvas.save()
+                if (panel != null) {
+                    canvas.translate(panel.mainLeft, panel.mainBottomY(frame.height.toFloat()) - collapse.panelHeight)
+                }
+                drawNavigation(canvas, if (panel == null) frame else frame.copy(
+                    width = panel.mainWidth.toInt(), height = collapse.panelHeight,
+                ), collapse.progress, collapse.fullWidth, collapse.collapsedPanelSize,
                     collapse.morphing && frame.selectedIndex == 0)
+                canvas.restoreToCount(save)
+            }
             override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? =
                 XBottomBarHooks.selectedIndex.takeIf { it in 0 until slotCount }
             override fun pageAllowsNavigation(root: View?): Boolean =
@@ -260,7 +273,7 @@ internal object XAdapter : TargetAdapter {
 
     /** [XFloatingFab] 配置轮询转发：自动隐藏开关变化时立即重算显隐。 */
     fun onConfigRefreshed(cfg: io.github.offlineglass.config.GlassConfig) {
-        val enabled = cfg.xAutoHideBar
+        val enabled = cfg.feedScrollCollapse
         if (autoHideEnabled == enabled) return
         android.util.Log.i("OfflineGlassX", "autoHide -> $enabled")
         autoHideEnabled = enabled

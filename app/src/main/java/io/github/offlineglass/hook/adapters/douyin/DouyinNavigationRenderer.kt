@@ -34,10 +34,15 @@ internal class DouyinNavigationRenderer(private val context: Context) {
     private val lightSelectedColor = Color.rgb(44, 44, 44)
     private val lightNormalColor = Color.rgb(180, 178, 185)
     private val darkSelectedTint = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
-    private val darkNormalTint = PorterDuffColorFilter(Color.rgb(205, 203, 210), PorterDuff.Mode.SRC_IN)
+    private val darkNormalColor = Color.rgb(205, 203, 210)
+    private val darkNormalTint = PorterDuffColorFilter(darkNormalColor, PorterDuff.Mode.SRC_IN)
     private val lightSelectedTint = PorterDuffColorFilter(lightSelectedColor, PorterDuff.Mode.SRC_IN)
     private val lightNormalTint = PorterDuffColorFilter(lightNormalColor, PorterDuff.Mode.SRC_IN)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { style = Paint.Style.FILL }
+    private val searchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -47,6 +52,17 @@ internal class DouyinNavigationRenderer(private val context: Context) {
         if (width <= 0 || height <= 0) return
         val visibleSlots = enabledIndices.toIntArray()
         val useLightNavigation = !darkGlass && (selectedIndex == 3 || selectedIndex == 4)
+        val normalColor = if (useLightNavigation) lightNormalColor else darkNormalColor
+        val detached = barLayout?.takeIf { it.actionIndex == 2 }
+        barLayout?.takeIf { it.actionIndex == DouyinTopBar.SEARCH_INDEX && !hideSelectedForOptics }?.let { layout ->
+            val x = layout.actionLeft + layout.actionSize / 2f
+            val y = layout.actionCenterY(height.toFloat())
+            val radius = layout.actionSize * .105f
+            searchPaint.color = normalColor
+            searchPaint.strokeWidth = 2f * density * (layout.actionSize / height)
+            canvas.drawCircle(x - radius * .2f, y - radius * .2f, radius, searchPaint)
+            canvas.drawLine(x + radius * .5f, y + radius * .5f, x + radius * 1.35f, y + radius * 1.35f, searchPaint)
+        }
         val names = iconNames
         val defaults = loadedDefaults ?: names.mapIndexed { i, n ->
             defaultIcons[i] ?: artwork(n)?.also { defaultIcons[i] = it }
@@ -55,11 +71,11 @@ internal class DouyinNavigationRenderer(private val context: Context) {
             if (i == 2) defaults[i] else selectedIcons[i]
                 ?: artwork("${n}_fill")?.also { selectedIcons[i] = it } ?: defaults[i]
         }
-        val required = names.indices.filter { it != 2 || barLayout == null }
+        val required = names.indices.filter { it != 2 || detached == null }
         if (required.all { defaults[it] != null && selected[it] != null }) {
             loadedDefaults = defaults
             loadedSelected = selected
-            val sw = slotWidth
+            val sw = artworkSlotWidth
             val pad = 4f * density
             val iconHeight = 29f * density
             labelPaint.textSize = textSize * scaledDensity
@@ -72,15 +88,18 @@ internal class DouyinNavigationRenderer(private val context: Context) {
             val labels = arrayOf("首页", "朋友", "", "消息", "我")
             for (slot in 0..4) {
                 if (slot !in enabledIndices && slot != barLayout?.actionIndex) continue
-                val centerX = barLayout?.let { layout ->
+                val centerX = detached?.let { layout ->
                     if (slot == layout.actionIndex) layout.actionLeft + layout.actionSize / 2f
                     else DouyinIconLayout.center(slot, visibleSlots, pad, sw)
                 } ?: DouyinIconLayout.center(slot, visibleSlots, pad, sw)
-                if (slot == 2 && barLayout != null) {
+                if (slot == 2 && detached != null) {
                     if (!hideSelectedForOptics) drawDetachedPublish(canvas, frame, centerX)
                     continue
                 }
-                canvas.save()
+                val visual = enabledIndices.indexOf(slot)
+                if (visual < 0) continue
+                val artwork = beginFeedArtwork(canvas, visual, slot, centerX)
+                if (artwork < 0) continue
                 canvas.scale(extraScale, extraScale, centerX, height / 2f)
                 val geometricMask = navigationOpticalMix > 0f
                 val accented = if (geometricMask) hideSelectedForOptics else slot == selectedIndex
@@ -90,13 +109,16 @@ internal class DouyinNavigationRenderer(private val context: Context) {
                 iconPaint.colorFilter = when {
                     slot == 2 -> null
                     useLightNavigation -> if (accented) lightSelectedTint else lightNormalTint
-                    geometricMask -> if (accented) darkSelectedTint else darkNormalTint
+                    !accented -> darkNormalTint
+                    geometricMask -> darkSelectedTint
                     else -> null
                 }
                 val drawHeight = if (slot == 2) {
-                    if (barLayout != null) minOf(iconHeight * 1.8f, barLayout.actionSize * .70f) else iconHeight * 1.8f
+                    iconHeight * 1.8f
                 } else iconHeight
-                val drawCenterY = if (slot == 2) height / 2f else iconCenterY
+                val labelVisibility = labelFraction(slot)
+                val drawCenterY = if (slot == 2) height / 2f else
+                    height / 2f + (iconCenterY - height / 2f) * labelVisibility
                 val ratio = bitmap.width.toFloat() / bitmap.height
                 val drawSelectedGroup = true
                 if (drawSelectedGroup) {
@@ -115,60 +137,63 @@ internal class DouyinNavigationRenderer(private val context: Context) {
                 if (drawSelectedGroup && slot != 2 && !iconOnly) {
                     labelPaint.color = if (accented) {
                         if (useLightNavigation) lightSelectedColor else Color.WHITE
-                    } else if (useLightNavigation) lightNormalColor else Color.rgb(205, 203, 210)
-                    canvas.drawText(labels[slot], centerX, labelBaseline, labelPaint)
+                    } else normalColor
+                    labelPaint.alpha = (255f * labelVisibility).toInt()
+                    if (labelPaint.alpha > 0) canvas.drawText(labels[slot], centerX, labelBaseline, labelPaint)
                 }
-                canvas.restore()
+                canvas.restoreToCount(artwork)
             }
             return
         }
 
         if (width <= 0 || height <= 0) return
-        val slotWidth = slotWidth
+        val slotWidth = artworkSlotWidth
         val pad = 4f * density
         val iconSize = 29f * density
         val labels = arrayOf("首页", "朋友", "消息", "我")
         val selectedColor = if (useLightNavigation) lightSelectedColor else Color.WHITE
-        val normalColor = if (useLightNavigation) lightNormalColor else Color.rgb(205, 203, 210)
         iconPaint.colorFilter = null
         labelPaint.textSize = textSize * scaledDensity
         val groupOffset = DouyinIconLayout.groupOffset(height.toFloat(), iconSize,
             labelPaint.fontMetrics.bottom, iconOnly)
         val iconY = height * .30f + groupOffset
         val labelY = height * .78f + groupOffset
-        val publishCx = barLayout?.let { it.actionLeft + it.actionSize / 2f }
+        val publishCx = detached?.let { it.actionLeft + it.actionSize / 2f }
             ?: DouyinIconLayout.center(2, visibleSlots, pad, slotWidth)
-        if (barLayout != null) {
+        if (detached != null) {
             if (!hideSelectedForOptics) drawDetachedPublish(canvas, frame, publishCx)
         } else if (!publishCx.isNaN()) {
-        canvas.save()
-        canvas.scale(extraScale, extraScale, publishCx, height / 2f)
-        iconPaint.style = Paint.Style.FILL
-        iconPaint.color = Color.WHITE
-        canvas.drawRoundRect(RectF(publishCx - 21f * density, height / 2f - 14f * density,
-            publishCx + 21f * density, height / 2f + 14f * density), 9f * density, 9f * density, iconPaint)
-        iconPaint.color = Color.rgb(37, 211, 232)
-        canvas.drawRoundRect(RectF(publishCx - 23f * density, height / 2f - 14f * density,
-            publishCx + 17f * density, height / 2f + 14f * density), 9f * density, 9f * density, iconPaint)
-        iconPaint.color = Color.rgb(245, 58, 115)
-        canvas.drawRoundRect(RectF(publishCx - 17f * density, height / 2f - 14f * density,
-            publishCx + 23f * density, height / 2f + 14f * density), 9f * density, 9f * density, iconPaint)
-        iconPaint.color = Color.WHITE
-        canvas.drawRoundRect(RectF(publishCx - 19f * density, height / 2f - 13f * density,
-            publishCx + 19f * density, height / 2f + 13f * density), 8f * density, 8f * density, iconPaint)
-        iconPaint.style = Paint.Style.STROKE
-        iconPaint.color = Color.rgb(35, 35, 40)
-        iconPaint.strokeWidth = 2.6f * density
-        iconPaint.strokeCap = Paint.Cap.SQUARE
-        canvas.drawLine(publishCx - 8f * density, height / 2f, publishCx + 8f * density, height / 2f, iconPaint)
-        canvas.drawLine(publishCx, height / 2f - 8f * density, publishCx, height / 2f + 8f * density, iconPaint)
-        canvas.restore()
+            val publishSave = beginFeedArtwork(canvas, enabledIndices.indexOf(2), 2, publishCx)
+            if (publishSave >= 0) {
+                canvas.scale(extraScale, extraScale, publishCx, height / 2f)
+                iconPaint.style = Paint.Style.FILL
+                iconPaint.color = Color.WHITE
+                canvas.drawRoundRect(RectF(publishCx - 21f * density, height / 2f - 14f * density,
+                    publishCx + 21f * density, height / 2f + 14f * density), 9f * density, 9f * density, iconPaint)
+                iconPaint.color = Color.rgb(37, 211, 232)
+                canvas.drawRoundRect(RectF(publishCx - 23f * density, height / 2f - 14f * density,
+                    publishCx + 17f * density, height / 2f + 14f * density), 9f * density, 9f * density, iconPaint)
+                iconPaint.color = Color.rgb(245, 58, 115)
+                canvas.drawRoundRect(RectF(publishCx - 17f * density, height / 2f - 14f * density,
+                    publishCx + 23f * density, height / 2f + 14f * density), 9f * density, 9f * density, iconPaint)
+                iconPaint.color = Color.WHITE
+                canvas.drawRoundRect(RectF(publishCx - 19f * density, height / 2f - 13f * density,
+                    publishCx + 19f * density, height / 2f + 13f * density), 8f * density, 8f * density, iconPaint)
+                iconPaint.style = Paint.Style.STROKE
+                iconPaint.color = Color.rgb(35, 35, 40)
+                iconPaint.strokeWidth = 2.6f * density
+                iconPaint.strokeCap = Paint.Cap.SQUARE
+                canvas.drawLine(publishCx - 8f * density, height / 2f, publishCx + 8f * density, height / 2f, iconPaint)
+                canvas.drawLine(publishCx, height / 2f - 8f * density, publishCx, height / 2f + 8f * density, iconPaint)
+                canvas.restoreToCount(publishSave)
+            }
         }
         for (i in 0 until 4) {
             val slot = if (i < 2) i else i + 1
             if (slot !in enabledIndices) continue
             val cx = DouyinIconLayout.center(slot, visibleSlots, pad, slotWidth)
-            canvas.save()
+            val artwork = beginFeedArtwork(canvas, enabledIndices.indexOf(slot), slot, cx)
+            if (artwork < 0) continue
             canvas.scale(extraScale, extraScale, cx, height / 2f)
             val accented = if (navigationOpticalMix > 0f) hideSelectedForOptics else slot == selectedIndex
             iconPaint.color = if (accented) selectedColor else normalColor
@@ -177,7 +202,8 @@ internal class DouyinNavigationRenderer(private val context: Context) {
             iconPaint.strokeWidth = 1.8f
             iconPaint.strokeCap = Paint.Cap.ROUND
             iconPaint.strokeJoin = Paint.Join.ROUND
-            canvas.save(); canvas.translate(cx, iconY)
+            val labelVisibility = labelFraction(slot)
+            canvas.save(); canvas.translate(cx, height / 2f + (iconY - height / 2f) * labelVisibility)
             canvas.scale(iconSize / 24f, iconSize / 24f)
             when (i) {
                 0 -> { iconPaint.style = Paint.Style.FILL; canvas.translate(-12f, -11f); canvas.drawPath(parsePath("M2 10 12 2l10 8v10H14v-6h-4v6H2z"), iconPaint) }
@@ -188,8 +214,9 @@ internal class DouyinNavigationRenderer(private val context: Context) {
             canvas.restore()
             iconPaint.style = Paint.Style.FILL
             labelPaint.color = if (accented) selectedColor else normalColor
-            if (!iconOnly) canvas.drawText(labels[i], cx, labelY, labelPaint)
-            canvas.restore()
+            labelPaint.alpha = (255f * labelVisibility).toInt()
+            if (!iconOnly && labelPaint.alpha > 0) canvas.drawText(labels[i], cx, labelY, labelPaint)
+            canvas.restoreToCount(artwork)
         }
     }
 
@@ -225,7 +252,7 @@ internal class DouyinNavigationRenderer(private val context: Context) {
         val layout = frame.barLayout ?: return
         // Fixed geometry: never apply the left slider's press scale here.
         val half = minOf(9f * frame.density, layout.actionSize * .17f)
-        val centerY = frame.height / 2f
+        val centerY = layout.actionCenterY(frame.height.toFloat())
         iconPaint.colorFilter = null
         iconPaint.style = Paint.Style.STROKE
         iconPaint.color = Color.WHITE

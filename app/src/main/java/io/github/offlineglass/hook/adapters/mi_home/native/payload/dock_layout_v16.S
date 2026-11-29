@@ -1,0 +1,1242 @@
+.include "dock_layout_asm.generated.inc"
+#ifndef LIQUIDTAB_LSP_INPROCESS
+.include "dock_unlock_asm.generated.inc"
+#endif
+.text
+.global layout_indicator_anchor_hook
+.hidden layout_indicator_anchor_hook
+.type layout_indicator_anchor_hook,%function
+layout_indicator_anchor_hook:
+ // Preserve the original AnimatedPositioned offset and its overlay transform.
+ // Raise its untransformed bottom only if the committed Dock occupies it.
+ fsub d2,d0,d1
+ sub sp,sp,#32
+ stp x9,x10,[sp]
+ str q3,[sp,#16]
+ adrp x9,layout_active
+ ldr x9,[x9,:lo12:layout_active]
+ cbz x9,.Lindicator_anchor_done
+ adrp x9,layout_indicator_ready
+ ldr x9,[x9,:lo12:layout_indicator_ready]
+ cbz x9,.Lindicator_anchor_done
+ adrp x9,layout_indicator_dock_top
+ ldr d3,[x9,:lo12:layout_indicator_dock_top]
+ ldur d2,[x29,#-72]
+ fadd d3,d3,d2
+ fmax d3,d3,d0
+ fsub d2,d3,d1
+ adrp x9,layout_indicator_reads
+ ldr x10,[x9,:lo12:layout_indicator_reads]
+ add x10,x10,#1
+ str x10,[x9,:lo12:layout_indicator_reads]
+.Lindicator_anchor_done:
+ ldr q3,[sp,#16]
+ ldp x9,x10,[sp],#32
+ adrp x17,layout_indicator_anchor_resume
+ ldr x17,[x17,:lo12:layout_indicator_anchor_resume]
+ add x17,x17,#4
+ br x17
+.size layout_indicator_anchor_hook,.-layout_indicator_anchor_hook
+
+.global layout_unlock_location_hook
+.hidden layout_unlock_location_hook
+.type layout_unlock_location_hook,%function
+layout_unlock_location_hook:
+ // Match the module's non-item hotseat wrapper and its typed Dock child.
+ // Preserve every Dart input and condition flag on the native path.
+ stp x9,x10,[sp,#-32]!
+ stp x11,x12,[sp,#16]
+ mrs x12,nzcv
+ ldur w9,[x1,#11]
+ cmp w9,w22
+ b.eq .Lnative_unlock_location
+ add x9,x9,x28,lsl #32
+ ldur w10,[x9,#-1]
+ ubfx w10,w10,#12,#20
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x11,layout_native_contract
+ add x11,x11,:lo12:layout_native_contract
+ ldr w11,[x11,#176]
+ lsr w11,w11,#12
+#else
+ mov w11,#(DOCK_UNLOCK_TAG>>12)
+#endif
+ cmp w10,w11
+ b.ne .Lnative_unlock_location
+ ldur w10,[x9,#19]
+ cmp w10,w22
+ b.ne .Lnative_unlock_location
+ ldur x10,[x9,#23]
+ cmp x10,#2
+ b.ne .Lnative_unlock_location
+ ldur w10,[x9,#39]
+ add w11,w22,#0x30
+ cmp w10,w11
+ b.ne .Lnative_unlock_location
+ ldur w10,[x9,#11]
+ cmp w10,w22
+ b.eq .Lnative_unlock_location
+ add x10,x10,x28,lsl #32
+ ldur w10,[x10,#-1]
+ ubfx w10,w10,#12,#20
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x11,layout_native_contract
+ add x11,x11,:lo12:layout_native_contract
+ ldr w11,[x11,#120]
+#else
+ mov w11,#DOCK_GLASS_CID
+#endif
+ cmp w10,w11
+ b.ne .Lnative_unlock_location
+ ldur w10,[x9,#15]
+ cmp w10,w22
+ b.eq .Lnative_unlock_location
+ add x10,x10,x28,lsl #32
+ ldur w11,[x10,#-1]
+ ubfx w11,w11,#12,#20
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x9,layout_native_contract
+ add x9,x9,:lo12:layout_native_contract
+ ldr w9,[x9,#184]
+ lsr w9,w9,#12
+#else
+ mov w9,#(DOCK_UNLOCK_OFFSET_TAG>>12)
+#endif
+ cmp w11,w9
+ b.ne .Lnative_unlock_location
+ mov x0,x10
+ adrp x9,layout_unlock_locations
+ ldr x10,[x9,:lo12:layout_unlock_locations]
+ add x10,x10,#1
+ str x10,[x9,:lo12:layout_unlock_locations]
+ msr nzcv,x12
+ ldp x11,x12,[sp,#16]
+ ldp x9,x10,[sp],#32
+ ret
+.Lnative_unlock_location:
+ msr nzcv,x12
+ ldp x11,x12,[sp,#16]
+ ldp x9,x10,[sp],#32
+ adrp x17,layout_unlock_location_resume
+ ldr x17,[x17,:lo12:layout_unlock_location_resume]
+ br x17
+.size layout_unlock_location_hook,.-layout_unlock_location_hook
+
+.global layout_build_hook
+.hidden layout_build_hook
+.type layout_build_hook,%function
+layout_build_hook:
+ sub sp,sp,#800
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ ldr x9,[x29,#16]
+ ldur d0,[x9,#15]
+ ldur d2,[x9,#31]
+ ldr x10,[x26,#120]
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x11,layout_native_contract
+ add x11,x11,:lo12:layout_native_contract
+ ldr x12,[x11,#128]
+ ldr x10,[x10,x12]
+ ldr x12,[x11,#136]
+ ldr w10,[x10,x12]
+ add x10,x10,x28,lsl #32
+ ldr x12,[x11,#144]
+ ldr w10,[x10,x12]
+ add x10,x10,x28,lsl #32
+ ldr x12,[x11,#152]
+ ldr d1,[x10,x12]
+#else
+ ldr x10,[x10,#DOCK_GRID_SLOT]
+ ldur w10,[x10,#DOCK_GRID_RX_FIELD]
+ add x10,x10,x28,lsl #32
+ ldur w10,[x10,#DOCK_RX_VALUE_FIELD]
+ add x10,x10,x28,lsl #32
+ ldur d1,[x10,#DOCK_SCREEN_WIDTH_FIELD]
+#endif
+ bl layout_prepare
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldr x30,[sp,#240]
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ add sp,sp,#800
+ // Only wrap the verified fresh producer child. Native icons and handlers remain untouched.
+ sub sp,sp,#128
+ stp x9,x10,[sp]
+ stp x11,x12,[sp,#16]
+ stp x13,x14,[sp,#32]
+ stp x16,x17,[sp,#48]
+ stp q0,q1,[sp,#64]
+ str xzr,[sp,#96]
+ adrp x9,layout_build_trace
+ add x9,x9,:lo12:layout_build_trace
+ ldr x10,[x9]
+ add x10,x10,#1
+ str x10,[x9]
+ mov x10,#1
+ str x10,[x9,#8]
+ adrp x9,layout_parent_width
+ ldr d1,[x9,:lo12:layout_parent_width]
+ fcmp d1,#0.0
+ b.le .Lbuild_done
+ adrp x9,layout_inset
+ ldr d0,[x9,:lo12:layout_inset]
+ ldur x10,[x29,#-40]
+ ldur w10,[x10,#15]
+ add x10,x10,x28,lsl #32
+ ldur w11,[x10,#15]
+ add x11,x11,x28,lsl #32
+ ldur x12,[x11,#-1]
+ ubfx x12,x12,#12,#20
+ adrp x9,layout_build_trace
+ add x9,x9,:lo12:layout_build_trace
+ mov x13,#2
+ str x13,[x9,#8]
+ str x12,[x9,#16]
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x13,layout_native_contract
+ add x13,x13,:lo12:layout_native_contract
+ ldr x13,[x13,#120]
+#else
+ mov x13,#DOCK_GLASS_CID
+#endif
+ cmp x12,x13
+ b.ne .Lbuild_done
+ ldp x12,x13,[x26,#96]
+ adrp x9,layout_build_trace
+ add x9,x9,:lo12:layout_build_trace
+ sub x14,x13,x12
+ str x14,[x9,#24]
+ mov x14,#3
+ str x14,[x9,#8]
+ // Reserve exactly the objects we initialize so the Dart heap remains walkable
+ // even when the optional animation contract is unavailable.
+ adrp x16,layout_unlock_ready
+ add x16,x16,:lo12:layout_unlock_ready
+ ldar x16,[x16]
+ add x14,x12,#80
+ add x9,x14,#80
+ cmp x16,#0
+ csel x14,x14,x9,eq
+ cmp x14,x13
+ b.hs .Lbuild_done
+ str x14,[x26,#96]
+ adrp x9,layout_build_trace
+ add x9,x9,:lo12:layout_build_trace
+ mov x14,#4
+ str x14,[x9,#8]
+ and x13,x22,#0xffffffff
+ orr x13,x13,x13,lsl #32
+ stp x13,x13,[x12]
+ stp x13,x13,[x12,#16]
+ stp x13,x13,[x12,#32]
+ stp x13,x13,[x12,#48]
+ stp x13,x13,[x12,#64]
+ // Boxed doubles: inset and zero, followed by the real Positioned parent-data widget.
+ ldr x13,.Ldouble_tag
+ str x13,[x12]
+ str d0,[x12,#8]
+ str x13,[x12,#16]
+ str xzr,[x12,#24]
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x13,layout_native_contract
+ add x13,x13,:lo12:layout_native_contract
+ ldr x13,[x13,#104]
+#else
+ ldr x13,.Lpositioned_tag
+#endif
+ str x13,[x12,#32]
+ add x13,x12,#33
+ stur w11,[x13,#11]
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x14,layout_native_contract
+ add x14,x14,:lo12:layout_native_contract
+ ldr x14,[x14,#112]
+ ldr x14,[x27,x14]
+#else
+ add x14,x27,#DOCK_POSITIONED_POOL_PAGE,lsl #12
+ ldr x14,[x14,#DOCK_POSITIONED_POOL_LOW]
+#endif
+ stur w14,[x13,#15]
+ add x14,x12,#1
+ stur w14,[x13,#19]
+ stur w14,[x13,#27]
+ add x14,x12,#17
+ stur w14,[x13,#23]
+ stur w14,[x13,#31]
+ stur w13,[x10,#15]
+ // Keep Positioned as the direct Stack child. Only its glass child joins the
+ // original native UnlockAnimWidget lifecycle; icons retain their own wrappers.
+ cbz x16,.Lunlock_wrapped
+ and x13,x22,#0xffffffff
+ orr x13,x13,x13,lsl #32
+ stp x13,x13,[x12,#80]
+ stp x13,x13,[x12,#96]
+ stp x13,x13,[x12,#112]
+ stp x13,x13,[x12,#128]
+ stp x13,x13,[x12,#144]
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x16,layout_native_contract
+ add x16,x16,:lo12:layout_native_contract
+ ldr x13,[x16,#184]
+ ldr x14,[x16,#176]
+#else
+ ldr x13,.Lunlock_offset_tag
+ ldr x14,.Lunlock_widget_tag
+#endif
+ str x13,[x12,#80]
+ add x13,x12,#81
+ adrp x9,layout_unlock_x
+ ldr d0,[x9,:lo12:layout_unlock_x]
+ stur d0,[x13,#7]
+ adrp x9,layout_unlock_y
+ ldr d0,[x9,:lo12:layout_unlock_y]
+ stur d0,[x13,#15]
+ str x14,[x12,#112]
+ add x14,x12,#113
+ stur w11,[x14,#11]
+ stur w13,[x14,#15]
+ mov x16,#2
+ stur x16,[x14,#23]
+ mov x16,#-1
+ stur x16,[x14,#31]
+ // Native non-item surfaces qualify on both the current and next page.
+ add x16,x22,#0x30
+ stur w16,[x14,#39]
+#ifndef LIQUIDTAB_LSP_INPROCESS
+ add x16,x27,#DOCK_UNLOCK_KEY_PAGE,lsl #12
+ ldr x16,[x16,#DOCK_UNLOCK_KEY_LOW]
+ stur w16,[x14,#43]
+#endif
+ add x13,x12,#33
+ stur w14,[x13,#11]
+ adrp x9,layout_unlock_wraps
+ ldr x16,[x9,:lo12:layout_unlock_wraps]
+ add x16,x16,#1
+ str x16,[x9,:lo12:layout_unlock_wraps]
+.Lunlock_wrapped:
+ adrp x9,layout_active
+ mov x10,#1
+ str x10,[x9,:lo12:layout_active]
+ adrp x9,layout_data
+ add x9,x9,:lo12:layout_data
+ ldr x10,[x9]
+ add x10,x10,#1
+ str x10,[x9]
+ mov x17,#1
+ str x17,[sp,#96]
+.Lbuild_done:
+ ldp q0,q1,[sp,#64]
+ ldp x16,x17,[sp,#48]
+ ldp x13,x14,[sp,#32]
+ ldp x11,x12,[sp,#16]
+ ldp x9,x10,[sp]
+ ldr x17,[sp,#96]
+ add sp,sp,#128
+ cbz x17,.Lbuild_native_resume
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x17,layout_native_contract
+ add x17,x17,:lo12:layout_native_contract
+ ldr x1,[x17,#80]
+ ldr x1,[x27,x1]
+ stur w1,[x0,#15]
+ ldr x1,[x17,#88]
+ ldr x1,[x27,x1]
+ stur w1,[x0,#23]
+ ldr x1,[x17,#96]
+ ldr x1,[x27,x1]
+#else
+ DOCK_STACK_INIT
+ add x1,x27,#DOCK_CLIP_NONE_PAGE,lsl #12
+ ldr x1,[x1,#DOCK_CLIP_NONE_LOW]
+#endif
+ adrp x17,layout_build_clip_resume
+ ldr x17,[x17,:lo12:layout_build_clip_resume]
+ br x17
+.Lbuild_native_resume:
+ adrp x17,layout_build_resume
+ ldr x17,[x17,:lo12:layout_build_resume]
+ br x17
+.size layout_build_hook,.-layout_build_hook
+.p2align 3
+.Ldouble_tag: .quad 0x3e15c
+.Lpositioned_tag: .quad DOCK_POSITIONED_TAG
+#ifndef LIQUIDTAB_LSP_INPROCESS
+.Lunlock_offset_tag: .quad DOCK_UNLOCK_OFFSET_TAG
+.Lunlock_widget_tag: .quad DOCK_UNLOCK_TAG
+#endif
+.global layout_margin_hook
+.hidden layout_margin_hook
+.type layout_margin_hook,%function
+layout_margin_hook:
+ sub sp,sp,#64
+ stp x9,x10,[sp]
+ str q1,[sp,#16]
+ str x11,[sp,#48]
+ mrs x11,nzcv
+ str x11,[sp,#56]
+ ldr x10,[x29,#8]
+ adrp x9,layout_position_return
+ ldr x9,[x9,:lo12:layout_position_return]
+ cmp x9,x10
+ b.ne .Lmargin_regular
+ adrp x9,layout_position_trace
+ str d0,[x9,:lo12:layout_position_trace]
+ adrp x9,layout_margin_ready
+ ldr x9,[x9,:lo12:layout_margin_ready]
+ cbz x9,.Lmargin_position_done
+ adrp x9,layout_outer_delta
+ ldr d1,[x9,:lo12:layout_outer_delta]
+ fsub d0,d0,d1
+.Lmargin_position_done:
+ adrp x9,layout_position_trace
+ add x9,x9,:lo12:layout_position_trace
+ str d0,[x9,#8]
+ b .Lmargin_done
+.Lmargin_regular:
+ adrp x9,layout_active
+ ldr x10,[x9,:lo12:layout_active]
+ cbz x10,.Lmargin_done
+ adrp x9,layout_outer_delta
+ ldr d1,[x9,:lo12:layout_outer_delta]
+ fsub d0,d0,d1
+ adrp x9,layout_shift
+ ldr d1,[x9,:lo12:layout_shift]
+ fsub d0,d0,d1
+.Lmargin_done:
+ ldr x11,[sp,#56]
+ msr nzcv,x11
+ ldr x11,[sp,#48]
+ ldr q1,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#64
+ adrp x17,layout_margin_resume
+ ldr x17,[x17,:lo12:layout_margin_resume]
+ br x17
+.size layout_margin_hook,.-layout_margin_hook
+.global layout_center_hook
+.hidden layout_center_hook
+.type layout_center_hook,%function
+layout_center_hook:
+ ldur d0,[x29,#-16]
+ sub sp,sp,#48
+ stp x9,x10,[sp]
+ str q1,[sp,#16]
+ adrp x9,layout_active
+ ldr x10,[x9,:lo12:layout_active]
+ cbz x10,.Lcenter_done
+ adrp x9,layout_outer_delta
+ ldr d1,[x9,:lo12:layout_outer_delta]
+ fadd d0,d0,d1
+ adrp x9,layout_shift
+ ldr d1,[x9,:lo12:layout_shift]
+ fadd d0,d0,d1
+ // The native center calculation has already subtracted half the adjusted
+ // height. The actual cell origin moves with the full parent height.
+ adrp x9,layout_data
+ add x9,x9,:lo12:layout_data
+ ldr d1,[x9,#80]
+ fsub d0,d0,d1
+.Lcenter_done:
+ ldr q1,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#48
+ adrp x17,layout_center_resume
+ ldr x17,[x17,:lo12:layout_center_resume]
+ add x17,x17,#4
+ br x17
+.size layout_center_hook,.-layout_center_hook
+.global layout_delegate_hook
+.hidden layout_delegate_hook
+.type layout_delegate_hook,%function
+layout_delegate_hook:
+ sub sp,sp,#96
+ stp x9,x10,[sp]
+ stp q1,q2,[sp,#16]
+ str q3,[sp,#48]
+ mrs x9,nzcv
+ str x9,[sp,#64]
+ adrp x9,layout_delegate_receiver
+ ldr x9,[x9,:lo12:layout_delegate_receiver]
+ cmp x9,#2
+ csel x10,x2,x5,eq
+ str x10,[sp,#72]
+ ldur d0,[x10,#43]
+ adrp x9,layout_delegate_trace
+ add x9,x9,:lo12:layout_delegate_trace
+ ldr x10,[x9]
+ add x10,x10,#1
+ str x10,[x9]
+ str xzr,[x9,#8]
+ adrp x9,layout_active
+ ldr x10,[x9,:lo12:layout_active]
+ cbz x10,.Ldelegate_done
+ // This verified method belongs to the native HotSeat delegate. Its icon
+ // area may use the full viewport while glass has native horizontal insets.
+ ldr x10,[sp,#72]
+ ldur w10,[x10,#27]
+ add x10,x10,x28,lsl #32
+ ldur d3,[x10,#15]
+ adrp x9,layout_delegate_trace
+ add x9,x9,:lo12:layout_delegate_trace
+ mov x10,#1
+ str x10,[x9,#8]
+ str d3,[x9,#16]
+ adrp x9,layout_parent_width
+ ldr d2,[x9,:lo12:layout_parent_width]
+ fcmp d3,d2
+ b.lt .Ldelegate_done
+ adrp x9,layout_data
+ add x9,x9,:lo12:layout_data
+ ldr d2,[x9,#48]
+ fcmp d3,d2
+ b.gt .Ldelegate_done
+ adrp x9,layout_parent_height
+ ldr d1,[x9,:lo12:layout_parent_height]
+ adrp x9,layout_delegate_trace
+ add x9,x9,:lo12:layout_delegate_trace
+ mov x10,#2
+ str x10,[x9,#8]
+ adrp x10,layout_delegate_height_spill
+ ldr x10,[x10,:lo12:layout_delegate_height_spill]
+ ldr d2,[x29,x10]
+ str d2,[x9,#24]
+ fsub d1,d1,d2
+ fmov d2,#2.0
+ fdiv d1,d1,d2
+ fsub d2,d1,d0
+ adrp x9,layout_shift
+ str d2,[x9,:lo12:layout_shift]
+ adrp x9,layout_data
+ add x9,x9,:lo12:layout_data
+ str d0,[x9,#24]
+ str d1,[x9,#80]
+ str d2,[x9,#88]
+ adrp x9,layout_relayout_pending
+ str xzr,[x9,:lo12:layout_relayout_pending]
+ fmov d0,d1
+.Ldelegate_done:
+ ldr x9,[sp,#64]
+ msr nzcv,x9
+ ldr q3,[sp,#48]
+ ldp q1,q2,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#96
+ adrp x17,layout_delegate_resume
+ ldr x17,[x17,:lo12:layout_delegate_resume]
+ add x17,x17,#4
+ br x17
+.size layout_delegate_hook,.-layout_delegate_hook
+
+.global layout_drag_placeholder_y_hook
+.hidden layout_drag_placeholder_y_hook
+.type layout_drag_placeholder_y_hook,%function
+layout_drag_placeholder_y_hook:
+ stp x9,x10,[sp,#-32]!
+ str q1,[sp,#16]
+ adrp x9,layout_active
+ ldr x10,[x9,:lo12:layout_active]
+ cbz x10,.Ldrag_placeholder_native
+ // Both are children of the same Dock. Apply exactly the icon delegate's
+ // local correction, retaining the native inset within each cell.
+ adrp x9,layout_shift
+ ldr d1,[x9,:lo12:layout_shift]
+ fadd d0,d0,d1
+ adrp x9,layout_drag_placeholder_shift
+ str d1,[x9,:lo12:layout_drag_placeholder_shift]
+ adrp x9,layout_drag_placeholder_writes
+ ldr x10,[x9,:lo12:layout_drag_placeholder_writes]
+ add x10,x10,#1
+ str x10,[x9,:lo12:layout_drag_placeholder_writes]
+.Ldrag_placeholder_native:
+ ldr q1,[sp,#16]
+ ldp x9,x10,[sp],#32
+ adrp x17,layout_drag_placeholder_y_resume
+ ldr x17,[x17,:lo12:layout_drag_placeholder_y_resume]
+ br x17
+.size layout_drag_placeholder_y_hook,.-layout_drag_placeholder_y_hook
+.section .note.GNU-stack,"",%progbits
+
+.text
+.macro DOCK_HORIZONTAL_HOOK name, resume, stride
+.global \name
+.hidden \name
+.type \name,%function
+\name:
+ sub sp,sp,#128
+ stp x9,x10,[sp]
+ stp x11,x12,[sp,#16]
+ stp q1,q2,[sp,#32]
+ stp q3,q4,[sp,#64]
+ str q5,[sp,#96]
+ mrs x9,nzcv
+ str x9,[sp,#112]
+ adrp x9,layout_active
+ ldr x10,[x9,:lo12:layout_active]
+ cbz x10,.Lx_done\@
+ ldr x10,[x29,#8]
+ adrp x9,layout_skip_background_return
+ ldr x9,[x9,:lo12:layout_skip_background_return]
+ cmp x10,x9
+ b.ne .Lx_apply\@
+ adrp x9,layout_drag_placeholder_x_return
+ ldr x9,[x9,:lo12:layout_drag_placeholder_x_return]
+ cbz x9,.Lx_done\@
+.Lx_apply\@:
+ ldur x10,[x29,#-16]
+ cmp x10,#2
+ b.lt .Lx_done\@
+ ldur x11,[x29,#-24]
+ cmp x11,#0
+ b.lt .Lx_done\@
+ cmp x11,x10
+ b.ge .Lx_done\@
+ sub x10,x10,#1
+ scvtf d1,x10
+ scvtf d2,x11
+ fdiv d2,d2,d1
+ fmov d3,#0.5
+ fsub d2,d2,d3
+ ldur d3,[x29,#-\stride]
+ fmul d4,d1,d3
+ adrp x9,layout_span
+ ldr d5,[x9,:lo12:layout_span]
+ fsub d4,d5,d4
+ fmul d4,d4,d2
+ fadd d0,d0,d4
+ ldr x12,[x29,#8]
+ adrp x9,layout_drag_placeholder_x_return
+ ldr x9,[x9,:lo12:layout_drag_placeholder_x_return]
+ cmp x12,x9
+ b.eq .Lx_done\@
+ adrp x9,layout_data
+ add x9,x9,:lo12:layout_data
+ ldr x12,[x9,#112]
+ add x12,x12,#1
+ str x12,[x9,#112]
+ cmp x11,#16
+ b.ge .Lx_done\@
+ add x9,x9,x11,lsl #3
+ str d0,[x9,#128]
+.Lx_done\@:
+ ldr x9,[sp,#112]
+ msr nzcv,x9
+ ldr q5,[sp,#96]
+ ldp q3,q4,[sp,#64]
+ ldp q1,q2,[sp,#32]
+ ldp x11,x12,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#128
+ adrp x17,\resume
+ ldr x17,[x17,:lo12:\resume]
+ br x17
+.size \name,.-\name
+.endm
+DOCK_HORIZONTAL_HOOK layout_x_full_hook,layout_x_full_resume,64
+DOCK_HORIZONTAL_HOOK layout_x_packed_hook,layout_x_packed_resume,48
+
+.text
+.global layout_outer_hook
+.hidden layout_outer_hook
+.type layout_outer_hook,%function
+layout_outer_hook:
+ sub sp,sp,#800
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ bl layout_outer_margin
+ str d0,[sp,#256]
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldr x30,[sp,#240]
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ add sp,sp,#800
+ adrp x17,layout_outer_resume
+ ldr x17,[x17,:lo12:layout_outer_resume]
+ br x17
+.size layout_outer_hook,.-layout_outer_hook
+
+.include "dock_refresh_asm.generated.inc"
+.text
+.global layout_refresh_choose_hook
+.hidden layout_refresh_choose_hook
+.type layout_refresh_choose_hook,%function
+layout_refresh_choose_hook:
+ sub sp,sp,#800
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ mov x0,x1
+ mov x1,x28
+ mov x2,x22
+ mov x3,x21
+ mov x4,x29
+ mov x5,x26
+ mov x6,x27
+ bl layout_refresh_choose
+ str x0,[sp,#24]
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldr x30,[sp,#240]
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ add sp,sp,#800
+ adrp x17,layout_refresh_choose_resume
+ ldr x17,[x17,:lo12:layout_refresh_choose_resume]
+ add x17,x17,#4
+ br x17
+.size layout_refresh_choose_hook,.-layout_refresh_choose_hook
+.global layout_refresh_invoke_hook
+.hidden layout_refresh_invoke_hook
+.type layout_refresh_invoke_hook,%function
+layout_refresh_invoke_hook:
+ sub sp,sp,#800
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ mov x1,x28
+ mov x2,x22
+ mov x3,x29
+ bl layout_refresh_invoke
+ str x0,[sp,#768]
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldr x30,[sp,#240]
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ ldr x17,[sp,#768]
+ add sp,sp,#800
+ cbz x17,.Lrefresh_callback_native
+ cmp x17,#2
+ b.eq .Lrefresh_skip_call
+ cmp x17,#1
+ b.ne .Lrefresh_positioned_parent
+ str x0,[x15,#8]
+ str x22,[x15]
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ adrp x4,layout_refresh_contract
+ add x4,x4,:lo12:layout_refresh_contract
+ ldr x4,[x4,#72]
+ ldr x4,[x27,x4]
+#else
+ ldr x4,[x27,#DOCK_CALLBACK_DESCRIPTOR]
+#endif
+ b .Lrefresh_callback_ready
+.Lrefresh_callback_native:
+ ldr x4,[x27,#0xa0]
+.Lrefresh_callback_ready:
+ adrp x17,layout_refresh_native_load
+ ldr x17,[x17,:lo12:layout_refresh_native_load]
+ br x17
+.Lrefresh_positioned_parent:
+ // Keep the original Dart blr instruction and its GC-tracked return PC.
+ mov x1,x0
+ mov x2,x17
+ ldr x4,[x27,#0xa0]
+ adrp x17,layout_refresh_native_call
+ ldr x17,[x17,:lo12:layout_refresh_native_call]
+ br x17
+.Lrefresh_skip_call:
+ adrp x17,layout_refresh_after_call
+ ldr x17,[x17,:lo12:layout_refresh_after_call]
+ br x17
+.size layout_refresh_invoke_hook,.-layout_refresh_invoke_hook
+
+.text
+.global layout_should_relayout_hook
+.hidden layout_should_relayout_hook
+.type layout_should_relayout_hook,%function
+layout_should_relayout_hook:
+ sub sp,sp,#800
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ ldur x1,[x29,#-8]
+ mov x2,x28
+ mov x3,x22
+ bl layout_should_relayout
+ str x0,[sp,#0]
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldr x30,[sp,#240]
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ add sp,sp,#800
+ adrp x17,layout_should_relayout_resume
+ ldr x17,[x17,:lo12:layout_should_relayout_resume]
+ br x17
+.size layout_should_relayout_hook,.-layout_should_relayout_hook
+
+.text
+.global layout_height_hook
+.hidden layout_height_hook
+.type layout_height_hook,%function
+layout_height_hook:
+ sub sp,sp,#800
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ adrp x9,layout_height_field
+ ldr x9,[x9,:lo12:layout_height_field]
+ ldr d0,[x0,x9]
+ mov x1,x28
+ mov x2,x22
+ mov x3,x30
+ add x4,sp,#256
+ ldr x5,[x29,#8]
+ bl layout_height_apply
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldr x30,[sp,#240]
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ add sp,sp,#800
+ add x17,x30,#4
+ br x17
+.size layout_height_hook,.-layout_height_hook
+
+.text
+.global layout_position_height_hook
+.hidden layout_position_height_hook
+.type layout_position_height_hook,%function
+layout_position_height_hook:
+ sub sp,sp,#800
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ fmov d0,d1
+ bl layout_position_height
+ str d0,[sp,#272]
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldr x30,[sp,#240]
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ add sp,sp,#800
+ adrp x17,layout_position_height_resume
+ ldr x17,[x17,:lo12:layout_position_height_resume]
+ br x17
+.size layout_position_height_hook,.-layout_position_height_hook

@@ -15,6 +15,7 @@ internal class MiHealthNavigationState : AppNavigationState {
     private var headerAddControlId = 0
     private var layoutDirty = true
     private var observedRoot: View? = null
+    private var reactContentRoot: ViewGroup? = null
     private var layoutRevision = 0L
     private var mineProbeRevision = -1L
     private val layoutListener = android.view.ViewTreeObserver.OnGlobalLayoutListener { layoutDirty = true; layoutRevision++ }
@@ -47,8 +48,9 @@ internal class MiHealthNavigationState : AppNavigationState {
         return true
     }
     private val mineSimplifier = MiHealthMineSimplifier()
-    private val mineRnTopVeil = MiHealthRnTopVeil()
-    private val sportRnTopVeil = MiHealthRnTopVeil()
+    private val mineRnTopVeil = MiHealthRnTopVeil(wrappedFeed = true)
+    private val healthRnTopVeil = MiHealthRnTopVeil(wrappedFeed = true)
+    private val sportRnTopVeil = MiHealthRnTopVeil(sport = true)
     private val mineTopVeil = MiHealthScrollTopVeil("root_view", "mine_header", true)
     private val sportTopVeil = MiHealthScrollTopVeil("sportRecyclerView", "title_bar", false)
     private val basePaddings = java.util.WeakHashMap<ViewGroup, IntArray>()
@@ -61,18 +63,24 @@ internal class MiHealthNavigationState : AppNavigationState {
         }
         val now = android.os.SystemClock.uptimeMillis()
         val selected = (host as? GlassHostLayout)?.adapterSelectedIndex
-        if (selected == 0) topVeil.update(host.rootView, now)
+        val reactRoot = reactContentRoot?.takeIf { it.isAttachedToWindow && it.rootView === host.rootView }
+            ?: findByIdName(host.rootView, "main_fl_content")?.also { reactContentRoot = it }
+            ?: host.rootView
+        if (selected == 0) {
+            topVeil.update(host.rootView, now)
+            if (topVeil.currentHeader() == null) healthRnTopVeil.update(reactRoot, now)
+        }
         if (selected == 2) deviceTopVeil.update(host.rootView, now)
-        if (selected == 1) { sportTopVeil.update(host.rootView, now); sportRnTopVeil.update(host.rootView, now) }
+        if (selected == 1) { sportTopVeil.update(host.rootView, now); sportRnTopVeil.update(reactRoot, now) }
         if (selected == 3) {
             mineTopVeil.update(host.rootView, now)
             val forceProbe = mineProbeRevision != layoutRevision
             mineProbeRevision = layoutRevision
-            mineRnTopVeil.update(host.rootView, now, forceProbe)
+            mineRnTopVeil.update(reactRoot, now, forceProbe)
         }
         mineSimplifier.update(host, if (selected == 3) mineRnTopVeil.currentScrollSource() else null)
         if (host is GlassHostLayout && selected != null) {
-            val rn = when (selected) { 1 -> sportRnTopVeil; 3 -> mineRnTopVeil; else -> null }
+            val rn = when (selected) { 0 -> healthRnTopVeil; 1 -> sportRnTopVeil; 3 -> mineRnTopVeil; else -> null }
             val nativeHeader = when (selected) {
                 0 -> topVeil.currentHeader()
                 2 -> deviceTopVeil.currentHeader()
@@ -194,8 +202,8 @@ internal class MiHealthNavigationState : AppNavigationState {
     }
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
         val glassHost = host as? GlassHostLayout ?: return false
-        val tabLayout = findLiveTabLayout(glassHost, source) ?: return false
-        if (hostResourceName(tabLayout) != "main_tl_bottom") return false
+        val navigation = glassHost.navigationSource ?: return false
+        if (!MiHealthIosNavigation.isSource(navigation)) return false
         if (index !in 0 until slotCount) return false
         val switched = iosNavigation.performTap(glassHost, index)
         if (switched) {
@@ -213,8 +221,7 @@ internal class MiHealthNavigationState : AppNavigationState {
         val current = glassHost.navigationSource
         val authoritative = current != null && current.isAttachedToWindow &&
             current.width > 0 && current.height > 0 &&
-            current.javaClass.name == TAB_LAYOUT_CLASS &&
-            glassHost.viewResourceEntryName(current) == "main_tl_bottom"
+            MiHealthIosNavigation.isSource(current)
         if (authoritative) return false
         val root = glassHost.rootView as? ViewGroup ?: return false
         val stack = ArrayDeque<Pair<View, Int>>(); stack += root to 0
@@ -222,8 +229,7 @@ internal class MiHealthNavigationState : AppNavigationState {
         while (stack.isNotEmpty() && visited++ < 600) {
             val (view, depth) = stack.removeLast()
             if (view is ViewGroup && view !== current && view.isAttachedToWindow &&
-                view.width > 0 && view.height > 0 && view.javaClass.name == TAB_LAYOUT_CLASS &&
-                glassHost.viewResourceEntryName(view) == "main_tl_bottom") {
+                view.width > 0 && view.height > 0 && MiHealthIosNavigation.isSource(view)) {
                 glassHost.navigationSource = view
                 view.alpha = 0f; view.background = null; view.backgroundTintList = null
                 MiHealthAdapter.prepareNavigationSource(view, glassHost.resources.displayMetrics.density)
@@ -236,22 +242,6 @@ internal class MiHealthNavigationState : AppNavigationState {
             }
         }
         return false
-    }
-
-    private fun findLiveTabLayout(host: GlassHostLayout, source: ViewGroup?): ViewGroup? {
-        if (source != null && source.isAttachedToWindow && source.width > 0 &&
-            source.javaClass.name == TAB_LAYOUT_CLASS) return source
-        val root = host.rootView as? ViewGroup ?: return null
-        val stack = ArrayDeque<Pair<ViewGroup, Int>>(); stack += root to 0
-        while (stack.isNotEmpty()) {
-            val (group, depth) = stack.removeLast()
-            if (group !== source && group.javaClass.name == TAB_LAYOUT_CLASS &&
-                group.isAttachedToWindow && group.width > 0) return group
-            if (depth < 8) for (index in 0 until group.childCount) {
-                (group.getChildAt(index) as? ViewGroup)?.let { stack += it to (depth + 1) }
-            }
-        }
-        return null
     }
 
     private fun isFitnessBanner(view: View): Boolean {
@@ -271,9 +261,10 @@ internal class MiHealthNavigationState : AppNavigationState {
         mineSimplifier.dispose()
         observedRoot?.viewTreeObserver?.let { if (it.isAlive) it.removeOnGlobalLayoutListener(layoutListener) }
         observedRoot = null
+        reactContentRoot = null
         topVeil.dispose()
         deviceTopVeil.dispose()
-        mineRnTopVeil.dispose(); sportRnTopVeil.dispose()
+        healthRnTopVeil.dispose(); mineRnTopVeil.dispose(); sportRnTopVeil.dispose()
         mineTopVeil.dispose()
         sportTopVeil.dispose()
         basePaddings.forEach { (view, base) -> if (view.isAttachedToWindow) view.setPadding(base[0], base[1], base[2], base[3]) }
@@ -281,5 +272,4 @@ internal class MiHealthNavigationState : AppNavigationState {
         basePaddings.clear(); baseBackgrounds.clear(); hiddenPromoCards.clear()
     }
 
-    private companion object { const val TAB_LAYOUT_CLASS = "com.google.android.material.tabs.TabLayout" }
 }

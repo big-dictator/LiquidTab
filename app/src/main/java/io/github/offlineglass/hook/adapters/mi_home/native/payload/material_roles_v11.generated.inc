@@ -1,0 +1,2 @@
+.equ ROLE_GENERIC_SPILL, -16
+.equ ROLE_DOCK_SPILL, -8

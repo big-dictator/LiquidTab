@@ -11,6 +11,9 @@ internal object TikTokFeedVisibility {
     private val location = IntArray(2)
     private val windowLocation = IntArray(2)
     private val visible = Rect()
+    fun viewport(window: View): View? = feeds[window]?.get()?.takeIf {
+        it.isAttachedToWindow && it.rootView === window
+    }
     fun bind(window: View, feed: View) {
         var parent: View? = feed
         while (parent != null && parent !== window) {

@@ -79,6 +79,7 @@ internal object SpotifyAdapter : TargetAdapter {
     override val navigationSnapshotStableFrames = 2
     override val nativeSelectionReliable = true
     override val hasPerFrameScene = true
+    override val updatesSceneDuringTapTransition = true
     override val sceneVisibilityAnimation = true
     override val suppressPlatformElevation = true
     override val ownsNavigationDrawing = true

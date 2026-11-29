@@ -16,11 +16,13 @@ import io.github.offlineglass.hook.NavigationCandidate
 import io.github.offlineglass.hook.adapters.AdapterNavigationSearch
 import io.github.offlineglass.hook.adapters.TargetAdapter
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.bilibili.BilibiliHomeFeedEdges
 import io.github.offlineglass.hook.adapters.bilibili.BilibiliSearchFeedback
 import io.github.offlineglass.hook.adapters.bilibili.twoTabCompoundWidth
 import io.github.offlineglass.targets.TargetSpec
 import io.github.offlineglass.config.GlassConfig
+import java.lang.ref.WeakReference
 
 /** International Bilibili's tab_host is Compose-backed, not a row of child Views. */
 internal object BilibiliInAdapter : TargetAdapter {
@@ -71,13 +73,24 @@ internal object BilibiliInAdapter : TargetAdapter {
     override val commitSelectionAfterTap = true
     override val suppressPlatformElevation = true
     override val recheckNavigationBindingOnLayout = true
-    override fun barLayout(config: GlassConfig, width: Int, height: Int, density: Float, slots: Int): io.github.offlineglass.hook.adapters.AdapterBarLayout? {
+    // The collapsed Home glyph is drawn from fixed vector artwork. The
+    // retained composition can still reference the live feed RenderNode.
+    override val reuseSettledCollapseScene = true
+    private data class SearchLayout(val width: Int, val height: Int, val density: Float, val hiddenMask: Int,
+        val bar: AdapterBarLayout)
+    private var searchLayout: SearchLayout? = null
+
+    override fun barLayout(config: GlassConfig, width: Int, height: Int, density: Float, slots: Int): AdapterBarLayout? {
         if (!config.bilibiliTopBar || !config.bilibiliInDetachedSearch || slots != 4 || height <= 0 || width <= height+12*density) return null
+        val mask = config.hiddenMask and 15
+        searchLayout?.let {
+            if (it.width == width && it.height == height && it.density == density && it.hiddenMask == mask) return it.bar
+        }
         val left = width-height.toFloat()
-        return io.github.offlineglass.hook.adapters.AdapterBarLayout(
+        return AdapterBarLayout(
             mainWidth = left-12*density, actionLeft = left, actionSize = height.toFloat(), actionIndex = 4,
-            navigationIndices = (0..3).filter { config.hiddenMask and (1 shl it) == 0 },
-        )
+            navigationIndices = (0..3).filter { mask and (1 shl it) == 0 },
+        ).also { searchLayout = SearchLayout(width, height, density, mask, it) }
     }
     override val usesNavigationOpticalMix = true
     override val persistentNavigationOpticalMix = true
@@ -121,17 +134,20 @@ internal object BilibiliInAdapter : TargetAdapter {
     override fun drawNavigation(canvas: Canvas, frame: AdapterNavigationFrame) = drawNavigation(canvas, frame, 0f)
     private fun drawNavigation(canvas: Canvas, frame: AdapterNavigationFrame, searchPress: Float) {
         BilibiliInRenderer.draw(
-        canvas, frame.extraScale, frame.slotCount, frame.width, frame.height, frame.slotWidth,
+        canvas, frame.extraScale, frame.slotCount, frame.width, frame.height, frame.artworkSlotWidth,
         frame.density, frame.iconScale, frame.textSize, frame.scaledDensity,
         frame.selectedIndex, frame.enabledIndices, frame.iconOnly, frame.darkGlass, frame.hideSelectedForOptics,
-        frame.managerEnglishLabels,
+        frame.managerEnglishLabels, frame.feedCollapseLayout,
         )
-        if (!frame.hideSelectedForOptics) frame.barLayout?.let { layout ->
+        if (!frame.hideSelectedForOptics) frame.barLayout?.takeIf { it.actionSize > 0f }?.let { layout ->
             val saved = canvas.save()
             val scale = 1f + .08f * searchPress
-            canvas.scale(scale, scale, layout.actionLeft+layout.actionSize/2, frame.height/2f)
-            BilibiliInHomeLayoutHooks.drawSearchGlyph(canvas, layout.actionLeft+layout.actionSize/2,
-                frame.height/2f, frame.density*1.15f, frame.darkGlass)
+            val cx = layout.actionLeft + layout.actionSize / 2f
+            val cy = layout.actionCenterY(frame.height.toFloat())
+            canvas.scale(scale, scale, cx, cy)
+            BilibiliInHomeLayoutHooks.drawSearchGlyph(canvas, cx,
+                cy, frame.density*1.15f * (1f - .22f * (frame.feedCollapseLayout?.collapseProgress ?: 0f)),
+                frame.darkGlass)
             canvas.restoreToCount(saved)
         }
     }
@@ -200,16 +216,20 @@ internal object BilibiliInAdapter : TargetAdapter {
         return true
     }
 
+    private val navigationByRoot = WeakHashMap<View, WeakReference<ViewGroup>>()
+
     override fun findNavigation(root: View, spec: TargetSpec): NavigationCandidate? {
-        val navigation = AdapterNavigationSearch.findFirst(root) { view ->
-            (view.javaClass.name == WINDOW_AWARE_TAB_HOST ||
-                classHierarchyContains(view.javaClass, COMPOSE_VIEW)) &&
-                AdapterNavigationSearch.resourceEntryName(view) == "tab_host" &&
-                view.isAttachedToWindow && view.visibility == View.VISIBLE &&
-                view.width > 0 && view.height > 0
-        } ?: return null
+        val navigation = navigationByRoot[root]?.get()?.takeIf { view ->
+            navigationReady(view) && generateSequence<View>(view) { it.parent as? View }.any { it === root }
+        } ?: AdapterNavigationSearch.findFirst(root) { view ->
+            navigationReady(view) && AdapterNavigationSearch.resourceEntryName(view) == "tab_host" &&
+                (view.javaClass.name == WINDOW_AWARE_TAB_HOST || classHierarchyContains(view.javaClass, COMPOSE_VIEW))
+        }?.also { navigationByRoot[root] = WeakReference(it) } ?: return null
         return NavigationCandidate(navigation, spec.preferredSlots.first.coerceIn(2, 7), 1_000)
     }
+
+    private fun navigationReady(view: View): Boolean =
+        view.isAttachedToWindow && view.visibility == View.VISIBLE && view.width > 0 && view.height > 0
 
     private fun classHierarchyContains(initial: Class<*>, name: String): Boolean {
         var type: Class<*>? = initial

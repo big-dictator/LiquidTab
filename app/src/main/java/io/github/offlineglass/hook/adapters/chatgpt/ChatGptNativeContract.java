@@ -23,7 +23,8 @@ public final class ChatGptNativeContract {
             "shadow.registry","shadow.entryPainter","shadow.entryActive"),
         EXTERIOR_SHADOW("coordinate.parent","coordinate.layer","layer.graphics","graphics.renderer","renderer.native"),
         SEARCH_GRADIENT("searchGradient.type","searchGradient.draw"),
-        SCAFFOLD_GRADIENT("scaffoldGradient.draw","scaffoldGradient.builder","scaffoldGradient.factory");
+        SCAFFOLD_GRADIENT("scaffoldGradient.draw","scaffoldGradient.builder","scaffoldGradient.factory"),
+        SEMANTICS_CHANGES("owner.semanticsChanged");
 
         final List<String> roles;
         Capability(String... roles){this.roles=List.of(roles);}
@@ -46,27 +47,39 @@ public final class ChatGptNativeContract {
         final List<String> interfaces=new ArrayList<>();final String name,parent;final List<Field> fields=new ArrayList<>();final List<Body> methods=new ArrayList<>();
         Type(String n,String p){name=n;parent=p;}
     }
-    static final class Index { final Map<String,Type> types=new LinkedHashMap<>();final Map<Ref,Body> methods=new LinkedHashMap<>(); }
+    static class Index {
+        final Map<String,Type> types=new LinkedHashMap<>();
+        final Map<Ref,Body> methods=new LinkedHashMap<>();
+        Type getType(String name) { return types.get(name); }
+        boolean hasType(String name) { return types.containsKey(name); }
+        Body getBody(Ref ref) { return methods.get(ref); }
+        List<Type> withField(String fieldType) {
+            return types.values().stream().filter(t -> t.fields.stream().anyMatch(f -> f.type.equals(fieldType))).toList();
+        }
+        List<Type> subtypes(String parent) {
+            return types.values().stream().filter(t -> parent.equals(t.parent)).toList();
+        }
+    }
     static final String LAYOUT="Landroidx/compose/ui/node/LayoutNode;",VIEW="Landroidx/compose/ui/platform/AndroidComposeView;";
     private final Index index;private final Properties roles=new Properties();
     private ChatGptNativeContract(Index i){index=i;}
     public static Properties inspect(String[] apks)throws IOException {
-        Index i=new Index();
+        List<DexInput> inputs = new ArrayList<>();
         for(String apk:apks)try(ZipFile z=new ZipFile(apk)){
             var entries=z.entries();while(entries.hasMoreElements()){
                 var e=entries.nextElement();if(!e.getName().matches("classes[0-9]*\\.dex"))continue;
                 if(e.getSize()<112||e.getSize()>64*1024*1024)throw new IOException("DEX size");
-                try(InputStream in=z.getInputStream(e)){new Dex(in.readAllBytes()).scan(i);}
-                if(i.types.containsKey(LAYOUT)&&i.types.containsKey(VIEW)) {
-                    ChatGptNativeContract c=new ChatGptNativeContract(i);c.bind();
-                    if(Arrays.stream(Capability.values()).allMatch(capability->capability.missing(c.roles).isEmpty()))return c.roles;
-                }
+                inputs.add(new DexInput(apk, e.getName(), (int)e.getSize()));
             }
         }
-        ChatGptNativeContract c=new ChatGptNativeContract(i);c.bind();return c.roles;
+        CompactIndex index = new CompactIndex();
+        index.scan(inputs);
+        ChatGptNativeContract contract = new ChatGptNativeContract(index);
+        contract.bind();
+        return contract.roles;
     }
-    private Type type(String name){Type t=index.types.get(name);if(t==null)throw new IllegalStateException("Missing dependency type");return t;}
-    private List<Body> all(){return new ArrayList<>(index.methods.values());}
+    private Type type(String name){Type t=index.getType(name);if(t==null)throw new IllegalStateException("Missing dependency type");return t;}
+    private Collection<Body> all(){return index.methods.values();}
     private <T> T unique(String role,Collection<T> values){
         List<T> list=new ArrayList<>(new LinkedHashSet<>(values));roles.setProperty(role+".candidates",Integer.toString(list.size()));
         if(list.size()!=1)return null;T value=list.get(0);
@@ -88,7 +101,7 @@ public final class ChatGptNativeContract {
         unique(role,candidates);
     }
     private static boolean args(Ref r,String... args){return r.args.equals(List.of(args));}
-    private Body body(Ref r){return index.methods.get(r);}
+    private Body body(Ref r){return index.getBody(r);}
     private void bind(){
         try { bindDrawing(); } catch(RuntimeException e) { roles.setProperty("failure",e.toString()); }
     }
@@ -107,13 +120,13 @@ public final class ChatGptNativeContract {
         if(detach==null)return;String node=detach.owner;unique("node.type",List.of(node));
         Field attached=unique("node.attached",body(detach).writes.stream().filter(f->f.owner.equals(node)&&f.type.equals("Z")).toList());
         field("node.coordinate",node,f->f.type.equals(coord));
-        Type chainType=index.types.get(chain.type);
+        Type chainType=index.getType(chain.type);
         if(chainType==null)return;
         bindChainField("chain.head",chainType,t->t.equals(node));
-        bindChainField("chain.inner",chainType,t->index.types.containsKey(t)&&coord.equals(type(t).parent));
+        bindChainField("chain.inner",chainType,t->index.hasType(t)&&coord.equals(type(t).parent));
         unique("node.next",body(content).reads.stream().filter(f->f.owner.equals(node)&&f.type.equals(node)&&type(node).methods.stream().filter(b->b.ref.name.equals("<init>")).noneMatch(b->b.writes.contains(f))).distinct().toList());
         // Resolve the draw dispatcher through its single concrete Canvas wrapper.
-        List<String> wrappers=index.types.values().stream().filter(t->t.fields.stream().anyMatch(f->f.type.equals("Landroid/graphics/Canvas;"))).map(t->t.name).toList();
+        List<String> wrappers=index.withField("Landroid/graphics/Canvas;").stream().map(t->t.name).toList();
         List<Body> layoutDraws=type(LAYOUT).methods.stream().filter(b->b.ref.result.equals("V")&&b.ref.args.size()==2&&
             b.calls.contains(outer)&&b.calls.stream().anyMatch(c->c.owner.equals(coord)&&c.result.equals("V")&&c.args.equals(b.ref.args))).toList();
         Ref layoutDraw=unique("layout.draw",layoutDraws.stream().map(b->b.ref).toList());
@@ -127,12 +140,12 @@ public final class ChatGptNativeContract {
         List<Body> backgrounds=all().stream().filter(b->b.ref.result.equals("V")&&args(b.ref,scope)&&b.calls.contains(content)&&
             type(b.ref.owner).fields.stream().filter(f->f.type.equals("F")).count()==1&&
             type(b.ref.owner).fields.stream().filter(f->f.type.equals("J")).count()>=2&&
-            type(b.ref.owner).fields.stream().anyMatch(f->index.types.containsKey(f.type)&&type(f.type).methods.stream().anyMatch(m->
+            type(b.ref.owner).fields.stream().anyMatch(f->index.hasType(f.type)&&type(f.type).methods.stream().anyMatch(m->
                 m.ref.args.size()==3&&m.ref.args.get(0).equals("J")&&m.ref.args.get(1).equals(direction.result)&&
-                index.types.containsKey(m.ref.args.get(2))&&type(m.ref.args.get(2)).methods.stream().anyMatch(d->d.ref.name.equals("getDensity"))))).toList();
+                index.hasType(m.ref.args.get(2))&&type(m.ref.args.get(2)).methods.stream().anyMatch(d->d.ref.name.equals("getDensity"))))).toList();
         Ref draw=unique("background.draw",backgrounds.stream().map(b->b.ref).toList());
         if(draw==null)return;String background=draw.owner;unique("background.type",List.of(background));
-        List<Field> shapes=type(background).fields.stream().filter(f->index.types.containsKey(f.type)&&type(f.type).methods.stream().anyMatch(m->m.ref.args.size()==3&&m.ref.args.get(0).equals("J")&&m.ref.args.get(1).equals(direction.result))).toList();
+        List<Field> shapes=type(background).fields.stream().filter(f->index.hasType(f.type)&&type(f.type).methods.stream().anyMatch(m->m.ref.args.size()==3&&m.ref.args.get(0).equals("J")&&m.ref.args.get(1).equals(direction.result))).toList();
         Field shape=unique("background.shape",shapes.stream().filter(f->!body(draw).writes.contains(f)).toList());
         if(shape!=null)method("shape.outline",shape.type,b->b.ref.args.size()==3&&b.ref.args.get(0).equals("J")&&b.ref.args.get(1).equals(direction.result));
         Field canvasScope=unique("scope.canvasScope",body(direction).reads.stream().filter(f->f.owner.equals(scope)).toList());
@@ -177,6 +190,11 @@ public final class ChatGptNativeContract {
             while(map!=null){List<Body> gets=type(map).methods.stream().filter(b->args(b.ref,"I")&&b.ref.result.equals("Ljava/lang/Object;")&&b.writes.isEmpty()&&b.calls.stream().allMatch(c->c.owner.startsWith("Ljava/lang/"))&&b.reads.stream().anyMatch(f->f.type.equals("[Ljava/lang/Object;"))&&b.reads.stream().anyMatch(f->f.type.equals("[I"))).toList();
                 if(!gets.isEmpty()){unique("semantics.lookup",gets.stream().map(b->b.ref).toList());break;}map=type(map).parent;}
         }
+        try {
+            bindSemanticsChanges();
+        } catch (RuntimeException error) {
+            roles.setProperty("semanticsChangesFailure", error.toString());
+        }
         Ref outline=shape==null?null:type(shape.type).methods.stream().filter(b->b.ref.args.size()==3&&b.ref.args.get(0).equals("J")&&b.ref.args.get(1).equals(direction.result)).map(b->b.ref).findFirst().orElse(null);
         if(outline!=null){
             Ref bounds=method("outline.bounds",outline.result,b->args(b.ref)&&b.ref.result.startsWith("L"));
@@ -185,8 +203,8 @@ public final class ChatGptNativeContract {
                 if(ctor!=null){List<Field> fs=body(ctor).writes.stream().filter(f->f.owner.equals(bounds.result)&&f.type.equals("F")).distinct().toList();
                     if(fs.size()==4)for(int j=0;j<4;j++)unique("rectangle."+List.of("left","top","right","bottom").get(j),List.of(fs.get(j)));}
             }
-            for(Type t:index.types.values())if(outline.result.equals(t.parent)){
-                for(Field value:t.fields){Type g=index.types.get(value.type);if(g==null)continue;
+            for(Type t:index.subtypes(outline.result)){
+                for(Field value:t.fields){Type g=index.getType(value.type);if(g==null)continue;
                     var ctors=g.methods.stream().filter(b->b.ref.name.equals("<init>")&&args(b.ref,"F","F","F","F","J","J","J","J")).toList();
                     if(ctors.size()==1){unique("outline.round",List.of(t.name));unique("outline.roundValue",List.of(value));
                         List<Field> fs=ctors.get(0).writes.stream().filter(f->f.owner.equals(g.name)).distinct().toList();
@@ -219,6 +237,25 @@ public final class ChatGptNativeContract {
             roles.setProperty("exteriorShadowFailure",e.toString());
         }
     }
+    private void bindSemanticsChanges() {
+        String owner = "Landroidx/compose/ui/node/Owner;";
+        // The view receives the same notification after semantics are
+        // recalculated and after a semantics-bearing layout is removed.
+        Set<Ref> recomputed = new LinkedHashSet<>();
+        Set<Ref> removed = new LinkedHashSet<>();
+        for (Body layoutMethod : type(LAYOUT).methods) {
+            if (layoutMethod.calls.stream().noneMatch(call -> call.owner.equals(owner)
+                && call.name.equals("getSemanticsOwner") && args(call))) continue;
+            List<Ref> callbacks = layoutMethod.calls.stream().filter(call ->
+                call.owner.equals(VIEW) && call.result.equals("V") && args(call)).toList();
+            if (layoutMethod.calls.stream().anyMatch(call -> call.owner.equals(owner)
+                && call.name.equals("getSnapshotObserver") && args(call))) recomputed.addAll(callbacks);
+            if (layoutMethod.calls.stream().anyMatch(call -> call.owner.equals(owner)
+                && call.name.equals("getRectManager") && args(call))) removed.addAll(callbacks);
+        }
+        recomputed.retainAll(removed);
+        unique("owner.semanticsChanged", recomputed.stream().filter(ref -> body(ref) != null).toList());
+    }
     private void bindSearchGradient(String node, String scope, Ref content) {
         Ref element = unique("searchGradient.element", all().stream()
             .filter(body -> body.strings.contains("elevatedContentGradient"))
@@ -226,18 +263,18 @@ public final class ChatGptNativeContract {
             .filter(call -> call.name.equals("<init>") && call.args.size() == 4
                 && call.args.get(0).startsWith("L") && call.args.subList(1, 4).equals(List.of("I", "J", "Z")))
             .toList());
-        if (element == null || !index.types.containsKey(element.owner)) return;
+        if (element == null || !index.hasType(element.owner)) return;
         Ref created = unique("searchGradient.nodeConstructor", type(element.owner).methods.stream()
             .filter(body -> args(body.ref) && body.ref.result.equals(node))
             .flatMap(body -> body.calls.stream())
             .filter(call -> call.name.equals("<init>") && call.args.equals(element.args)
-                && index.types.containsKey(call.owner) && node.equals(type(call.owner).parent))
+                && index.hasType(call.owner) && node.equals(type(call.owner).parent))
             .toList());
         if (created == null) return;
         Ref drawing = method("searchGradient.draw", created.owner, body ->
             body.ref.result.equals("V") && args(body.ref, scope) && body.calls.contains(content)
                 && body.calls.stream().filter(call -> call.owner.equals(created.owner) && args(call))
-                    .map(index.methods::get).filter(Objects::nonNull)
+                    .map(this::body).filter(Objects::nonNull)
                     .anyMatch(helper -> helper.reads.stream().anyMatch(
                         field -> field.owner.equals(created.owner) && field.type.equals("J"))));
         if (drawing != null) unique("searchGradient.type", List.of(created.owner));
@@ -272,7 +309,7 @@ public final class ChatGptNativeContract {
         Ref builder = unique("scaffoldGradient.builderConstructor", composition.calls.stream()
             .filter(call -> call.name.equals("<init>") && call.args.size() == 4
                 && call.args.get(0).equals(function) && call.args.subList(2, 4).equals(List.of(function, function))
-                && index.types.containsKey(call.owner) && type(call.owner).interfaces.contains(function)
+                && index.hasType(call.owner) && type(call.owner).interfaces.contains(function)
                 && type(call.owner).methods.stream().anyMatch(method -> args(method.ref, object)
                     && method.ref.result.equals(object)
                     && method.calls.stream().anyMatch(c -> c.owner.equals("Landroid/graphics/Canvas;") && c.name.equals("drawRect"))
@@ -283,14 +320,14 @@ public final class ChatGptNativeContract {
             .toList());
         if (builder == null || cache == null) return;
         Ref element = unique("scaffoldGradient.cacheElement", body(cache).calls.stream()
-            .filter(call -> call.name.equals("<init>") && args(call, function) && index.types.containsKey(call.owner))
+            .filter(call -> call.name.equals("<init>") && args(call, function) && index.hasType(call.owner))
             .toList());
         if (element == null) return;
         Ref created = unique("scaffoldGradient.cacheNode", type(element.owner).methods.stream()
             .filter(method -> args(method.ref) && method.ref.result.equals(node))
             .flatMap(method -> method.calls.stream())
             .filter(call -> call.name.equals("<init>") && call.args.size() == 2 && call.args.get(1).equals(function)
-                && index.types.containsKey(call.owner) && node.equals(type(call.owner).parent))
+                && index.hasType(call.owner) && node.equals(type(call.owner).parent))
             .toList());
         if (created == null) return;
         Ref draw = method("scaffoldGradient.draw", created.owner, method ->
@@ -314,7 +351,7 @@ public final class ChatGptNativeContract {
                     Ref registry=unique("shadow.registryDraw",all().stream().filter(b->args(b.ref,scope)&&b.ref.result.equals("V")&&b.calls.contains(painter)&&
                         b.calls.stream().anyMatch(c->c.owner.equals("Ljava/util/Map$Entry;")&&c.name.equals("getValue"))).map(b->b.ref).toList());
                     if(registry!=null){field("shadow.registryNode",shadow.owner,f->f.type.equals(registry.owner));
-                        field("shadow.registry",registry.owner,f->index.types.containsKey(f.type)&&type(f.type).interfaces.contains("Ljava/util/Map;"));
+                        field("shadow.registry",registry.owner,f->index.hasType(f.type)&&type(f.type).interfaces.contains("Ljava/util/Map;"));
                         Field entry=unique("shadow.entryPainter",body(registry).reads.stream().filter(f->f.type.equals(painter.owner)).toList());
                         if(entry!=null)unique("shadow.entryActive",body(registry).reads.stream().filter(f->f.owner.equals(entry.owner)&&f.type.equals("Z")&&!body(registry).writes.contains(f)).toList());
                     }
@@ -327,15 +364,120 @@ public final class ChatGptNativeContract {
         if(alpha!=null){
             field("renderer.native",alpha.owner,f->f.type.equals("Landroid/graphics/RenderNode;"));
             List<String> rendererInterfaces=type(alpha.owner).interfaces;
-            Field implementation=unique("graphics.renderer",index.types.values().stream().filter(t->t.fields.stream().anyMatch(f->f.type.equals("Landroid/graphics/Outline;")))
+            Field implementation=unique("graphics.renderer",index.withField("Landroid/graphics/Outline;").stream()
                 .flatMap(t->t.fields.stream()).filter(f->rendererInterfaces.contains(f.type)).toList());
             Field owned=body(invalidation).reads.stream().filter(f->f.owner.equals(coord)&&!f.type.equals(coord)).findFirst().orElse(null);
-            if(implementation!=null&&owned!=null)unique("layer.graphics",index.types.values().stream().filter(t->t.interfaces.contains(owned.type)&&t.fields.stream().anyMatch(f->f.type.equals(VIEW)))
+            if(implementation!=null&&owned!=null)unique("layer.graphics",index.withField(VIEW).stream().filter(t->t.interfaces.contains(owned.type))
                 .flatMap(t->t.fields.stream()).filter(f->f.type.equals(implementation.owner)).toList());
         }
         // Delegated nodes are found via their parent-side modifier chain role;
         // shadow registry and animation alpha need independent unique contracts.
     }
+    private record DexInput(String apk, String entry, int size) {
+        Dex read() throws IOException {
+            byte[] data = new byte[size];
+            try (ZipFile zip = new ZipFile(apk);
+                 DataInputStream stream = new DataInputStream(zip.getInputStream(zip.getEntry(entry)))) {
+                stream.readFully(data);
+            }
+            return new Dex(data);
+        }
+    }
+
+    /** Keep class offsets and only the global candidates used by the resolver. */
+    private static final class CompactIndex extends Index {
+        private record Location(DexInput input, int definition, String parent) {}
+        private static final List<String> ANCHORS = List.of(
+            "Cannot detach a node that is not attached", "elevatedContentGradient",
+            "MainTabBarHost", "ScaffoldLayout");
+        private static final String CONTENT_PREFIX = "Attempting to drawContent for a `null` node";
+        private static final Set<String> FIELD_TYPES = Set.of("Landroid/graphics/Canvas;", "Landroid/graphics/Outline;", VIEW);
+        private final Map<String, Location> classes = new LinkedHashMap<>();
+        private final Map<String, Set<String>> fieldOwners = new HashMap<>();
+        // Large bytecode arrays never accumulate across the entire APK.
+        private final Map<DexInput, Dex> buffers = new LinkedHashMap<>(4, .75f, true);
+
+        void scan(List<DexInput> inputs) throws IOException {
+            for (DexInput input : inputs) {
+                Dex dex = input.read();
+                Set<Integer> markers = new HashSet<>();
+                for (String anchor : ANCHORS) dex.stringIds(anchor, false, markers);
+                dex.stringIds(CONTENT_PREFIX, true, markers);
+                Set<Integer> alphaCalls = dex.renderNodeAlphaCalls();
+                for (int i = 0; i < dex.u4(96); i++) {
+                    int def = dex.u4(100) + i * 32;
+                    String name = dex.type(dex.u4(def));
+                    String parent = dex.u4(def+8) == -1 ? null : dex.type(dex.u4(def+8));
+                    classes.put(name, new Location(input, def, parent));
+                    dex.members(def, id -> {
+                        String fieldType = dex.type(dex.u2(dex.u4(84) + id * 8 + 2));
+                        if (FIELD_TYPES.contains(fieldType))
+                            fieldOwners.computeIfAbsent(fieldType, ignored -> new LinkedHashSet<>()).add(name);
+                    }, (id, flags, code) -> {
+                        if (code != 0 && dex.hasInstructionReference(code, markers, alphaCalls)) {
+                            Ref ref = dex.ref(id);
+                            methods.put(ref, dex.inspect(ref, flags, code));
+                        }
+                    });
+                }
+            }
+            List<String> scopes = methods.values().stream()
+                .filter(body -> args(body.ref) && body.ref.result.equals("V")
+                    && body.strings.stream().anyMatch(s -> s.startsWith(CONTENT_PREFIX)))
+                .map(body -> body.ref.owner).distinct().toList();
+            if (scopes.size() != 1) return;
+            for (DexInput input : inputs) {
+                Dex dex = input.read();
+                int scope = dex.typeId(scopes.get(0));
+                if (scope < 0) continue;
+                for (int i = 0; i < dex.u4(96); i++) {
+                    dex.members(dex.u4(100) + i * 32, null, (id, flags, code) -> {
+                        if (code != 0 && dex.isDrawMethod(id, scope)) {
+                            Ref ref = dex.ref(id);
+                            if (!methods.containsKey(ref)) methods.put(ref, dex.inspect(ref, flags, code));
+                        }
+                    });
+                }
+            }
+        }
+
+        @Override boolean hasType(String name) { return classes.containsKey(name); }
+        @Override Type getType(String name) {
+            Location at = classes.get(name);
+            if (at == null) return null;
+            return types.computeIfAbsent(name, ignored -> {
+                try {
+                    Dex dex = buffers.get(at.input);
+                    if (dex == null) {
+                        if (buffers.size() == 2) {
+                            var eldest = buffers.keySet().iterator();
+                            eldest.next();
+                            eldest.remove();
+                        }
+                        dex = at.input.read();
+                        buffers.put(at.input, dex);
+                    }
+                    return dex.readClass(at.definition);
+                } catch (IOException error) {
+                    throw new UncheckedIOException(error);
+                }
+            });
+        }
+        @Override Body getBody(Ref ref) {
+            Body candidate = methods.get(ref);
+            if (candidate != null) return candidate;
+            Type owner = getType(ref.owner);
+            return owner == null ? null : owner.methods.stream().filter(b -> b.ref.equals(ref)).findFirst().orElse(null);
+        }
+        @Override List<Type> withField(String fieldType) {
+            return fieldOwners.getOrDefault(fieldType, Set.of()).stream().map(this::getType).toList();
+        }
+        @Override List<Type> subtypes(String parent) {
+            return classes.entrySet().stream().filter(entry -> parent.equals(entry.getValue().parent))
+                .map(entry -> getType(entry.getKey())).toList();
+        }
+    }
+
     static final class Dex {
         final byte[] b; final Map<Integer,String> text=new HashMap<>();
         Dex(byte[] b)throws IOException{this.b=b;if(b.length<112||b[0]!='d'||b[1]!='e'||b[2]!='x'||u4(32)!=b.length)throw new IOException("DEX header");}
@@ -346,31 +488,116 @@ public final class ChatGptNativeContract {
         String type(int id){return str(u4(u4(68)+id*4));}
         Ref ref(int id){int m=u4(92)+id*8,proto=u4(76)+u2(m+2)*12,params=u4(proto+8);List<String>a=new ArrayList<>();if(params!=0)for(int i=0;i<u4(params);i++)a.add(type(u2(params+4+i*2)));return new Ref(type(u2(m)),str(u4(m+4)),type(u4(proto+4)),List.copyOf(a));}
         Field field(int id){int p=u4(84)+id*8;return new Field(type(u2(p)),str(u4(p+4)),type(u2(p+2)));}
-        void scan(Index out)throws IOException {
-            for(int i=0;i<u4(96);i++){
-                int def=u4(100)+i*32,data=u4(def+24); String owner=type(u4(def));
-                Type t=new Type(owner,u4(def+8)==-1?null:type(u4(def+8))); out.types.put(owner,t);
-                int interfaces=u4(def+12);if(interfaces!=0)for(int j=0;j<u4(interfaces);j++)t.interfaces.add(type(u2(interfaces+4+j*2)));
-                if(data==0)continue;
-                int[] p={data};int s=leb(p),f=leb(p),d=leb(p),v=leb(p);
-                for(int count:new int[]{s,f}){int id=0;for(int n=0;n<count;n++){
-                    id+=leb(p);int flags=leb(p);if((flags&8)==0)t.fields.add(field(id));
-                }}
-                for(int count:new int[]{d,v}){int id=0;for(int n=0;n<count;n++){
-                    id+=leb(p);int flags=leb(p),code=leb(p);Ref r=ref(id);
-                    Body body=code==0?new Body(r,flags):inspect(r,flags,code);
-                    t.methods.add(body);out.methods.put(r,body);
-                }}
+        private interface MethodVisitor { void visit(int id, int flags, int code) throws IOException; }
+        void members(int def, java.util.function.IntConsumer fields, MethodVisitor methods) throws IOException {
+            int data = u4(def+24);
+            if (data == 0) return;
+            int[] p = {data};
+            int staticFields = leb(p), instanceFields = leb(p), direct = leb(p), virtual = leb(p);
+            for (int count : new int[]{staticFields, instanceFields}) {
+                int id = 0;
+                for (int n = 0; n < count; n++) {
+                    id += leb(p);
+                    int flags = leb(p);
+                    if (fields != null && (flags & 8) == 0) fields.accept(id);
+                }
             }
+            for (int count : new int[]{direct, virtual}) {
+                int id = 0;
+                for (int n = 0; n < count; n++) {
+                    id += leb(p);
+                    methods.visit(id, leb(p), leb(p));
+                }
+            }
+        }
+        Type readClass(int def) throws IOException {
+            Type t = new Type(type(u4(def)), u4(def+8) == -1 ? null : type(u4(def+8)));
+            int interfaces = u4(def+12);
+            if (interfaces != 0) for (int j = 0; j < u4(interfaces); j++) t.interfaces.add(type(u2(interfaces+4+j*2)));
+            members(def, id -> t.fields.add(field(id)), (id, flags, code) -> {
+                Ref ref = ref(id);
+                t.methods.add(code == 0 ? new Body(ref, flags) : inspect(ref, flags, code));
+            });
+            return t;
+        }
+        void scan(Index out) throws IOException {
+            for (int i = 0; i < u4(96); i++) {
+                Type t = readClass(u4(100) + i * 32);
+                out.types.put(t.name, t);
+                t.methods.forEach(body -> out.methods.put(body.ref, body));
+            }
+        }
+        void stringIds(String marker, boolean prefix, Set<Integer> ids) {
+            int lo = 0, hi = u4(56);
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (str(mid).compareTo(marker) < 0) lo = mid + 1;
+                else hi = mid;
+            }
+            for (int i = lo; i < u4(56); i++) {
+                String value = str(i);
+                if (prefix ? !value.startsWith(marker) : !value.equals(marker)) break;
+                ids.add(i);
+            }
+        }
+        int typeId(String descriptor) {
+            int lo = 0, hi = u4(64);
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                int compare = type(mid).compareTo(descriptor);
+                if (compare == 0) return mid;
+                if (compare < 0) lo = mid + 1;
+                else hi = mid;
+            }
+            return -1;
+        }
+        Set<Integer> renderNodeAlphaCalls() {
+            int owner = typeId("Landroid/graphics/RenderNode;");
+            Set<Integer> ids = new HashSet<>();
+            if (owner < 0) return ids;
+            for (int id = 0; id < u4(88); id++) {
+                int entry = u4(92) + id * 8;
+                if (u2(entry) == owner && str(u4(entry+4)).equals("setAlpha") && args(ref(id), "F")) ids.add(id);
+            }
+            return ids;
+        }
+        boolean isDrawMethod(int id, int scope) {
+            int proto = u4(76) + u2(u4(92) + id * 8 + 2) * 12;
+            int params = u4(proto+8);
+            return params != 0 && u4(params) == 1 && u2(params+4) == scope && type(u4(proto+4)).equals("V");
+        }
+        boolean hasInstructionReference(int code, Set<Integer> markers, Set<Integer> calls) throws IOException {
+            if (markers.isEmpty() && calls.isEmpty()) return false;
+            int count = u4(code+12), start = code+16;
+            if (count < 0 || (long)start + count * 2L > b.length) throw new IOException("DEX code bounds");
+            for (int pos = 0; pos < count;) {
+                int word = u2(start+pos*2), op = word & 255;
+                int w = instructionWidth(start, pos, count, word);
+                if (op == 0x1a && markers.contains(u2(start+(pos+1)*2))) return true;
+                if (op == 0x1b && markers.contains(u4(start+(pos+1)*2))) return true;
+                if (((op >= 0x6e && op <= 0x72) || (op >= 0x74 && op <= 0x78))
+                    && calls.contains(u2(start+(pos+1)*2))) return true;
+                pos += w;
+            }
+            return false;
+        }
+        private int instructionWidth(int start, int pos, int count, int word) throws IOException {
+            int op = word & 255, w = width(op);
+            if (op == 0 && word != 0) {
+                if (word == 0x100) w = 4 + u2(start+(pos+1)*2)*2;
+                else if (word == 0x200) w = 2 + u2(start+(pos+1)*2)*4;
+                else if (word == 0x300) w = 4 + (int)(((long)u2(start+(pos+1)*2)*Integer.toUnsignedLong(u4(start+(pos+2)*2))+1)/2);
+                else throw new IOException("DEX payload");
+            }
+            if (w < 1 || w > count - pos) throw new IOException("DEX instruction");
+            return w;
         }
         Body inspect(Ref r,int flags,int code)throws IOException{
             Body body=new Body(r,flags);int count=u4(code+12),start=code+16;
             if(count<0||(long)start+count*2L>b.length)throw new IOException("DEX code bounds");
             
             String label=null;Map<Integer,Object> registers=new HashMap<>();
-            for(int pos=0;pos<count;){int word=u2(start+pos*2),op=word&255,w=width(op);
-                if(op==0&&word!=0){if(word==0x100)w=4+u2(start+(pos+1)*2)*2;else if(word==0x200)w=2+u2(start+(pos+1)*2)*4;else if(word==0x300)w=4+(int)(((long)u2(start+(pos+1)*2)*Integer.toUnsignedLong(u4(start+(pos+2)*2))+1)/2);else throw new IOException("DEX payload");}
-                if(w<1||pos+w>count)throw new IOException("DEX instruction");
+            for(int pos=0;pos<count;){int word=u2(start+pos*2),op=word&255,w=instructionWidth(start,pos,count,word);
                 if(op==0x1a||op==0x1b){String value=str(op==0x1a?u2(start+(pos+1)*2):u4(start+(pos+1)*2));body.strings.add(value);registers.put(word>>>8,value);}
                 if((op>=0x6e&&op<=0x72)||(op>=0x74&&op<=0x78)){
                     Ref call=ref(u2(start+(pos+1)*2));body.calls.add(call);

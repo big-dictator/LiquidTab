@@ -365,6 +365,10 @@ internal object AmapSearchGlass {
         }
 
         private fun updateRegion(force: Boolean = false, settings: GlassConfig = config) {
+            if (settings.solidBarEnabled || (!settings.liquidGlassEnabled && settings.blurRadius <= 0f)) {
+                clearRegion()
+                return
+            }
             if (released || !owner.isShown || !owner.hasWindowFocus()) return
             if (surface?.isAttachedToWindow != true || surface?.holder?.surface?.isValid != true) {
                 if (!bindSurface()) return
@@ -457,25 +461,12 @@ internal object AmapSearchGlass {
             } else {
                 PostureGlass.track(owner, false)
             }
-            val alpha = ((if (dark) config.darkAlpha else config.lightAlpha) * 255f)
+            val alpha = if (config.solidBarEnabled) 255 else ((if (dark) config.darkAlpha else config.lightAlpha) * 255f)
                 .toInt().coerceIn(0, 255)
             fill.color = if (dark) Color.argb(alpha, 33, 31, 38)
                 else Color.argb(alpha, 243, 237, 247)
             canvas.drawPath(shape, fill)
-            if (config.liquidGlassEnabled && !config.solidBarEnabled) {
-                if (config.outlineEnabled) glassEdge.draw(canvas, shape, density, dark, 1.1f * config.darkBarHighlightStrength)
-            } else {
-            edge.strokeWidth = density * 1.1f
-            if (edgeGradientWidth != w || edgeGradientHeight != h) {
-                edgeGradientWidth = w; edgeGradientHeight = h
-                edgeGradient = LinearGradient(0f, 0f, w.toFloat(), h.toFloat(),
-                    intArrayOf(0xBBFFFFFF.toInt(), 0x44FFFFFF, 0x99FFFFFF.toInt()),
-                    floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
-            }
-            edge.shader = edgeGradient
-            canvas.drawPath(shape, edge)
-            edge.shader = null
-            }
+            if (config.outlineEnabled) glassEdge.draw(canvas, shape, density, dark, 1.1f * config.darkBarHighlightStrength)
             canvas.restoreToCount(saved)
         }
 

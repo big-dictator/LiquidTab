@@ -18,7 +18,7 @@ import java.lang.ref.WeakReference
 
 /** Native tabs own routes, labels, geometry and unread state. Only artwork changes. */
 internal class MiHealthIosNavigation {
-    private data class Cell(val index: Int, val tab: ViewGroup, val icon: ImageView, val label: TextView, val dot: ImageView,
+    private data class Cell(val index: Int, val tab: ViewGroup, val icon: ImageView, val label: TextView, val dot: ImageView?,
         val originalDotFilter: ColorFilter?)
     private var source: WeakReference<ViewGroup>? = null
     private var cells = emptyList<Cell>()
@@ -29,6 +29,8 @@ internal class MiHealthIosNavigation {
     private val relative = Matrix()
     private val inverse = Matrix()
     private val iconCenter = FloatArray(2)
+    private val artworkBounds = android.graphics.RectF()
+    private val labelBounds = android.graphics.RectF()
     private val red = PorterDuffColorFilter(0xFFFF3B30.toInt(), PorterDuff.Mode.SRC_IN)
 
     fun update(host: GlassHostLayout) {
@@ -43,12 +45,12 @@ internal class MiHealthIosNavigation {
             }
             dispose(); source = WeakReference(native); cells = next
         }
-        cells.forEach { if (it.dot.colorFilter !== red) it.dot.colorFilter = red }
+        cells.forEach { it.dot?.let { dot -> if (dot.colorFilter !== red) dot.colorFilter = red } }
     }
 
     private fun bind(native: ViewGroup): List<Cell> {
-        check(native.javaClass.name == "com.google.android.material.tabs.TabLayout")
-        check(native.resources.getResourceEntryName(native.id) == "main_tl_bottom")
+        check(isSource(native))
+        if (isMiuix(native)) return bindMiuix(native)
         val collection = native.createAccessibilityNodeInfo()
         val count = collection.collectionInfo?.columnCount
         collection.recycle()
@@ -84,6 +86,47 @@ internal class MiHealthIosNavigation {
         return result.toSortedMap().values.toList()
     }
 
+    private fun bindMiuix(native: ViewGroup): List<Cell> {
+        val resources = native.resources
+        val iconId = resources.getIdentifier("navigation_icon", "id", native.context.packageName)
+        val titleId = resources.getIdentifier("navigation_title", "id", native.context.packageName)
+        check(iconId != 0 && titleId != 0)
+        val queue = ArrayDeque<ViewGroup>()
+        queue += native
+        var visited = 0
+        var result: List<Cell>? = null
+        while (queue.isNotEmpty()) {
+            check(visited++ < 96) { "Unbounded navigator hierarchy" }
+            val group = queue.removeFirst()
+            if (group is android.widget.LinearLayout && group.orientation == android.widget.LinearLayout.HORIZONTAL &&
+                group.childCount == 4) {
+                val row = (0 until 4).mapNotNull { index ->
+                    val item = group.getChildAt(index) as? ViewGroup ?: return@mapNotNull null
+                    if (!item.isClickable) return@mapNotNull null
+                    val icon = item.findViewById<View>(iconId) as? ImageView ?: return@mapNotNull null
+                    val title = item.findViewById<View>(titleId) as? TextView ?: return@mapNotNull null
+                    Cell(index, item, icon, title, null, null)
+                }
+                if (row.size == 4) {
+                    check(result == null) { "Ambiguous MIUIX navigation rows" }
+                    result = row
+                }
+            }
+            for (index in 0 until group.childCount) {
+                (group.getChildAt(index) as? ViewGroup)?.let { queue += it }
+            }
+        }
+        return checkNotNull(result) { "Missing MIUIX navigation row" }
+    }
+
+    companion object {
+        fun isMiuix(view: View): Boolean = view.javaClass.name == "miuix.bottomnavigation.BottomNavigator"
+
+        fun isSource(view: View): Boolean = view is ViewGroup &&
+            (isMiuix(view) || view.javaClass.name == "com.google.android.material.tabs.TabLayout") &&
+            runCatching { view.resources.getResourceEntryName(view.id) }.getOrNull() == "main_tl_bottom"
+    }
+
     fun performTap(host: GlassHostLayout, index: Int): Boolean {
         update(host)
         if (source?.get() !== host.navigationSource) return false
@@ -106,7 +149,17 @@ internal class MiHealthIosNavigation {
             val cx = 4f * frame.density + (visual + .5f) * frame.slotWidth
             val saved = canvas.save()
             canvas.scale(frame.extraScale, frame.extraScale, cx, frame.height / 2f)
-            if (frame.iconOnly) {
+            if (isMiuix(native)) {
+                mapBounds(cell.icon, artworkBounds)
+                if (!frame.iconOnly) {
+                    mapBounds(cell.label, labelBounds)
+                    artworkBounds.union(labelBounds)
+                }
+                canvas.translate(
+                    cx - (transform[1] + artworkBounds.centerX() * transform[0]),
+                    frame.height / 2f - (transform[2] + artworkBounds.centerY() * transform[0]),
+                )
+            } else if (frame.iconOnly) {
                 relative.reset(); cell.icon.transformMatrixToGlobal(relative)
                 relative.setConcat(inverse, relative)
                 iconCenter[0] = cell.icon.width / 2f
@@ -144,14 +197,23 @@ internal class MiHealthIosNavigation {
                 canvas.drawText(cell.label.text.toString(), cell.label.width / 2f, cell.label.baseline.toFloat(), labelPaint)
                 canvas.restoreToCount(textSave)
             }
-            if (cell.dot.visibility == View.VISIBLE) {
-                val dotSave = canvas.save(); concatView(canvas, cell.dot)
+            val dot = cell.dot
+            if (dot != null && dot.visibility == View.VISIBLE) {
+                val dotSave = canvas.save(); concatView(canvas, dot)
                 ink.color = 0xFFFF3B30.toInt(); ink.alpha = 255
-                canvas.drawCircle(cell.dot.width / 2f, cell.dot.height / 2f, minOf(cell.dot.width, cell.dot.height) / 2f, ink)
+                canvas.drawCircle(dot.width / 2f, dot.height / 2f, minOf(dot.width, dot.height) / 2f, ink)
                 canvas.restoreToCount(dotSave)
             }
             canvas.restoreToCount(saved)
         }
+    }
+
+    private fun mapBounds(view: View, bounds: android.graphics.RectF) {
+        relative.reset()
+        view.transformMatrixToGlobal(relative)
+        relative.setConcat(inverse, relative)
+        bounds.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
+        relative.mapRect(bounds)
     }
 
     private fun concatView(canvas: Canvas, view: View) {
@@ -161,7 +223,7 @@ internal class MiHealthIosNavigation {
     }
 
     fun dispose() {
-        cells.forEach { it.dot.colorFilter = it.originalDotFilter }
+        cells.forEach { it.dot?.colorFilter = it.originalDotFilter }
         cells = emptyList(); source = null
     }
 }

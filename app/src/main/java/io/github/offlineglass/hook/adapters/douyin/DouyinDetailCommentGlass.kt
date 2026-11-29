@@ -162,7 +162,7 @@ internal object DouyinDetailCommentGlass {
         if (session.start()) sessions[root] = session
     }
 
-    private fun activity(context: Context): Activity? {
+    internal fun activity(context: Context): Activity? {
         var current = context
         repeat(12) {
             if (current is Activity) return current as Activity

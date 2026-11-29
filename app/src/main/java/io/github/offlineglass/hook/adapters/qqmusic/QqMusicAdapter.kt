@@ -36,6 +36,7 @@ internal object QqMusicAdapter : TargetAdapter {
     override val skipBackdropStableDelay = true
     override val usesContentDarkMode = true
     override val liveBackdropFramePump = true
+    override val retainsExistingBackdropRenderNode = true
     override val requestedFrameRateMax = 120f
     override val sceneVisibilityAnimation = true
     override val refreshOpticsOnBarShow = true

@@ -1,6 +1,7 @@
 package io.github.offlineglass.hook.adapters.apple_music
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.graphics.BlendMode
 import android.graphics.BlendModeColorFilter
@@ -51,6 +52,25 @@ internal object AppleMusicAdapter : TargetAdapter {
     override val usesNavigationOpticalMix = true
     override val foregroundNavigationOverSelection = true
     override val foregroundMaskInsetDp = 0f
+
+    override fun installBootstrapHooks(param: XC_LoadPackage.LoadPackageParam) {
+        if (param.processName != targetSpec.packageName) return
+        XposedBridge.hookAllMethods(Application::class.java, "attach", object : XC_MethodHook() {
+            override fun afterHookedMethod(hook: MethodHookParam) {
+                val application = hook.thisObject as? Application ?: return
+                AppleMusicClassicAccent.install(application, param.classLoader)
+            }
+        })
+    }
+
+    override fun onConfigurationReady(context: Context, param: XC_LoadPackage.LoadPackageParam) {
+        HookConfigReader.startupSnapshot(targetSpec.packageName)?.let(AppleMusicClassicAccent::applyConfig)
+    }
+
+    override fun acceptPushedConfig(config: io.github.offlineglass.config.GlassConfig): Boolean {
+        AppleMusicClassicAccent.applyConfig(config)
+        return true
+    }
 
     override fun createNavigationState(context: Context, host: GlassHostLayout): AppNavigationState {
         val toolbar = (context as? Activity)?.let { toolbars.getOrPut(it) { AppleMusicOverflowGlass(it) } }
@@ -388,10 +408,12 @@ private class AppleMusicNavigationState(
         val centerY = origin?.let { it.y + (y - it.y) * fraction } ?: y
         val colors = tab.smallLabel.textColors
         val targetColor = colors.getColorForState(if (search) uncheckedState else checkedState, colors.defaultColor)
+            .let { if (search) it else AppleMusicClassicAccent.tint(it) }
         val nativeColors = artist.pageTintFraction < 1f
         val checked = if (nativeColors) tab.item.isChecked else !search
         val state = if (checked) checkedState else uncheckedState
-        val color = if (nativeColors) (icon.imageTintList ?: colors).getColorForState(state, colors.defaultColor)
+        val color = if (nativeColors) AppleMusicClassicAccent.tint((icon.imageTintList ?: colors)
+            .getColorForState(state, colors.defaultColor))
             else ColorUtils.setAlphaComponent(origin?.color ?: targetColor, 255)
         val save = canvas.save()
         canvas.translate(centerX - size / 2f, centerY - size / 2f)
@@ -478,12 +500,12 @@ private class AppleMusicNavigationState(
             }
             val colors = tab.smallLabel.textColors
             val normalColor = colors.getColorForState(uncheckedState, colors.defaultColor)
-            val activeColor = colors.getColorForState(checkedState, colors.defaultColor)
+            val activeColor = AppleMusicClassicAccent.tint(colors.getColorForState(checkedState, colors.defaultColor))
             val color = ColorUtils.blendARGB(normalColor, activeColor, activeWeight)
             val iconColor = if (artist.pageTintFraction < 1f) {
                 icon.imageTintList?.getColorForState(
                     if (tab.item.isChecked) checkedState else uncheckedState, color,
-                ) ?: color
+                )?.let(AppleMusicClassicAccent::tint) ?: color
             } else color
             labelPaint.typeface = tab.smallLabel.typeface
             labelPaint.color = color

@@ -234,7 +234,7 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
         canvas.drawPath(shape, ink)
         if (isPressed) { ink.color = Color.argb(24, 127, 127, 127); canvas.drawPath(shape, ink) }
         canvas.restoreToCount(save)
-        if (cfg.liquidGlassEnabled && cfg.outlineEnabled) host.drawAccessoryPanelHighlight(canvas, rect, height / 2f, shape)
+        if (cfg.outlineEnabled) host.drawAccessoryPanelHighlight(canvas, rect, height / 2f, shape)
         if (planB) {
             ink.style = Paint.Style.STROKE
             ink.color = Color.WHITE

@@ -239,11 +239,18 @@ internal class XFloatingFab(
         val panelLp = host.layoutParams as? FrameLayout.LayoutParams
         val panelBottom = panelLp?.bottomMargin ?: (content.height - host.bottom)
         val targetBottom = panelBottom + ((panelHeight + GAP_DP * density) * (1f-p)).toInt()
-        val size = XChromeCollapsePolicy.extent(SIZE_DP * density,
+        val extent = io.github.offlineglass.hook.navigation.EdgeNavigationCollapse.springExtent(SIZE_DP * density,
             minOf(SIZE_DP * density, maxOf(48f * density, SIZE_DP * density * 0.84f)), p).toInt()
-        if (lp.bottomMargin != targetBottom || lp.rightMargin != targetEnd || lp.width != size || lp.height != size) {
+        val size = (SIZE_DP * density).toInt().coerceAtLeast(1)
+        val fixedBottom = panelBottom
+        pivotX = size.toFloat()
+        pivotY = size.toFloat()
+        scaleX = extent.toFloat() / size
+        scaleY = scaleX
+        translationY = (fixedBottom - targetBottom).toFloat()
+        if (lp.bottomMargin != fixedBottom || lp.rightMargin != targetEnd || lp.width != size || lp.height != size) {
             lp.width = size; lp.height = size
-            lp.bottomMargin = targetBottom
+            lp.bottomMargin = fixedBottom
             // FrameLayout 测量直接读 rightMargin 字段；marginEnd 只在
             // layoutDirection resolve 时才拷贝过去——直接改 marginEnd
             // 不生效。两个字段必须同设。
@@ -262,14 +269,18 @@ internal class XFloatingFab(
         if (r <= 0f) return
         val cx = r
         val cy = r
+        val edgeConfig = liveConfig
+        val solid = edgeConfig?.solidBarEnabled == true
+        val liquid = edgeConfig?.liquidGlassEnabled == true && !solid
 
         // 1) backdrop：采样背后内容并实时模糊（宿主玻璃条同款机制）。
-        drawBlurredBackdrop(canvas)
+        if (!solid) drawBlurredBackdrop(canvas)
 
         // 2) 半透明 X 主题蓝底（径向渐变增强液态感：上亮下暗）。
         val base = (BLUE_ALPHA shl 24) or (XAdapter.ACCENT_COLOR and 0xFFFFFF)
         val lifted = ((BLUE_ALPHA + 0x18).coerceAtMost(0xFF) shl 24) or (XAdapter.ACCENT_COLOR and 0xFFFFFF)
-        tintPaint.shader = RadialGradient(
+        tintPaint.color = XAdapter.ACCENT_COLOR or 0xff000000.toInt()
+        tintPaint.shader = if (solid) null else RadialGradient(
             cx, cy - r * 0.45f, r * 1.9f,
             intArrayOf(lifted, base),
             floatArrayOf(0f, 1f),
@@ -278,23 +289,25 @@ internal class XFloatingFab(
         canvas.drawCircle(cx, cy, r, tintPaint)
 
         // 3) 顶部内侧高光（液态玻璃光带）。
-        val highlightAlpha = if (pressed) 0x42 else 0x2C
-        tintPaint.shader = RadialGradient(
+        if (liquid) {
+            val highlightAlpha = if (pressed) 0x42 else 0x2C
+            tintPaint.shader = RadialGradient(
             cx, cy - r * 0.55f, r * 1.15f,
             intArrayOf((highlightAlpha shl 24) or 0xFFFFFF, 0x00FFFFFF),
             floatArrayOf(0f, 1f),
             Shader.TileMode.CLAMP,
         )
-        canvas.drawCircle(cx, cy, r, tintPaint)
+            canvas.drawCircle(cx, cy, r, tintPaint)
+        }
+        tintPaint.shader = null
 
-        val edgeConfig = liveConfig
         if (edgeConfig?.liquidGlassEnabled == true && !edgeConfig.solidBarEnabled) {
             if (edgeConfig.outlineEnabled) {
                 edgeContour.rewind()
                 edgeContour.addCircle(cx, cy, r, android.graphics.Path.Direction.CW)
                 glassEdge.draw(canvas, edgeContour, density, edgeConfig.systemDark, (if (pressed) .50f else .36f) * 2f * edgeConfig.darkBarHighlightStrength)
             }
-        } else {
+        } else if (edgeConfig?.outlineEnabled == true) {
             rimPaint.color = (0x38 shl 24) or 0xFFFFFF
             rimPaint.style = Paint.Style.STROKE
             rimPaint.strokeWidth = Math.max(1f, density)

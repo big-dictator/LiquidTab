@@ -48,6 +48,9 @@ internal object TikTokTopBar {
     private val main = Handler(Looper.getMainLooper())
     private val observed = WeakHashMap<View, Boolean>()
     private val sessions = WeakHashMap<View, WeakReference<Session>>()
+    fun activeChannel(root: View): String? = sessions.values.asSequence()
+        .mapNotNull { it.get() }.filter { it.row.rootView === root }
+        .mapNotNull { it.activeChannel() }.singleOrNull()
     private data class NativeVisual(val alpha: Float, val accessibility: Int)
     private val nativeVisuals = WeakHashMap<View, NativeVisual>()
 
@@ -132,6 +135,7 @@ internal object TikTokTopBar {
         private var shownChangedAt = 0L
         private var shownPinSpec: String? = null
         private var selected: Tab? = null
+        fun activeChannel(): String? = selected?.id?.takeIf { active }
         private var nativeSelectionStrip = WeakReference<ViewGroup>(null)
         private var nativeSelectedPosition: java.lang.reflect.Method? = null
         private var left: View? = null

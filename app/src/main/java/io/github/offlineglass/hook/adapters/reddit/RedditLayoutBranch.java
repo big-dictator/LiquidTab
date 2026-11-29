@@ -16,6 +16,22 @@ public final class RedditLayoutBranch {
             return found;
         }
     };
+    public static List<Object> children(Object layout) throws ReflectiveOperationException {
+        List<Method> vectors=VECTORS.get(layout.getClass());
+        if(vectors.isEmpty())return Collections.emptyList();
+        List<Object> children=null;
+        for(Method getter:vectors) {
+            Object vector=getter.invoke(layout);
+            if(vector==null)return Collections.emptyList();
+            Object[] array=(Object[])RedditReflection.field(vector.getClass(), f->f.getType()==Object[].class).get(vector);
+            int size=RedditReflection.field(vector.getClass(), f->f.getType()==int.class).getInt(vector);
+            if(array==null || size<0 || size>12 || size>array.length)return Collections.emptyList();
+            List<Object> current=Arrays.asList(Arrays.copyOf(array,size));
+            if(children!=null && (children.size()!=size || !children.containsAll(current)))return Collections.emptyList();
+            children=current;
+        }
+        return children;
+    }
     public static Object resolve(Object bar,Object root) throws ReflectiveOperationException {
         Class<?> type=root.getClass();
         Method parent=RedditReflection.method(type,m->m.getParameterCount()==0 && m.getReturnType()==type);

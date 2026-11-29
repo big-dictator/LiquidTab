@@ -1,0 +1,697 @@
+.macro MENU_BACKDROP_LOAD role
+ adrp x13,menu_backdrop_\role
+ ldr x13,[x13,:lo12:menu_backdrop_\role]
+.endm
+.text
+.macro MENU_TIMING name,event
+.global \name\()_hook
+.hidden \name\()_hook
+\name\()_hook:
+ stp x9,x10,[sp,#-32]!
+ stp x11,x12,[sp,#16]
+ adrp x9,menu_timing_count
+ ldr x10,[x9,:lo12:menu_timing_count]
+ and x11,x10,#63
+ adrp x12,menu_timing_events
+ add x12,x12,:lo12:menu_timing_events
+ add x12,x12,x11,lsl #4
+ mrs x11,cntvct_el0
+ str x11,[x12]
+ mov x11,#\event
+ str x11,[x12,#8]
+ add x10,x10,#1
+ add x9,x9,:lo12:menu_timing_count
+ stlr x10,[x9]
+ ldp x11,x12,[sp,#16]
+ ldp x9,x10,[sp],#32
+ adrp x17,\name\()_resume
+ ldr x17,[x17,:lo12:\name\()_resume]
+ br x17
+.endm
+MENU_TIMING menu_timing_recognizer,1
+MENU_TIMING menu_timing_recognized,2
+MENU_TIMING menu_timing_overlay,3
+MENU_TIMING menu_timing_build,4
+MENU_TIMING menu_timing_release,5
+MENU_TIMING menu_timing_blur,6
+// Query and preparation are separated at their original await resumptions.
+MENU_TIMING menu_timing_query_start,7
+MENU_TIMING menu_timing_query_done,8
+MENU_TIMING menu_timing_prepare_done,9
+MENU_TIMING menu_timing_batch_done,10
+MENU_TIMING menu_timing_overlay_wait_done,11
+.global menu_scene_params_hook
+.hidden menu_scene_params_hook
+.type menu_scene_params_hook,%function
+menu_scene_params_hook:
+ sub sp,sp,#32
+ stp x9,x10,[sp]
+ adrp x9,menu_scene_default
+ str d0,[x9,:lo12:menu_scene_default]
+ adrp x9,menu_scene_samples
+ ldr x10,[x9,:lo12:menu_scene_samples]
+ add x10,x10,#1
+ str x10,[x9,:lo12:menu_scene_samples]
+ adrp x9,menu_scene_valid
+ ldr x10,[x9,:lo12:menu_scene_valid]
+ cbz x10,1f
+ adrp x9,menu_scene_config
+ ldr d0,[x9,:lo12:menu_scene_config]
+1:
+ ldp x9,x10,[sp]
+ add sp,sp,#32
+ adrp x17,menu_scene_params_resume
+ ldr x17,[x17,:lo12:menu_scene_params_resume]
+ br x17
+.global menu_scene_observe_hook
+.hidden menu_scene_observe_hook
+.type menu_scene_observe_hook,%function
+menu_scene_observe_hook:
+ sub sp,sp,#32
+ stp x9,x10,[sp]
+ str x11,[sp,#16]
+ adrp x9,menu_scene_trace_count
+ ldr x10,[x9,:lo12:menu_scene_trace_count]
+ and x11,x10,#255
+ add x10,x10,#1
+ str x10,[x9,:lo12:menu_scene_trace_count]
+ adrp x9,menu_scene_trace
+ add x9,x9,:lo12:menu_scene_trace
+ add x9,x9,x11,lsl #4
+ str d0,[x9]
+ str x30,[x9,#8]
+ adrp x9,menu_scene_actual
+ str d0,[x9,:lo12:menu_scene_actual]
+ ldr x11,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#32
+ adrp x17,menu_scene_observe_resume
+ ldr x17,[x17,:lo12:menu_scene_observe_resume]
+ br x17
+.section .note.GNU-stack,"",%progbits
+
+.text
+.global menu_scene_dim_hook
+.hidden menu_scene_dim_hook
+menu_scene_dim_hook:
+ sub sp,sp,#32
+ stp x9,x10,[sp]
+ adrp x9,menu_dim_valid
+ ldr x10,[x9,:lo12:menu_dim_valid]
+ cbz x10,1f
+ adrp x9,menu_dim_config
+ ldr d0,[x9,:lo12:menu_dim_config]
+1:
+ ldp x9,x10,[sp]
+ add sp,sp,#32
+ adrp x17,menu_scene_dim_resume
+ ldr x17,[x17,:lo12:menu_scene_dim_resume]
+ br x17
+
+.text
+.text
+.global menu_dim_observe_hook
+.hidden menu_dim_observe_hook
+menu_dim_observe_hook:
+ sub sp,sp,#64
+ stp x9,x10,[sp]
+ str x11,[sp,#16]
+ str q0,[sp,#32]
+ adrp x9,menu_dim_trace_count
+ ldr x10,[x9,:lo12:menu_dim_trace_count]
+ and x11,x10,#255
+ add x10,x10,#1
+ adrp x9,menu_dim_trace
+ add x9,x9,:lo12:menu_dim_trace
+ add x9,x9,x11,lsl #4
+ fmov x11,d0
+ stlr x11,[x9]
+ str x30,[x9,#8]
+ adrp x9,menu_dim_trace_count
+ add x9,x9,:lo12:menu_dim_trace_count
+ stlr x10,[x9]
+ ldr q0,[sp,#32]
+ ldr x11,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#64
+ adrp x17,menu_dim_observe_resume
+ ldr x17,[x17,:lo12:menu_dim_observe_resume]
+ br x17
+
+.text
+.global menu_alpha_observe_hook
+.hidden menu_alpha_observe_hook
+menu_alpha_observe_hook:
+ sub sp,sp,#64
+ stp x9,x10,[sp]
+ str x11,[sp,#16]
+ str q0,[sp,#32]
+ adrp x9,menu_alpha_trace_count
+ ldr x10,[x9,:lo12:menu_alpha_trace_count]
+ and x11,x10,#255
+ add x10,x10,#1
+ str x10,[x9,:lo12:menu_alpha_trace_count]
+ adrp x9,menu_alpha_trace
+ add x9,x9,:lo12:menu_alpha_trace
+ add x9,x9,x11,lsl #4
+ str d0,[x9]
+ str x30,[x9,#8]
+ ldr q0,[sp,#32]
+ ldr x11,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#64
+ adrp x17,menu_alpha_observe_resume
+ ldr x17,[x17,:lo12:menu_alpha_observe_resume]
+ br x17
+
+.text
+.global menu_scale_observe_hook
+.hidden menu_scale_observe_hook
+menu_scale_observe_hook:
+ sub sp,sp,#64
+ stp x9,x10,[sp]
+ str x11,[sp,#16]
+ str q0,[sp,#32]
+ tbz x2,#0,1f
+ ldur d0,[x2,#7]
+ b 2f
+1:
+ sbfx x10,x2,#1,#31
+ scvtf d0,x10
+2:
+ adrp x9,menu_scale_trace_count
+ ldr x10,[x9,:lo12:menu_scale_trace_count]
+ and x11,x10,#255
+ add x10,x10,#1
+ str x10,[x9,:lo12:menu_scale_trace_count]
+ adrp x9,menu_scale_trace
+ add x9,x9,:lo12:menu_scale_trace
+ add x9,x9,x11,lsl #4
+ str d0,[x9]
+ str x30,[x9,#8]
+ ldr q0,[sp,#32]
+ ldr x11,[sp,#16]
+ ldp x9,x10,[sp]
+ add sp,sp,#64
+ adrp x17,menu_scale_observe_resume
+ ldr x17,[x17,:lo12:menu_scale_observe_resume]
+ br x17
+
+.text
+.global menu_backdrop_color_first_hook
+.hidden menu_backdrop_color_first_hook
+menu_backdrop_color_first_hook:
+ sub sp,sp,#784
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ mov x1,x29
+ mov x2,x28
+ mov x3,x22
+ mov x4,x27
+ bl mi_home_backdrop_color
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ ldr x30,[sp,#240]
+ add sp,sp,#784
+ adrp x17,menu_backdrop_color_first_resume
+ ldr x17,[x17,:lo12:menu_backdrop_color_first_resume]
+ br x17
+
+.text
+.global menu_backdrop_color_second_hook
+.hidden menu_backdrop_color_second_hook
+menu_backdrop_color_second_hook:
+ sub sp,sp,#784
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ mov x1,x29
+ mov x2,x28
+ mov x3,x22
+ mov x4,x27
+ bl mi_home_backdrop_color
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ ldr x30,[sp,#240]
+ add sp,sp,#784
+ adrp x17,menu_backdrop_color_second_resume
+ ldr x17,[x17,:lo12:menu_backdrop_color_second_resume]
+ br x17
+
+.text
+.global menu_backdrop_wrap_first_hook
+.hidden menu_backdrop_wrap_first_hook
+menu_backdrop_wrap_first_hook:
+ sub sp,sp,#784
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ mov x1,x29
+ mov x2,x28
+ mov x3,x22
+ mov x4,x27
+ bl mi_home_backdrop_can_wrap
+ str x0,[sp,#768]
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ ldr x30,[sp,#240]
+
+ ldr x17,[sp,#768]
+ cbz x17,.Lwrap_done_first
+ ldp x9,x10,[x26,#96]
+ add x11,x9,#144
+ cmp x11,x10
+ b.lo .Lwrap_alloc_first
+ adrp x9,menu_backdrop_allocation_misses
+ add x9,x9,:lo12:menu_backdrop_allocation_misses
+ ldr x10,[x9]
+ add x10,x10,#1
+ stlr x10,[x9]
+ b .Lwrap_done_first
+.Lwrap_alloc_first:
+ str x11,[x26,#96]
+ and x12,x22,#0xffffffff
+ orr x12,x12,x12,lsl #32
+ stp x12,x12,[x9]
+ stp x12,x12,[x9,#16]
+ stp x12,x12,[x9,#32]
+ stp x12,x12,[x9,#48]
+ stp x12,x12,[x9,#64]
+ stp x12,x12,[x9,#80]
+ stp x12,x12,[x9,#96]
+ stp x12,x12,[x9,#112]
+ stp x12,x12,[x9,#128]
+ // Native Color in this isolate's current color space, animated alpha only.
+ MENU_BACKDROP_LOAD color_tag
+ str x13,[x9]
+ add x10,x9,#1
+ ldr x13,[sp,#768]
+ bic x13,x13,#1
+ fmov d0,x13
+ stur d0,[x10,#7]
+ stur xzr,[x10,#15]
+ stur xzr,[x10,#23]
+ stur xzr,[x10,#31]
+ MENU_BACKDROP_LOAD color_space_pool
+ ldr x13,[x27,x13]
+ stur w13,[x10,#39]
+ // ColoredBox paints before the original background blur, using its native
+ // viewport constraints. IgnorePointer leaves the launcher's input untouched.
+ MENU_BACKDROP_LOAD colored_tag
+ str x13,[x9,#48]
+ add x11,x9,#49
+ stur w0,[x11,#11]
+ stur w10,[x11,#15]
+ MENU_BACKDROP_LOAD ignore_tag
+ str x13,[x9,#80]
+ add x12,x9,#81
+ stur w11,[x12,#11]
+ add x13,x22,#32
+ stur w13,[x12,#15]
+ MENU_BACKDROP_LOAD expand_tag
+ str x13,[x9,#112]
+ add x0,x9,#113
+ stur w12,[x0,#11]
+ MENU_BACKDROP_LOAD expand_pool
+ ldr x13,[x27,x13]
+ stur w13,[x0,#15]
+ adrp x9,menu_backdrop_wraps
+ ldr x10,[x9,:lo12:menu_backdrop_wraps]
+ add x10,x10,#1
+ str x10,[x9,:lo12:menu_backdrop_wraps]
+.Lwrap_done_first:
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldr q0,[sp,#256]
+ ldr x17,[sp,#248]
+ msr nzcv,x17
+ add sp,sp,#784
+ adrp x17,menu_backdrop_wrap_first_resume
+ ldr x17,[x17,:lo12:menu_backdrop_wrap_first_resume]
+ br x17
+ .ltorg
+
+.text
+.global menu_backdrop_wrap_second_hook
+.hidden menu_backdrop_wrap_second_hook
+menu_backdrop_wrap_second_hook:
+ sub sp,sp,#784
+ stp x0,x1,[sp,#0]
+ stp x2,x3,[sp,#16]
+ stp x4,x5,[sp,#32]
+ stp x6,x7,[sp,#48]
+ stp x8,x9,[sp,#64]
+ stp x10,x11,[sp,#80]
+ stp x12,x13,[sp,#96]
+ stp x14,x15,[sp,#112]
+ stp x16,x17,[sp,#128]
+ stp x18,x19,[sp,#144]
+ stp x20,x21,[sp,#160]
+ stp x22,x23,[sp,#176]
+ stp x24,x25,[sp,#192]
+ stp x26,x27,[sp,#208]
+ stp x28,x29,[sp,#224]
+ str x30,[sp,#240]
+ mrs x9,nzcv
+ str x9,[sp,#248]
+ stp q0,q1,[sp,#256]
+ stp q2,q3,[sp,#288]
+ stp q4,q5,[sp,#320]
+ stp q6,q7,[sp,#352]
+ stp q8,q9,[sp,#384]
+ stp q10,q11,[sp,#416]
+ stp q12,q13,[sp,#448]
+ stp q14,q15,[sp,#480]
+ stp q16,q17,[sp,#512]
+ stp q18,q19,[sp,#544]
+ stp q20,q21,[sp,#576]
+ stp q22,q23,[sp,#608]
+ stp q24,q25,[sp,#640]
+ stp q26,q27,[sp,#672]
+ stp q28,q29,[sp,#704]
+ stp q30,q31,[sp,#736]
+ mov x1,x29
+ mov x2,x28
+ mov x3,x22
+ mov x4,x27
+ bl mi_home_backdrop_can_wrap
+ str x0,[sp,#768]
+ ldp q0,q1,[sp,#256]
+ ldp q2,q3,[sp,#288]
+ ldp q4,q5,[sp,#320]
+ ldp q6,q7,[sp,#352]
+ ldp q8,q9,[sp,#384]
+ ldp q10,q11,[sp,#416]
+ ldp q12,q13,[sp,#448]
+ ldp q14,q15,[sp,#480]
+ ldp q16,q17,[sp,#512]
+ ldp q18,q19,[sp,#544]
+ ldp q20,q21,[sp,#576]
+ ldp q22,q23,[sp,#608]
+ ldp q24,q25,[sp,#640]
+ ldp q26,q27,[sp,#672]
+ ldp q28,q29,[sp,#704]
+ ldp q30,q31,[sp,#736]
+ ldr x9,[sp,#248]
+ msr nzcv,x9
+ ldp x0,x1,[sp,#0]
+ ldp x2,x3,[sp,#16]
+ ldp x4,x5,[sp,#32]
+ ldp x6,x7,[sp,#48]
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldp x18,x19,[sp,#144]
+ ldp x20,x21,[sp,#160]
+ ldp x22,x23,[sp,#176]
+ ldp x24,x25,[sp,#192]
+ ldp x26,x27,[sp,#208]
+ ldp x28,x29,[sp,#224]
+ ldr x30,[sp,#240]
+
+ ldr x17,[sp,#768]
+ cbz x17,.Lwrap_done_second
+ ldp x9,x10,[x26,#96]
+ add x11,x9,#144
+ cmp x11,x10
+ b.lo .Lwrap_alloc_second
+ adrp x9,menu_backdrop_allocation_misses
+ add x9,x9,:lo12:menu_backdrop_allocation_misses
+ ldr x10,[x9]
+ add x10,x10,#1
+ stlr x10,[x9]
+ b .Lwrap_done_second
+.Lwrap_alloc_second:
+ str x11,[x26,#96]
+ and x12,x22,#0xffffffff
+ orr x12,x12,x12,lsl #32
+ stp x12,x12,[x9]
+ stp x12,x12,[x9,#16]
+ stp x12,x12,[x9,#32]
+ stp x12,x12,[x9,#48]
+ stp x12,x12,[x9,#64]
+ stp x12,x12,[x9,#80]
+ stp x12,x12,[x9,#96]
+ stp x12,x12,[x9,#112]
+ stp x12,x12,[x9,#128]
+ // Native Color in this isolate's current color space, animated alpha only.
+ MENU_BACKDROP_LOAD color_tag
+ str x13,[x9]
+ add x10,x9,#1
+ ldr x13,[sp,#768]
+ bic x13,x13,#1
+ fmov d0,x13
+ stur d0,[x10,#7]
+ stur xzr,[x10,#15]
+ stur xzr,[x10,#23]
+ stur xzr,[x10,#31]
+ MENU_BACKDROP_LOAD color_space_pool
+ ldr x13,[x27,x13]
+ stur w13,[x10,#39]
+ // ColoredBox paints before the original background blur, using its native
+ // viewport constraints. IgnorePointer leaves the launcher's input untouched.
+ MENU_BACKDROP_LOAD colored_tag
+ str x13,[x9,#48]
+ add x11,x9,#49
+ stur w0,[x11,#11]
+ stur w10,[x11,#15]
+ MENU_BACKDROP_LOAD ignore_tag
+ str x13,[x9,#80]
+ add x12,x9,#81
+ stur w11,[x12,#11]
+ add x13,x22,#32
+ stur w13,[x12,#15]
+ MENU_BACKDROP_LOAD expand_tag
+ str x13,[x9,#112]
+ add x0,x9,#113
+ stur w12,[x0,#11]
+ MENU_BACKDROP_LOAD expand_pool
+ ldr x13,[x27,x13]
+ stur w13,[x0,#15]
+ adrp x9,menu_backdrop_wraps
+ ldr x10,[x9,:lo12:menu_backdrop_wraps]
+ add x10,x10,#1
+ str x10,[x9,:lo12:menu_backdrop_wraps]
+.Lwrap_done_second:
+ ldp x8,x9,[sp,#64]
+ ldp x10,x11,[sp,#80]
+ ldp x12,x13,[sp,#96]
+ ldp x14,x15,[sp,#112]
+ ldp x16,x17,[sp,#128]
+ ldr q0,[sp,#256]
+ ldr x17,[sp,#248]
+ msr nzcv,x17
+ add sp,sp,#784
+ adrp x17,menu_backdrop_wrap_second_resume
+ ldr x17,[x17,:lo12:menu_backdrop_wrap_second_resume]
+ br x17
+ .ltorg
+
+
+.text
+.macro shortcut_animate name
+.global menu_animate_\name\()_hook
+.hidden menu_animate_\name\()_hook
+menu_animate_\name\()_hook:
+ // _toggleBlur tests bit 4 of w5. The native menu route uses null+32.
+ add x5,x22,#32
+ adrp x17,menu_animate_\name\()_resume
+ ldr x17,[x17,:lo12:menu_animate_\name\()_resume]
+ add x17,x17,#4
+ br x17
+.endm
+shortcut_animate first
+shortcut_animate second
+shortcut_animate capability

@@ -1,14 +1,19 @@
 package io.github.offlineglass.hook.adapters.douyin
 
 import android.content.Context
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Path
 import android.view.View
 import android.view.ViewGroup
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.AppVideoBackdrop
+import io.github.offlineglass.hook.GlassHostLayout
+import io.github.offlineglass.hook.navigation.FeedCollapsePage
+import io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
 
 /** All per-host Douyin navigation and page state lives with the Douyin adapter. */
 internal class DouyinNavigationState(context: Context) : AppNavigationState {
@@ -87,7 +92,15 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     override fun videoBackdrop(): AppVideoBackdrop? = videoSampler.snapshot()
     override fun pageAllowsNavigation(root: View?): Boolean =
         !pageController.messageComposerVisible() && !pageController.profilePageActive() &&
-            !DouyinSidebarPages.isVisible(root)
+            !DouyinSidebarPages.isVisible(root) && !commentSheetVisible(root)
+
+    private fun commentSheetVisible(root: View?): Boolean =
+        root?.let(DouyinCommentLayoutHooks::visibleSheet) != null
+
+    private var nativeFeedRowHidden = false
+
+    override fun skipNavigationExitAnimation(root: View?): Boolean =
+        commentSheetVisible(root) || (nativeFeedRowHidden && pageAllowsNavigation(root))
 
     override fun drawForeground(
         canvas: Canvas,
@@ -102,6 +115,95 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     override fun forceNavigationBarImmersed(host: io.github.offlineglass.hook.GlassHostLayout) =
         !DouyinCommentLayoutHooks.requiresNativeNavigationFit(host.rootView)
 
+    private var dwellSampleAt = -200L
+    private var sampledHomeChannel: String? = null
+    private var topBinding: DouyinTopBarBinding? = null
+    private var collapsePage: FeedCollapsePage? = null
+    private var gestureContent: java.lang.ref.WeakReference<View> = java.lang.ref.WeakReference(null)
+
+    override fun feedCollapsePage(host: GlassHostLayout): FeedCollapsePage? {
+        val root = host.rootView
+        if (!pageAllowsNavigation(root) || nativeFeedRowHidden) return null
+        val tab = host.adapterSelectedIndex
+        if (tab != 0) return collapsePage(tab, null)
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - dwellSampleAt >= 200L) {
+            dwellSampleAt = now
+            sampledHomeChannel = runCatching {
+                val binding = topBinding ?: DouyinTopBarBinding.shared(host.context.classLoader).also { topBinding = it }
+                binding.state()?.current
+            }.getOrNull() ?: sampledHomeChannel
+        }
+        return collapsePage(sampledHomeChannel ?: tab, host.config.douyinCollapseSeconds.coerceIn(15, 120) * 1_000L)
+    }
+
+    private fun collapsePage(key: Any, dwellMs: Long?): FeedCollapsePage {
+        val cached = collapsePage
+        if (cached?.key == key && cached.dwellMs == dwellMs) return cached
+        return FeedCollapsePage(key, dwellMs).also { collapsePage = it }
+    }
+
+    override fun feedCollapseGestureScene(): View? = gestureContent.get()
+
+    private var searchTarget: Boolean? = null
+    private var searchProgress = 0f
+    private var searchMotion: ValueAnimator? = null
+    private var searchLayoutBase: AdapterBarLayout? = null
+    private var searchLayoutProgress = -1f
+    private var searchLayout: AdapterBarLayout? = null
+
+    override fun onHostFrame(host: View) {
+        val panel = host as? GlassHostLayout ?: return
+        val config = panel.config
+        if (!config.enabled || !config.douyinTopBar || !config.douyinDetachedSearch) {
+            searchMotion?.cancel()
+            searchMotion = null
+            searchTarget = null
+            return
+        }
+        val show = panel.adapterSelectedIndex == 0
+        val previous = searchTarget
+        if (show == previous) return
+        searchTarget = show
+        searchMotion?.cancel()
+        val end = if (show) 1f else 0f
+        if (previous == null || !panel.isShown || searchProgress == end) {
+            searchMotion = null
+            searchProgress = end
+            panel.refreshAnimatedBarGeometry()
+        } else {
+            searchMotion = EdgeNavigationCollapse.animatePanels(searchProgress, end) {
+                searchProgress = it
+                panel.refreshAnimatedBarGeometry()
+            }.also { it.start() }
+        }
+    }
+
+    override fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? {
+        if (base?.actionIndex != DouyinTopBar.SEARCH_INDEX || searchTarget == null || searchProgress >= 1f) {
+            return base
+        }
+        if (searchLayoutBase == base && searchLayoutProgress == searchProgress) return searchLayout
+        val availableWidth = base.actionLeft + base.actionSize
+        val mainWidth = availableWidth - (availableWidth - base.mainWidth) * searchProgress
+        val actionSize = base.actionSize * searchProgress
+        return base.copy(
+            mainWidth = mainWidth,
+            expandedMainWidth = mainWidth,
+            actionLeft = availableWidth - actionSize,
+            actionSize = actionSize,
+            actionIndex = if (actionSize > 0f) base.actionIndex else -1,
+        ).also {
+            searchLayoutBase = base
+            searchLayoutProgress = searchProgress
+            searchLayout = it
+        }
+    }
+
+    override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean =
+        index == DouyinTopBar.SEARCH_INDEX && (host as? GlassHostLayout)?.adapterSelectedIndex == 0 &&
+            DouyinTopBar.openSearch(host.rootView)
+
     override fun onHostPreDraw(
         host: View,
         source: ViewGroup?,
@@ -114,11 +216,28 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     ) {
         // Freeze homepage reservations while the native drawer owns the
         // viewport. Visibility still uses the shared animated exit/entry path.
-        if (chromeRoot.get() !== host.rootView) chromeRoot = java.lang.ref.WeakReference(host.rootView)
-        if (!DouyinSidebarPages.isVisible(host.rootView)) pageController.update(host, barHeightPx)
+        val root = host.rootView
+        val selectedTab = selected()
+        // Use the existing native row visibility signal on the feed.
+        nativeFeedRowHidden = source != null && source.isAttachedToWindow &&
+            source.rootView === root && !source.isShown && selectedTab == 0
+        if (chromeRoot.get() !== root) {
+            chromeRoot = java.lang.ref.WeakReference(root)
+            gestureContent = java.lang.ref.WeakReference(root.findViewById(android.R.id.content))
+            sampledHomeChannel = null
+            dwellSampleAt = -200L
+            DouyinCommentLayoutHooks.markHome(root)
+        }
+        if (enabled) DouyinTopBar.recoverAttachedRow(root)
+        (host as? io.github.offlineglass.hook.GlassHostLayout)?.let(DouyinTopBar::observeBottomHost)
+        if (!DouyinSidebarPages.isVisible(root)) pageController.update(host, barHeightPx, selectedTab)
     }
 
     override fun onHostDetached() {
+        searchMotion?.cancel()
+        searchMotion = null
+        searchTarget = null
+        nativeFeedRowHidden = false
         DouyinBottomDecorations.restore(chromeRoot.get())
         pageController.dispose()
         videoSampler.dispose()

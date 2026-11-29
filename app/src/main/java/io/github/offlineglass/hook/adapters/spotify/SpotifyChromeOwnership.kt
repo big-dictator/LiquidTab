@@ -34,8 +34,6 @@ internal object SpotifyChromeOwnership {
         private var libraryNodes=emptyList<Any>()
         private var libraryAttempts=0
         private var libraryAt=0L
-        private var searchNodes=emptyList<Any>()
-        private var searchAt=0L
         private fun find(root: View,name: String): View? {
             val id=ids.getOrPut(name) { root.resources.getIdentifier(name,"id",activity.packageName) }
             return if(id==0)null else root.findViewById(id)
@@ -75,7 +73,6 @@ internal object SpotifyChromeOwnership {
             if(!enabled || content.windowVisibility!=View.VISIBLE)return true
             chrome.maintain()
             SpotifyLibraryCompose.maintain(libraryNodes)
-            SpotifyLibraryCompose.maintain(searchNodes)
             if(!dirty)return true
             dirty=false
             // Stable resource ownership + native containment, never coordinates or R8 names.
@@ -91,17 +88,6 @@ internal object SpotifyChromeOwnership {
             if(filters!=null && filters.isShown) {
                 val bar=find(main,"app_bar") as? ViewGroup
                 if(bar!=null && find(bar,"filters_container")===filters)chrome.hide(bar)
-            }
-            if(searchAt==0L || now-searchAt>=350L) {
-                searchAt=now
-                SpotifySearchBinding.layout(main)?.let { search ->
-                    chrome.hide(search.bar)
-                    if(search.composeField)SpotifyLibraryCompose.bindVisual(search.data.search.source,
-                        listOf(search.data.search.virtualId),this)?.let { nodes ->
-                        SpotifyLibraryCompose.forget(searchNodes.filter { old -> nodes.none { it===old } },this)
-                        searchNodes=nodes
-                    }
-                }
             }
             val fragment=find(main,"fragment_container_host") ?: return true
             if(libraryOwner?.get()?.isAttachedToWindow==false) {
@@ -123,7 +109,6 @@ internal object SpotifyChromeOwnership {
         private fun restore() {
             chrome.restore()
             SpotifyLibraryCompose.clear(libraryNodes,this)
-            SpotifyLibraryCompose.clear(searchNodes,this);searchNodes=emptyList()
             libraryOwner?.get()?.let { SpotifyLibraryCompose.invalidate(it) }
             libraryNodes=emptyList();libraryOwner=null
         }

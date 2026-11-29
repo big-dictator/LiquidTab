@@ -1,11 +1,17 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
+import android.content.ComponentName
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import java.lang.ref.WeakReference
@@ -113,9 +119,8 @@ internal class BilibiliNavigationState : AppNavigationState {
 
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
         if (index == BilibiliAdapter.SEARCH_INDEX) {
-            val opened = BilibiliHomeLayoutHooks.openSearch(host.rootView)
-            if (io.github.offlineglass.BuildConfig.DEBUG)
-                android.util.Log.i("LiquidTabBiliSearch", "action dispatch opened=$opened")
+            openSearch(host)
+            // Search is an action outside the native tab indices.
             return false
         }
         if (index == BilibiliAdapter.SHOP_INDEX || cachedSelection == BilibiliAdapter.SHOP_INDEX ||
@@ -155,6 +160,26 @@ internal class BilibiliNavigationState : AppNavigationState {
             XposedBridge.log("LiquidTab Bilibili: native input rejected (${current.javaClass.name}); subsequent gestures remain enabled")
         }
         return handled
+    }
+
+    private fun openSearch(host: View) {
+        val activity = (host as? GlassHostLayout)?.activityForAdapter() ?: return
+        if (!host.isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("bilibili://search"))
+            .setPackage(activity.packageName)
+        try {
+            // The app's manifest advertises this route independently of the homepage toolbar.
+            @Suppress("DEPRECATION")
+            val handler = activity.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                .singleOrNull()?.activityInfo?.takeIf { it.packageName == activity.packageName && it.enabled }
+            if (handler == null) {
+                Log.w("LiquidTabBiliSearch", "No unique in-app handler for bilibili://search")
+                return
+            }
+            activity.startActivity(intent.setComponent(ComponentName(handler.packageName, handler.name)))
+        } catch (error: RuntimeException) {
+            Log.w("LiquidTabBiliSearch", "Could not open the in-app search route", error)
+        }
     }
 
     override fun onTapSucceeded(requestRefresh: (Long) -> Unit) {

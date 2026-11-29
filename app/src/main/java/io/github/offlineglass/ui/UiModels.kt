@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.offlineglass.config.ColorMode
 import io.github.offlineglass.config.GlassConfig
+import io.github.offlineglass.config.ManagerSettings
 import io.github.offlineglass.config.UiMode
 import io.github.offlineglass.targets.TargetSpecRegistry
 
@@ -40,6 +41,23 @@ internal enum class ManagerHomeSubpage(val title: String) {
     LANGUAGE("语言/Language"),
 }
 
+internal enum class HomeParameterSection(val route: String, val title: String) {
+    DOCK("mi_home/dock", "Dock参数"),
+    FOLDERS_AND_WIDGETS("mi_home/folders-and-widgets", "文件夹与小组件"),
+    LIQUID_GLASS("mi_home/liquid-glass", "液态玻璃材质");
+
+    val description: String?
+        get() = when (this) {
+            DOCK -> "高度 100% 为原有高度。圆角 0% 为直角。左右和底部边距同步调整，100% 为原有边距，0% 贴近屏幕边缘。松手后更新。"
+            FOLDERS_AND_WIDGETS -> null
+            LIQUID_GLASS -> "折射作用于文件夹、Dock、小组件和长按菜单。100% 为原有效果，0% 关闭折射。"
+        }
+
+    companion object {
+        fun forRoute(route: String?) = entries.firstOrNull { it.route == route }
+    }
+}
+
 data class UiActions(
     val setLanguage: (io.github.offlineglass.config.ManagerLanguage) -> Unit,
     val setUiMode: (UiMode) -> Unit,
@@ -55,6 +73,12 @@ data class UiActions(
     val setGlassConfig: (GlassConfig) -> Unit,
     val previewGlassConfig: (GlassConfig) -> Unit,
     val setAppConfig: (String, GlassConfig) -> Unit,
+    val setHomeDockMargin: (Float) -> Unit,
+    val setHomeDockHeight: (Float) -> Unit,
+    val setHomeWidgetTint: (Float) -> Unit,
+    val setHomeGlassHighlight: (Float) -> Unit,
+    val setHomeGlassTint: (Float) -> Unit,
+    val setHomeGlassBlur: (Float) -> Unit,
     val clearAppConfig: (String) -> Unit,
     val applyChanges: () -> Unit,
 )
@@ -100,3 +124,21 @@ internal val miMarketTabToggles = listOf(
         summary = "同步应用商店「底栏页面管理」中的小游戏开关",
     ),
 )
+
+internal val managerMaterialItems = listOf("纯色", "磨砂玻璃", "液态玻璃")
+
+internal val ManagerSettings.managerMaterialIndex: Int
+    get() = when {
+        solidBarEnabled -> 0
+        liquidGlassEnabled -> 2
+        frostedGlassEnabled -> 1
+        else -> -1
+    }
+
+internal fun UiActions.selectManagerMaterial(index: Int) {
+    when (index) {
+        0 -> setSolidBarEnabled(true)
+        1 -> setFrostedGlassEnabled(true)
+        2 -> setLiquidGlassEnabled(true)
+    }
+}

@@ -242,8 +242,8 @@ internal object SpotifyHomeTopBar {
                 params.topMargin=top+dp(6f);params.leftMargin=left;params.rightMargin=0
                 row?.layoutParams=params
             }
-            activity.window.statusBarColor=Color.TRANSPARENT
-            activity.window.isStatusBarContrastEnforced=false
+            if(activity.window.statusBarColor!=Color.TRANSPARENT)activity.window.statusBarColor=Color.TRANSPARENT
+            if(activity.window.isStatusBarContrastEnforced)activity.window.isStatusBarContrastEnforced=false
             layoutFeed(top+dp(60f))
             val side=params.leftMargin
             SpotifyTopContinuity.show(activity,SpotifyTopContinuity.Page.HOME,config,

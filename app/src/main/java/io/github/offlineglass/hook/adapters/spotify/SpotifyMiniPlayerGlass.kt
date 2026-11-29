@@ -21,6 +21,7 @@ internal class SpotifyMiniPlayerGlass {
     companion object {
         private val owned = java.util.WeakHashMap<View, Drawable>()
         private val hiddenProgress = java.util.WeakHashMap<View, Float>()
+        private val dockWidths = java.util.WeakHashMap<View, Int>()
         private var guardInstalled = false
         private fun guard() {
             if (guardInstalled) return
@@ -35,6 +36,15 @@ internal class SpotifyMiniPlayerGlass {
                     if (hiddenProgress.containsKey(param.thisObject)) param.args[0] = 0f
                 }
             })
+            XposedBridge.hookAllMethods(ViewGroup::class.java, "dispatchTouchEvent", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val width = dockWidths[param.thisObject] ?: return
+                    val event = param.args.firstOrNull() as? android.view.MotionEvent ?: return
+                    if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN && event.x >= width) {
+                        param.result = false
+                    }
+                }
+            })
             guardInstalled = true
         }
     }
@@ -45,9 +55,28 @@ internal class SpotifyMiniPlayerGlass {
     private var geometryShell = WeakReference<ViewGroup>(null)
     private var originalMargins: IntArray? = null
     private var originalTranslationY = 0f
+    private var originalTranslationX = 0f
+    private var dockWidth = 0
+    private var dockArtworkHeight = 0
+    private val dockClip = Rect()
+    private var playerClipBeforeDock: Rect? = null
+    private data class DockChild(
+        val view: View,
+        val isCaption: Boolean = false,
+        val x: Float = view.translationX,
+        val clip: Rect? = view.clipBounds,
+        val alpha: Float = view.alpha,
+        val accessibility: Int = view.importantForAccessibility,
+    )
+    private var dockControls: List<DockChild>? = null
+    private var dockPlayback: View? = null
+    private var hasDockGeometry = false
+    private var dockProgress = 0f
     private val clipping = java.util.WeakHashMap<ViewGroup, Triple<Boolean, Boolean, Boolean>>()
     private var originalHeight: Int? = null
     private var compactHeight = 0
+    var expandedHeight = 0
+        private set
     private var originalMinimumHeight = 0
     private data class CoverState(val outline: ViewOutlineProvider?, val clipped: Boolean,
         val x: Float, val y: Float)
@@ -83,7 +112,9 @@ internal class SpotifyMiniPlayerGlass {
             originalHeight = params.height
             originalMinimumHeight = candidate.minimumHeight
         }
-        compactHeight = (barHeight * 0.8f).roundToInt().coerceAtLeast(1)
+        expandedHeight = (barHeight * 0.8f).roundToInt().coerceAtLeast(1)
+        compactHeight = if (dockWidth > 0) SpotifyPlayerDock.compactRowHeightPx(candidate.resources.displayMetrics.density)
+            else expandedHeight
         if (candidate.minimumHeight != 0) candidate.minimumHeight = 0
         if (params.height != compactHeight) {
             params.height = compactHeight
@@ -127,14 +158,18 @@ internal class SpotifyMiniPlayerGlass {
         }
     }
 
-    private fun alignGeometry(host: io.github.offlineglass.hook.GlassHostLayout, candidate: View) {
+    private fun alignGeometry(host: io.github.offlineglass.hook.GlassHostLayout, candidate: View,
+        dock: SpotifyPlayerDock?) {
+        hasDockGeometry = false
         val id = resourceId(host, "now_playing_view_container")
         val shell = host.rootView.findViewById<ViewGroup>(id) ?: return
         val params = shell.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        if (geometryShell.get() != null && geometryShell.get() !== shell) restoreShellGeometry()
         if (originalMargins == null) {
             geometryShell = WeakReference(shell)
             originalMargins = intArrayOf(params.leftMargin, params.rightMargin, params.marginStart, params.marginEnd)
             originalTranslationY = shell.translationY
+            originalTranslationX = shell.translationX
         }
         if (host.width <= 0 || candidate.width <= 0) return
         host.getLocationInWindow(hostLocation)
@@ -164,7 +199,30 @@ internal class SpotifyMiniPlayerGlass {
         }
         val gap = io.github.offlineglass.hook.globalGlassBottomGapPx(host) / 2f
         val nativeBottom = playerLocation[1] + candidate.height - shell.translationY
-        val wanted = hostLocation[1] - gap - nativeBottom
+        val expandedY = hostLocation[1] - gap - nativeBottom
+        val playback = if (dock == null) null else candidate.findViewById<View>(resourceId(candidate, "play_pause_button"))
+            ?.takeIf { it.parent === candidate && it.width > 0 && candidate is ViewGroup }
+        hasDockGeometry = playback != null && candidate.width == fixedWidth &&
+            candidate.isShown && candidate.alpha > 0.001f
+        val layout = if (hasDockGeometry && dock != null && dock.progress > 0f)
+            host.animatedNavigationLayout()?.takeIf { it.collapseProgress > 0f } else null
+        var wanted = expandedY
+        var wantedX = originalTranslationX
+        if (layout != null && dock != null && playback != null) {
+            val p = dock.progress
+            val dockX = hostLocation[0] + dock.playerLeft
+            // Narrow the player before it drops into the space between the controls.
+            val widthFraction = (p / .72f).coerceAtMost(1f)
+            val liftFraction = ((p - .72f) / .28f).coerceIn(0f, 1f)
+            val targetWidth = (dock.playerRight - dock.playerLeft).roundToInt()
+            val shownWidth = SpotifyPlayerDock.mix(fixedWidth.toFloat(), targetWidth.toFloat(), widthFraction)
+                .roundToInt().coerceIn(1, candidate.width)
+            wantedX += (dockX - fixedLeft) * widthFraction
+            val dockBottom = hostLocation[1] + layout.mainCenterY(host.height.toFloat()) + candidate.height / 2f
+            wanted = SpotifyPlayerDock.mix(expandedY, dockBottom - nativeBottom, liftFraction)
+            updateDockArtwork(candidate, playback, shownWidth, p)
+        } else clearDockArtwork(candidate)
+        if (kotlin.math.abs(shell.translationX - wantedX) > 0.5f) shell.translationX = wantedX
         if (kotlin.math.abs(shell.translationY - wanted) > 0.5f) shell.translationY = wanted
         var ancestor: View? = candidate
         while (ancestor != null && ancestor !== host.rootView) {
@@ -179,7 +237,83 @@ internal class SpotifyMiniPlayerGlass {
         }
     }
 
-    fun update(host: io.github.offlineglass.hook.GlassHostLayout, scene: View?): View? {
+    fun canDock() = hasDockGeometry
+
+    fun refreshDockGeometry(host: io.github.offlineglass.hook.GlassHostLayout, dock: SpotifyPlayerDock) {
+        if (dockWidth == 0 && dock.progress == 0f) return
+        player.get()?.takeIf { it.isAttachedToWindow }?.let { alignGeometry(host, it, dock) }
+    }
+
+    private fun updateDockArtwork(candidate: View, playback: View, width: Int, progress: Float) {
+        if (dockPlayback !== playback) {
+            clearDockArtwork(candidate)
+            playerClipBeforeDock = candidate.clipBounds
+            dockPlayback = playback
+            dockControls = buildList {
+                add(DockChild(playback))
+                for (name in arrayOf("tracks_carousel_view", "device_name_label")) {
+                    candidate.findViewById<View>(resourceId(candidate, name))
+                        ?.takeIf { it.parent === candidate }?.let { add(DockChild(it, isCaption = true)) }
+                }
+                for (name in buttonNames) {
+                    candidate.findViewById<View>(resourceId(candidate, name))
+                        ?.takeIf { it !== playback && it.parent === candidate }?.let { add(DockChild(it)) }
+                }
+            }
+        }
+        val controlsProgress = progress.coerceAtMost(.25f)
+        if (dockWidth == width && dockArtworkHeight == candidate.height && dockProgress == controlsProgress) return
+        dockProgress = controlsProgress
+        if (dockWidth != width || dockArtworkHeight != candidate.height) {
+            dockWidth = width
+            dockArtworkHeight = candidate.height
+            dockWidths[candidate] = width
+            dockClip.set(0, 0, width, candidate.height)
+            candidate.clipBounds = dockClip
+            material?.setDockWidth(width)
+        }
+        val shift = width - candidate.width
+        for (child in dockControls.orEmpty()) {
+            val view = child.view
+            when {
+                view === playback -> view.translationX = child.x + shift
+                child.isCaption -> {
+                    val end = (playback.left + shift - view.left - 4f * candidate.resources.displayMetrics.density)
+                        .roundToInt().coerceIn(0, view.width)
+                    dockClip.set(0, 0, end, view.height)
+                    view.clipBounds = dockClip
+                }
+                else -> {
+                    view.alpha = child.alpha * (1f - controlsProgress * 4f)
+                    val hidden = controlsProgress >= .25f
+                    view.translationX = if (hidden) child.x + candidate.width else child.x
+                    view.importantForAccessibility = if (hidden) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        else child.accessibility
+                }
+            }
+        }
+    }
+
+    private fun clearDockArtwork(candidate: View) {
+        if (dockPlayback == null) return
+        dockWidths.remove(candidate)
+        candidate.clipBounds = playerClipBeforeDock
+        for (child in dockControls.orEmpty()) {
+            child.view.translationX = child.x
+            child.view.clipBounds = child.clip
+            child.view.alpha = child.alpha
+            child.view.importantForAccessibility = child.accessibility
+        }
+        dockControls = null
+        dockPlayback = null
+        playerClipBeforeDock = null
+        dockWidth = 0
+        dockArtworkHeight = 0
+        dockProgress = 0f
+        material?.setDockWidth(0)
+    }
+
+    fun update(host: io.github.offlineglass.hook.GlassHostLayout, scene: View?, dock: SpotifyPlayerDock?): View? {
         val root = host.rootView
         val id = resourceId(root, "now_playing_bar_layout")
         val candidate = player.get()?.takeIf { it.isAttachedToWindow && it.rootView === root }
@@ -204,27 +338,33 @@ internal class SpotifyMiniPlayerGlass {
             owned[candidate] = skin
             candidate.background = skin
         }
-        material?.update(scene!!, config)
         // Player height, like its horizontal margins, is independent of how
         // many navigation entries are visible. Keep the approved five-tab
         // reference while still following the manager's height setting.
         val standardBarHeight = io.github.offlineglass.hook.glassHostHeightPx(
             host.resources.displayMetrics.density, config, "com.spotify.music", 5)
+        alignGeometry(host, candidate, dock)
         compactNativeLayout(candidate, config, standardBarHeight)
-        val progressId = resourceId(candidate, "progress_bar")
-        candidate.findViewById<View>(progressId)?.let { bar ->
+        val progressBar = candidate.findViewById<android.widget.ProgressBar>(resourceId(candidate, "progress_bar"))
+        val previousProgress = progress.get()
+        if (previousProgress !== progressBar) {
+            previousProgress?.let { view -> hiddenProgress.remove(view)?.let { view.alpha = it } }
+            progress = WeakReference(progressBar)
+        }
+        progressBar?.let { bar ->
             if (!hiddenProgress.containsKey(bar)) hiddenProgress[bar] = bar.alpha
-            progress = WeakReference(bar)
             if (bar.alpha != 0f) bar.alpha = 0f
         }
-        SpotifyPlaybackHooks.bind(candidate,candidate.findViewById(progressId))
-        material?.bindProgress(candidate.findViewById(progressId),
+        material?.bindProgress(progressBar,
             candidate.findViewById(resourceId(candidate, "cover_image")), config.spotifyProgressFill)
-        alignGeometry(host, candidate)
+        SpotifyPlaybackHooks.bind(candidate,progressBar)
+        material?.update(scene, config)
         return candidate
     }
     fun restore() {
+        hasDockGeometry = false
         player.get()?.let { view ->
+            clearDockArtwork(view)
             SpotifyPlaybackHooks.unbind(view)
             originalHeight?.let { height ->
                 view.layoutParams?.let { params -> params.height = height; view.layoutParams = params }
@@ -233,6 +373,7 @@ internal class SpotifyMiniPlayerGlass {
         }
         originalHeight = null
         compactHeight = 0
+        expandedHeight = 0
         covers.forEach { (view, old) ->
             view.outlineProvider = old.outline; view.clipToOutline = old.clipped
             view.translationX = old.x; view.translationY = old.y
@@ -246,22 +387,7 @@ internal class SpotifyMiniPlayerGlass {
             if (oldAlpha != null) bar.alpha = oldAlpha
         }
         progress.clear()
-        geometryShell.get()?.let { shell ->
-            val margins = originalMargins
-            val params = shell.layoutParams as? ViewGroup.MarginLayoutParams
-            if (margins != null && params != null) {
-                params.leftMargin = margins[0]; params.rightMargin = margins[1]
-                params.marginStart = margins[2]; params.marginEnd = margins[3]
-                shell.layoutParams = params
-            }
-            shell.translationY = originalTranslationY
-        }
-        clipping.forEach { (view, old) ->
-            view.clipChildren = old.first; view.clipToPadding = old.second; view.clipToOutline = old.third
-        }
-        clipping.clear()
-        geometryShell.clear()
-        originalMargins = null
+        restoreShellGeometry()
         player.get()?.let { view ->
             owned.remove(view)
             if (view.background === material) view.background = original
@@ -270,6 +396,26 @@ internal class SpotifyMiniPlayerGlass {
         player.clear()
         original = null
         material = null
+    }
+
+    private fun restoreShellGeometry() {
+        geometryShell.get()?.let { shell ->
+            val margins = originalMargins
+            val params = shell.layoutParams as? ViewGroup.MarginLayoutParams
+            if (margins != null && params != null) {
+                params.leftMargin = margins[0]; params.rightMargin = margins[1]
+                params.marginStart = margins[2]; params.marginEnd = margins[3]
+                shell.layoutParams = params
+            }
+            shell.translationX = originalTranslationX
+            shell.translationY = originalTranslationY
+        }
+        clipping.forEach { (view, old) ->
+            view.clipChildren = old.first; view.clipToPadding = old.second; view.clipToOutline = old.third
+        }
+        clipping.clear()
+        geometryShell.clear()
+        originalMargins = null
     }
 
     private class PlayerMaterial(player: View, host: io.github.offlineglass.hook.GlassHostLayout) : Drawable() {
@@ -293,6 +439,12 @@ internal class SpotifyMiniPlayerGlass {
         private val targetLocation = IntArray(2)
         private val sourceTransform = Matrix()
         private val targetTransform = Matrix()
+        private val recordedTransform = Matrix()
+        private var recordedSource: RenderNode? = null
+        private var recordedWidth = 0
+        private var recordedHeight = 0
+        private var recordedPad = 0
+        private var sourceReady = false
         private var effectKey = ""
         private var appliedFlowX = Float.NaN
         private var appliedFlowY = Float.NaN
@@ -303,33 +455,71 @@ internal class SpotifyMiniPlayerGlass {
         private var glowDensity = Float.NaN
         private var glowOpacity = -1
         private var opacity = 255
+        private var dockWidth = 0
+        fun setDockWidth(width: Int) {
+            if (dockWidth == width) return
+            dockWidth = width
+            invalidateSelf()
+        }
         fun update(view: View, options: GlassConfig) {
+            val changed = scene.get() !== view || config != options
             if (scene.get() !== view) scene = WeakReference(view)
             config = options
-            invalidateSelf()
+            val player = target.get() ?: return
+            if (changed) invalidateSelf()
+            if (options.solidBarEnabled || !player.isShown || !player.hasWindowFocus()) return
+            val sourceNode = nodeField.get(view) as? RenderNode
+            val ready = view.isShown && sourceNode?.hasDisplayList() == true
+            if (ready != sourceReady) {
+                sourceReady = ready
+                invalidateSelf()
+            }
+            if (ready && (recordedSource !== sourceNode || updateTransform(view, player) != recordedTransform))
+                invalidateSelf()
+        }
+        private fun updateTransform(source: View, player: View): Matrix {
+            val parent = source.parent as? View ?: source
+            if (!SpotifyBackdropSampling.transform(parent, player, sourceTransform, targetTransform)) {
+                parent.getLocationInWindow(sourceLocation)
+                player.getLocationInWindow(targetLocation)
+                sourceTransform.setTranslate((sourceLocation[0]-targetLocation[0]).toFloat(),
+                    (sourceLocation[1]-targetLocation[1]).toFloat())
+            }
+            return sourceTransform
         }
         fun bindProgress(bar: android.widget.ProgressBar?, cover: android.widget.ImageView?, enabled: Boolean) {
             progressFill.bind(bar, cover, enabled)
         }
-        fun release() { progressFill.release(); scene.clear(); node.discardDisplayList() }
+        fun release() { progressFill.release(); scene.clear(); recordedSource=null; node.discardDisplayList() }
         override fun draw(canvas: Canvas) {
             val player = target.get() ?: return
-            val source = scene.get() ?: return
-            if (!canvas.isHardwareAccelerated || bounds.isEmpty || !source.isShown) return
-            val sourceNode = nodeField.get(source) as? RenderNode ?: return
-            if (!sourceNode.hasDisplayList()) return
+            if (bounds.isEmpty) return
             val density = player.resources.displayMetrics.density
-            val w = bounds.width()
+            val w = if (dockWidth > 0) minOf(bounds.width(), dockWidth) else bounds.width()
             val h = bounds.height()
             val blur = config.blurRadius * density
             val pad = NativeBackdropBlur.padding(blur, 24f * density * config.refractionPaddingScale).toInt()
             val radius = h * config.cornerRadiusPercent / 100f
             rect.set(bounds)
-            val newPathKey = "$bounds:$radius:${config.cornerSmoothing}"
+            rect.right = rect.left + w
+            val newPathKey = "$rect:$radius:${config.cornerSmoothing}"
             if (pathKey != newPathKey) {
                 path.setBottomBarSquircle(rect, radius, config.cornerSmoothing)
                 pathKey = newPathKey
             }
+            if (config.solidBarEnabled) {
+                if (node.hasDisplayList()) node.discardDisplayList()
+                recordedSource=null
+                io.github.offlineglass.rendering.PostureGlass.track(player, false)
+                io.github.offlineglass.rendering.FlatGlassSurface.draw(canvas, path, surfacePaint,
+                    config.surfaceTintColor(true), true, density, config.outlineEnabled, opacity)
+                progressFill.draw(canvas, rect, path, opacity, density)
+                return
+            }
+            val source = scene.get() ?: return
+            if (!canvas.isHardwareAccelerated || !source.isShown) return
+            val sourceNode = nodeField.get(source) as? RenderNode ?: return
+            if (!sourceNode.hasDisplayList()) return
             // Match Spotify's navigation glow: a broad, faint, zero-offset shadow.
             if (glowDensity != density || glowOpacity != opacity) {
                 glowPaint.setShadowLayer(18f * density, 0f, 0f,
@@ -345,21 +535,20 @@ internal class SpotifyMiniPlayerGlass {
                 } else canvas.drawPath(path, glowPaint)
             canvas.restoreToCount(glowSave)
             // View RenderNodes are positioned in their parent's coordinates.
-            (source.parent as? View ?: source).getLocationInWindow(sourceLocation)
-            player.getLocationInWindow(targetLocation)
-            val recording = node.beginRecording(w + pad * 2, h + pad * 2)
-            recording.drawColor(0xFF121212.toInt())
-            if (SpotifyBackdropSampling.transform(source.parent as? View ?: source,
-                    player, sourceTransform, targetTransform)) {
-                recording.translate(pad.toFloat(), pad.toFloat())
-                recording.concat(sourceTransform)
-            } else {
-                recording.translate((sourceLocation[0] - targetLocation[0] + pad).toFloat(),
-                    (sourceLocation[1] - targetLocation[1] + pad).toFloat())
+            val transform = updateTransform(source,player)
+            if (!node.hasDisplayList() || recordedSource !== sourceNode || recordedWidth != w ||
+                recordedHeight != h || recordedPad != pad || recordedTransform != transform) {
+                val recording = node.beginRecording(w + pad * 2, h + pad * 2)
+                try {
+                    recording.drawColor(0xFF121212.toInt())
+                    recording.translate(pad.toFloat(),pad.toFloat())
+                    recording.concat(transform)
+                    recording.drawRenderNode(sourceNode)
+                } finally { node.endRecording() }
+                node.setPosition(0,0,w + pad * 2,h + pad * 2)
+                recordedSource=sourceNode;recordedWidth=w;recordedHeight=h;recordedPad=pad
+                recordedTransform.set(transform)
             }
-            recording.drawRenderNode(sourceNode)
-            node.endRecording()
-            node.setPosition(0, 0, w + pad * 2, h + pad * 2)
             val flowEnabled = config.postureEffectsEnabled && config.liquidGlassEnabled && !config.solidBarEnabled
             io.github.offlineglass.rendering.PostureGlass.track(player, flowEnabled)
             io.github.offlineglass.rendering.LiquidMotion.configure(player,
@@ -372,11 +561,11 @@ internal class SpotifyMiniPlayerGlass {
             val poseChanged = (kotlin.math.abs(pose[0] - appliedFlowX) > 0.0005f ||
                 kotlin.math.abs(pose[1] - appliedFlowY) > 0.0005f)
             if (key != effectKey || poseChanged || motionChanged) {
-                if (cachedBlurEffect == null || cachedBlurKey != blur) {
-                    cachedBlurEffect = SpotifyBackdropSampling.effect(blur)
+                if (cachedBlurKey != blur) {
+                    cachedBlurEffect = if (blur > 0f || config.liquidGlassEnabled) SpotifyBackdropSampling.effect(blur) else null
                     cachedBlurKey = blur
                 }
-                var effect = requireNotNull(cachedBlurEffect)
+                var effect = cachedBlurEffect.takeIf { blur > 0f || config.liquidGlassEnabled }
                 if (config.liquidGlassEnabled) {
                     // Keep source artwork fixed; only the shader's sample field flows.
                     shader.setFloatUniform("postureTilt", 0f, 0f)
@@ -398,8 +587,8 @@ internal class SpotifyMiniPlayerGlass {
                     shader.setFloatUniform("refractionHeight", minOf(24f * density, h * 0.45f))
                     shader.setFloatUniform("refractionAmount", -24f * density * config.refractionScale)
                     shader.setFloatUniform("depthEffect", 0f)
-                    effect = RenderEffect.createChainEffect(
-                        RenderEffect.createRuntimeShaderEffect(shader, "content"), effect)
+                    val lensEffect = RenderEffect.createRuntimeShaderEffect(shader, "content")
+                    effect = effect?.let { RenderEffect.createChainEffect(lensEffect, it) } ?: lensEffect
                 }
                 node.setRenderEffect(effect)
                 effectKey = key
@@ -418,7 +607,7 @@ internal class SpotifyMiniPlayerGlass {
             canvas.drawPath(path,surfacePaint)
             progressFill.draw(canvas, rect, path, opacity, density)
             val highlightSave = if (opacity == 255) canvas.save() else canvas.saveLayerAlpha(rect, opacity)
-            host.get()?.drawAccessoryPanelHighlight(canvas, rect, radius, path)
+            if (config.outlineEnabled) host.get()?.drawAccessoryPanelHighlight(canvas, rect, radius, path)
             canvas.restoreToCount(highlightSave)
         }
         override fun setAlpha(alpha: Int) { opacity = alpha.coerceIn(0, 255); invalidateSelf() }

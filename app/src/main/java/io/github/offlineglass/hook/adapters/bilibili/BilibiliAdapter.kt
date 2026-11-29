@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.NavigationCandidate
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AdapterNavigationSearch
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.TargetAdapter
@@ -76,27 +77,27 @@ internal object BilibiliAdapter : TargetAdapter {
         twoTabCompoundWidth(config, 5, density, height, tabRowWidth)
     override val usesNavigationOpticalMix = true
     override val persistentNavigationOpticalMix = true
-    override fun barLayout(config: io.github.offlineglass.config.GlassConfig, width: Int,
-        height: Int, density: Float, slots: Int): io.github.offlineglass.hook.adapters.AdapterBarLayout? {
-        if (config.bilibiliTopBar && config.bilibiliDetachedSearch && slots == 5 &&
-            config.hiddenMask and 31 != 0 && height > 0 && width > height + 12f * density) {
-            val navigation = (0 until slots).filter { config.hiddenMask and (1 shl it) == 0 }
-            if (navigation.isEmpty()) return null
-            val actionLeft = width - height.toFloat()
-            return io.github.offlineglass.hook.adapters.AdapterBarLayout(
-                mainWidth = actionLeft - 12f * density, actionLeft = actionLeft,
-                actionSize = height.toFloat(), actionIndex = SEARCH_INDEX, navigationIndices = navigation,
-            )
-        }
-        if (!config.detachedPublish || slots != 5 || config.hiddenMask and 4 != 0 ||
-            height <= 0 || width <= height + 12f * density) return null
-        val navigation = listOf(0, 1, 3, 4).filter { config.hiddenMask and (1 shl it) == 0 }
+    private fun detachedActionIndex(config: GlassConfig): Int? = when {
+        config.bilibiliTopBar && config.bilibiliDetachedSearch && config.hiddenMask and 31 != 0 -> SEARCH_INDEX
+        config.detachedPublish && config.hiddenMask and (1 shl PUBLISH_INDEX) == 0 -> PUBLISH_INDEX
+        else -> null
+    }
+
+    private fun navigationMask(config: GlassConfig, action: Int): Int =
+        31 and config.hiddenMask.inv() and (1 shl action).inv()
+
+    override fun barLayout(config: GlassConfig, width: Int, height: Int, density: Float,
+        slots: Int): AdapterBarLayout? {
+        if (slots != 5 || height <= 0 || width <= height + 12f * density) return null
+        val action = detachedActionIndex(config) ?: return null
+        val mask = navigationMask(config, action)
+        val navigation = (0 until slots).filter { mask and (1 shl it) != 0 }
         if (navigation.isEmpty()) return null
         val actionLeft = width - height.toFloat()
-        return io.github.offlineglass.hook.adapters.AdapterBarLayout(
+        return AdapterBarLayout(
             mainWidth = actionLeft - 12f * density, actionLeft = actionLeft,
-            actionSize = height.toFloat(), actionIndex = PUBLISH_INDEX, navigationIndices = navigation,
-            actionFillColor = accentColor,
+            actionSize = height.toFloat(), actionIndex = action, navigationIndices = navigation,
+            actionFillColor = if (action == PUBLISH_INDEX) accentColor else null,
         )
     }
     override val ownsNavigationDrawing = true

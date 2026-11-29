@@ -41,12 +41,25 @@ import kotlin.math.roundToInt
  * This controller never writes page height, video geometry or bottom-control margins.
  */
 internal object DouyinTopBar {
+    const val SEARCH_INDEX = 5
+    private val bottomHosts = WeakHashMap<View, WeakReference<GlassHostLayout>>()
+    fun observeBottomHost(host: GlassHostLayout) {
+        val root = host.rootView
+        if (bottomHosts[root]?.get() !== host) bottomHosts[root] = WeakReference(host)
+    }
+    private fun searchSession(root: View): Session? =
+        sessions.values.asSequence().mapNotNull { it.get() }
+            .singleOrNull { it.row.rootView === root && it.canOpenSearch() }
+
+    fun openSearch(root: View): Boolean = searchSession(root)?.tap(2, 0) == true
     private val main = Handler(Looper.getMainLooper())
     private val observed = WeakHashMap<View, Boolean>()
-    private val claimedAlpha = WeakHashMap<View, Float>()
+    private val recoveryAt = WeakHashMap<View, Long>()
+    private var installed = false
     private val sessions = WeakHashMap<View, WeakReference<Session>>()
 
     fun install(loader: ClassLoader) {
+        if (installed) return
         runCatching {
             val type = Class.forName("com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar", false, loader)
             // Constructor chaining may report the same row twice. Observe it once;
@@ -54,22 +67,47 @@ internal object DouyinTopBar {
             XposedBridge.hookAllConstructors(type, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val row = param.thisObject as? ViewGroup ?: return
-                    if (observed.put(row, true) == true) return
-                    val config = HookConfigReader.read(row.context, row.context.packageName)
-                    if (config.enabled && config.douyinTopBar) {
-                        claimedAlpha[row] = row.alpha
-                        row.alpha = 0f
-                    }
-                    row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                        override fun onViewAttachedToWindow(v: View) { attach(row) }
-                        override fun onViewDetachedFromWindow(v: View) {
-                            sessions.remove(row)?.get()?.stop()
-                        }
-                    })
-                    row.post { attach(row) }
+                    observe(row)
                 }
             })
+            installed = true
         }.onFailure { android.util.Log.w("OfflineGlassDouyin", "top bar binding unavailable; native retained", it) }
+    }
+
+    private fun observe(row: ViewGroup) {
+        if (observed.put(row, true) != true) {
+            row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) { row.post { attach(row) } }
+                override fun onViewDetachedFromWindow(v: View) {
+                    sessions.remove(row)?.get()?.stop()
+                }
+            })
+        }
+        if (row.isAttachedToWindow) row.post { attach(row) }
+    }
+
+    fun recoverAttachedRow(root: View) {
+        val now = SystemClock.uptimeMillis()
+        if (now - (recoveryAt[root] ?: -2_000L) < 2_000L) return
+        recoveryAt[root] = now
+        if (sessions.keys.any { it.rootView === root && it.isAttachedToWindow }) return
+        val queue = ArrayDeque<Pair<View, Int>>()
+        queue.add(root to 0)
+        val rows = ArrayList<ViewGroup>(2)
+        var remaining = 240
+        while (queue.isNotEmpty() && remaining-- > 0) {
+            val (view, depth) = queue.removeFirst()
+            if (view !is ViewGroup || !view.isShown || view is AdapterOwnedOverlay) continue
+            if (view.javaClass.name == "com.ss.android.ugc.aweme.homepage.tab.top.ui.titlebar.MainTitleBar") {
+                rows.add(view)
+                continue
+            }
+            if (depth >= 16 || view.width == 0 || view.height == 0) continue
+            val location = IntArray(2).also(view::getLocationInWindow)
+            if (location[1] > root.height / 3) continue
+            for (index in 0 until view.childCount) queue.add(view.getChildAt(index) to (depth + 1))
+        }
+        if (queue.isEmpty()) rows.singleOrNull()?.let(::observe)
     }
 
     private fun attach(row: ViewGroup) {
@@ -81,6 +119,8 @@ internal object DouyinTopBar {
         }
         val activity = context as? Activity ?: return
         val content = activity.findViewById<View>(android.R.id.content) as? FrameLayout ?: return
+        DouyinCommentLayoutHooks.markHome(row.rootView)
+        if (HookConfigReader.startupSnapshot(row.context.packageName)?.enabled != true) return
         Session(row, content).also { sessions[row] = WeakReference(it); it.start() }
     }
 
@@ -91,7 +131,7 @@ internal object DouyinTopBar {
     private class Session(val row: ViewGroup, val content: FrameLayout) : ViewTreeObserver.OnPreDrawListener {
         val overlay = Overlay(row.context).apply { clipChildren = false; clipToPadding = false }
         private val inputs = WeakHashMap<View, Input>()
-        private val originalAlpha = claimedAlpha.remove(row) ?: row.alpha
+        private val originalAlpha = row.alpha
         private val originalAccessibility = row.importantForAccessibility
         private val tabs = ArrayList<Tab>()
         private var shown = emptyList<Tab>()
@@ -100,6 +140,8 @@ internal object DouyinTopBar {
         private val captions = HashMap<String, String>()
         private var binding: DouyinTopBarBinding? = null
         private var bindingReady = false
+        var hideTopSearch = false
+            private set
         private var lastError: String? = null
         private var lastBindingReport: String? = null
         private var bindingReports = 0
@@ -164,7 +206,7 @@ internal object DouyinTopBar {
                 active = false; bindingReady = false
                 overlay.visibility = View.INVISIBLE; closeMenu(); restore(); return
             }
-            suppress()
+            if (suppressed) suppress()
             // Alpha of the row itself is ours; all ancestor visibility/alpha remains native.
             var ancestor = row.parent as? View
             var parentAlpha = 1f
@@ -197,6 +239,7 @@ internal object DouyinTopBar {
                 return
             }
             selectTabs(now)
+            suppress()
             bindingReady = true
             if (hosts.isEmpty()) {
                 for (role in 0..2) {
@@ -233,7 +276,12 @@ internal object DouyinTopBar {
                 d, 14f * row.resources.displayMetrics.scaledDensity)
             val pill = minOf((channelSizing?.desiredWidth ?: visual.slots()*42*d).roundToInt(),
                 content.width - 2*size - 4*gap).coerceAtLeast(h)
-            val total = pill + 2*gap + 2*size
+            val bottom = bottomHosts[row.rootView]?.get()
+            val action = bottom?.takeIf { it.isShown && it.alpha > .01f }
+                ?.animatedNavigationLayout()?.actionIndex
+            hideTopSearch = action == SEARCH_INDEX || action == 2
+            hosts[2].visibility = if (hideTopSearch) View.GONE else View.VISIBLE
+            val total = if (hideTopSearch) pill + gap + size else pill + 2*gap + 2*size
             val x = ((content.width-total)/2).coerceAtLeast(0)
             val y = rowPos[1]-contentPos[1]+(row.height-h)/2
             place(hosts[0], x, y+(h-size)/2, size, size)
@@ -321,6 +369,8 @@ internal object DouyinTopBar {
             }
             inputs.clear(); suppressed = false
         }
+
+        fun canOpenSearch(): Boolean = active && bindingReady && right?.isAttachedToWindow == true
 
         fun tap(role: Int, index: Int): Boolean {
             if (!active || !bindingReady) return false
@@ -531,8 +581,8 @@ internal object DouyinTopBar {
             override fun setNativeBarTouchable(view: View?, touchable: Boolean) = true
             override fun suppressRedrawnSource() = false
             override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int) = if (role == 1) session.selectedIndex() else 0
-            override fun hostPageAllowsNavigation(host: GlassHostLayout, root: View?) = session.active
-            override fun pauseBackdropWork(host: View) = !session.active
+            override fun hostPageAllowsNavigation(host: GlassHostLayout, root: View?) = session.active && (role != 2 || !session.hideTopSearch)
+            override fun pauseBackdropWork(host: View) = !session.active || (role == 2 && session.hideTopSearch)
             override fun drawsNavigationContent() = role != 3
             override fun allowsHostTouch() = role != 3
             override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int) = session.tap(role, index)

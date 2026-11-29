@@ -14,7 +14,7 @@ import io.github.offlineglass.hook.compat.XposedHelpers
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
-/** Each native page owns its status material; window policy is shared by those owners. */
+/** The launcher status gradient owns window policy only while native chat is hidden. */
 internal object WeChatStatusGradientSurface {
     private class Surface(window: Window) {
         val window = WeakReference(window)
@@ -29,6 +29,7 @@ internal object WeChatStatusGradientSurface {
     private val windows = WeakHashMap<Window, Surface>()
     private val roots = WeakHashMap<View, Surface>()
     private val nativeStatusOwners = WeakHashMap<View, Surface>()
+    private val embeddedChats = WeakHashMap<Window, WeakHashMap<View, Unit>>()
     private var writing = false
     private val layoutFlags = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
 
@@ -38,6 +39,37 @@ internal object WeChatStatusGradientSurface {
             ?.let(root.resources::getDimensionPixelSize) ?: 0
 
     fun install(loader: ClassLoader) {
+        val chatHost = XposedHelpers.findClass("com.tencent.mm.ui.tools.TestTimeForChatting", loader)
+        XposedBridge.hookAllConstructors(chatHost, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val chat = param.thisObject as? View ?: return
+                chat.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    private var window: WeakReference<Window>? = null
+
+                    override fun onViewAttachedToWindow(view: View) {
+                        val host = windowOf(view)?.takeIf { it.peekDecorView() === view.rootView } ?: return
+                        window = WeakReference(host)
+                        embeddedChats.getOrPut(host) { WeakHashMap() }[view] = Unit
+                        releaseForNativeChat(host, view)
+                    }
+
+                    override fun onViewDetachedFromWindow(view: View) {
+                        val host = window?.get() ?: return
+                        embeddedChats[host]?.remove(view)
+                        window = null
+                    }
+                })
+            }
+        })
+        XposedBridge.hookAllMethods(View::class.java, "setVisibility", object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (!chatHost.isInstance(param.thisObject)) return
+                val chat = param.thisObject as View
+                if (!chat.isAttachedToWindow || chat.visibility != View.VISIBLE) return
+                val host = windowOf(chat) ?: return
+                if (embeddedChats[host]?.containsKey(chat) == true) releaseForNativeChat(host, chat)
+            }
+        })
         val type = XposedHelpers.findClass("com.android.internal.policy.PhoneWindow", loader)
         XposedBridge.hookAllMethods(type, "setStatusBarColor", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -77,10 +109,33 @@ internal object WeChatStatusGradientSurface {
         })
     }
 
+    private fun windowOf(view: View): Window? {
+        var context = view.context
+        while (context is ContextWrapper && context !is Activity) {
+            val base = context.baseContext
+            if (base === context) return null
+            context = base
+        }
+        return (context as? Activity)?.window
+    }
+
+    private fun releaseForNativeChat(window: Window, chat: View) {
+        if (!chat.isShown) return
+        val surface = windows[window] ?: return
+        surface.drawings.keys.toList().forEach(::hide)
+        // Dispatch the restored status insets before the embedded layout draws.
+        window.decorView.requestApplyInsets()
+    }
+
     fun show(container: View, gradient: Drawable, host: View) {
-        var context = container.context
-        while (context is ContextWrapper && context !is Activity) context = context.baseContext
-        val window = (context as? Activity)?.window ?: return
+        val window = windowOf(container) ?: return
+        // The launcher can still be shown underneath the native chat during a
+        // slide transition. Its window-wide policy must yield to that chat.
+        val chat = embeddedChats[window]?.keys?.firstOrNull { it.isShown }
+        if (chat != null) {
+            releaseForNativeChat(window, chat)
+            return
+        }
         val decor = window.decorView
         val height = statusHeight(decor)
         if (height <= 0) return
@@ -117,9 +172,6 @@ internal object WeChatStatusGradientSurface {
         if (surface.drawings[host] !== gradient) {
             surface.drawings[host]?.let(host.overlay::remove)
             surface.drawings[host] = gradient
-            // Native TestTimeForChatting/SwipeBackLayout can use either legacy
-            // animation matrices or offsets. A page-local overlay inherits both
-            // automatically, without guessing/sampling animation progress.
             host.overlay.add(gradient)
         }
         val bounds = gradient.bounds
@@ -132,8 +184,6 @@ internal object WeChatStatusGradientSurface {
         val window = surface.window.get()
         val decor = surface.decor.get()
         surface.drawings.remove(root)?.let(root.overlay::remove)
-        // Home and chat may be simultaneously visible during entry/back swipe.
-        // Releasing one page must not remove the other's native status policy.
         if (surface.drawings.isNotEmpty()) return
         if (window != null) {
             windows.remove(window)

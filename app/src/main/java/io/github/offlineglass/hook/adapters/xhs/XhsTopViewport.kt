@@ -2,11 +2,14 @@ package io.github.offlineglass.hook.adapters.xhs
 
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 
 /** Owns only the native home feed's old header reservation, never the controls. */
 internal class XhsTopViewport {
-    private val layouts = LinkedHashMap<View, ViewGroup.LayoutParams>()
+    private data class Layout(
+        val params: ViewGroup.MarginLayoutParams, val margin: Int,
+        val fields: Constraints?, val top: Int?, val below: Int?,
+    )
+    private val layouts = LinkedHashMap<View, Layout>()
     private data class Padding(val top: Int, val clip: Boolean)
     private val padding = LinkedHashMap<ViewGroup, Padding>()
     private var targets = emptyList<View>()
@@ -35,21 +38,20 @@ internal class XhsTopViewport {
     fun update(headerBottom: Int) {
         for (view in targets) {
             val lp = view.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
-            if (!layouts.containsKey(view)) {
-                val copy = runCatching {
-                    lp.javaClass.getConstructor(ViewGroup.LayoutParams::class.java).newInstance(lp) as ViewGroup.LayoutParams
-                }.getOrNull() ?: if (lp is FrameLayout.LayoutParams) FrameLayout.LayoutParams(lp) else null
-                if (copy == null) continue
-                layouts[view] = copy
-            }
-            var changed = false
-            if (lp.topMargin != 0) { lp.topMargin = 0; changed = true }
             // CoordinatorLayout lives inside SmoothExploreView's ConstraintLayout.
             val type = lp.javaClass
             if (!constraints.containsKey(type)) constraints[type] = runCatching {
                 Constraints(type.getField("topToTop"), type.getField("topToBottom"))
             }.getOrNull()
-            constraints[type]?.let { fields ->
+            val fields = constraints[type]
+            if (fields == null && view.javaClass.name == "androidx.coordinatorlayout.widget.CoordinatorLayout") continue
+            if (layouts[view]?.params !== lp) {
+                // The generic LayoutParams copy constructor loses native constraint anchors.
+                layouts[view] = Layout(lp, lp.topMargin, fields, fields?.top?.getInt(lp), fields?.below?.getInt(lp))
+            }
+            var changed = false
+            if (lp.topMargin != 0) { lp.topMargin = 0; changed = true }
+            fields?.let {
                 if (fields.top.getInt(lp) != 0) { fields.top.setInt(lp, 0); changed = true }
                 if (fields.below.getInt(lp) != -1) { fields.below.setInt(lp, -1); changed = true }
             }
@@ -63,7 +65,17 @@ internal class XhsTopViewport {
         }
     }
     fun restore() {
-        layouts.forEach { (v, lp) -> v.layoutParams = lp }; layouts.clear()
+        layouts.forEach { (view, saved) ->
+            val params = saved.params
+            if (view.layoutParams !== params) return@forEach
+            if (params.topMargin == 0) params.topMargin = saved.margin
+            saved.fields?.let {
+                if (it.top.getInt(params) == 0 && saved.top != null) it.top.setInt(params, saved.top)
+                if (it.below.getInt(params) == -1 && saved.below != null) it.below.setInt(params, saved.below)
+            }
+            view.layoutParams = params
+        }
+        layouts.clear()
         padding.forEach { (v, p) -> v.setPadding(v.paddingLeft, p.top, v.paddingRight, v.paddingBottom); v.clipToPadding = p.clip }
         padding.clear()
     }

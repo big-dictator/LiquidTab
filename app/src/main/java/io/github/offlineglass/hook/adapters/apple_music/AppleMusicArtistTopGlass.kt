@@ -37,8 +37,9 @@ internal class AppleMusicArtistTopGlass(
     private val point = IntArray(2)
     private val bar = IntArray(2)
     private val suppressed = mutableSetOf<View>()
+    private val suspendedBlur = mutableMapOf<View, NativeBlur>()
 
-    fun suppressGroupedNativeBackdrop(owner: View, anchor: Anchor?) {
+    fun suppressGroupedNativeBackdrop(owner: View, anchor: Anchor?, suspendSampling: Boolean = false) {
         if (anchor == null) return
         val native = nativeViews(owner).singleOrNull { view ->
             view.getLocationOnScreen(point)
@@ -49,7 +50,7 @@ internal class AppleMusicArtistTopGlass(
         if (suppressionHooks.add(draw)) XposedBridge.hookMethod(draw, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val toolbar = suppressedDraws[param.thisObject] ?: return
-                if (toolbar.bottom.config.enabled && toolbar.bottom.config.liquidGlassEnabled) {
+                if (toolbar.bottom.config.enabled) {
                     param.result = null
                 }
             }
@@ -57,6 +58,14 @@ internal class AppleMusicArtistTopGlass(
         if (suppressed.add(native)) {
             suppressedDraws[native] = this
             native.invalidate()
+        }
+        if (suspendSampling && native !in suspendedBlur) {
+            nativeBlur(native)?.let { blur ->
+                installAutoUpdateGuard(blur)
+                suspendedBlur[native] = blur
+                suspendedControllers[blur.controller] = this
+                blur.autoUpdate.invoke(blur.controller, false)
+            }
         }
     }
     data class Anchor(val bounds: Rect, val placement: AppleMusicArtistCompose.Placement?,
@@ -66,10 +75,12 @@ internal class AppleMusicArtistTopGlass(
     fun pressBack(x: Float, y: Float) = items[Role.BACK]?.press(x, y)
     fun releasePress(delay: Long) { items[Role.BACK]?.releasePress(delay) }
 
-    fun bind(owner: View, content: ViewGroup, anchors: Map<Role, Anchor>): Set<Role> {
+    fun bind(owner: View, content: ViewGroup, anchors: Map<Role, Anchor>,
+        composedRoles: Set<Role> = emptySet()): Set<Role> {
         val views = nativeViews(owner)
         val next = LinkedHashMap<Role, Button>()
         for ((role, anchor) in anchors) {
+            if (role in composedRoles) continue
             val native = views.singleOrNull { view ->
                 view.getLocationOnScreen(point)
                 abs(point[0] + view.width / 2 - anchor.bounds.centerX()) <= 3 &&
@@ -99,7 +110,7 @@ internal class AppleMusicArtistTopGlass(
         }
         for ((role, previous) in items) {
             if (role in next) continue
-            if (previous.view.isAttachedToWindow && previous.scene.isAttachedToWindow &&
+            if (role !in composedRoles && previous.view.isAttachedToWindow && previous.scene.isAttachedToWindow &&
                 generateSequence(previous.view as View) { it.parent as? View }.any { it === owner }) {
                 next[role] = previous
             } else previous.close()
@@ -128,7 +139,7 @@ internal class AppleMusicArtistTopGlass(
             val leftDelta = if (rightOfScreen) bar[0] - point[0]
                 else bar[0] + bottom.width - (point[0] + left.view.width)
             left.move(leftDelta + left.appliedOffset)
-        } else if (curator() && left != null && bottom.width > 0 && bottom.isShown) {
+        } else if ((curator() || albumDetail()) && left != null && bottom.width > 0 && bottom.isShown) {
             left.view.getLocationOnScreen(point)
             val start = if (left.view.layoutDirection == View.LAYOUT_DIRECTION_RTL)
                 bar[0] + bottom.width - point[0] - left.view.width else bar[0] - point[0]
@@ -147,6 +158,13 @@ internal class AppleMusicArtistTopGlass(
             view.invalidate()
         }
         suppressed.clear()
+        for (blur in suspendedBlur.values) {
+            if (suspendedControllers[blur.controller] === this) {
+                suspendedControllers.remove(blur.controller)
+                runCatching { blur.autoUpdate.invoke(blur.controller, true) }
+            }
+        }
+        suspendedBlur.clear()
         items.values.forEach(Button::close)
         items = emptyMap()
     }
@@ -174,6 +192,18 @@ internal class AppleMusicArtistTopGlass(
     private fun id(name: String) = bottom.resources.getIdentifier(name, "id", targetSpec.packageName)
 
     private data class NativeBlur(val scene: View, val controller: Any, val autoUpdate: Method)
+
+    private fun installAutoUpdateGuard(blur: NativeBlur) {
+        val update = blur.controller.javaClass.getMethod(blur.autoUpdate.name, Boolean::class.javaPrimitiveType)
+        if (update in autoUpdateHooks) return
+        XposedBridge.hookMethod(update, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (controllers[param.thisObject]?.enabled == true ||
+                    suspendedControllers[param.thisObject]?.bottom?.config?.enabled == true) param.args[0] = false
+            }
+        })
+        autoUpdateHooks += update
+    }
 
     private fun nativeBlur(view: FrameLayout): NativeBlur? = runCatching {
         view.javaClass.declaredFields.mapNotNull { field ->
@@ -216,8 +246,8 @@ internal class AppleMusicArtistTopGlass(
         private var lastConfig: GlassConfig? = null
         private var lastDark: Boolean? = null
         private var material = TopBarMaterialPolicy(TopBarRole.ACTION, iconOnly = true, selectedAccent = false)
-        private val enabled get() = panel?.isAttachedToWindow == true && view.isShown &&
-            bottom.config.enabled && bottom.config.liquidGlassEnabled
+        val enabled get() = panel?.isAttachedToWindow == true && view.isShown &&
+            bottom.config.enabled
         private val ownsFace = {
             enabled && panel?.let { it.width == view.width && it.height == view.height && it.width > 0 } == true
         }
@@ -310,12 +340,7 @@ internal class AppleMusicArtistTopGlass(
             }
             panel = createPanel()
             bound[view] = this
-            val update = blur.controller.javaClass.getMethod(blur.autoUpdate.name, Boolean::class.javaPrimitiveType)
-            if (autoUpdateHooks.add(update)) XposedBridge.hookMethod(update, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (controllers[param.thisObject]?.enabled == true) param.args[0] = false
-                }
-            })
+            installAutoUpdateGuard(blur)
             controllers[blur.controller] = this
             blur.autoUpdate.invoke(blur.controller, false)
             ambient.attach()
@@ -420,6 +445,7 @@ internal class AppleMusicArtistTopGlass(
     companion object {
         private val autoUpdateHooks = HashSet<Method>()
         private val controllers = WeakHashMap<Any, AppleMusicArtistTopGlass.Button>()
+        private val suspendedControllers = WeakHashMap<Any, AppleMusicArtistTopGlass>()
         private val suppressionHooks = HashSet<Method>()
         private val suppressedDraws = WeakHashMap<Any, AppleMusicArtistTopGlass>()
         private val drawHooks = HashSet<Method>()

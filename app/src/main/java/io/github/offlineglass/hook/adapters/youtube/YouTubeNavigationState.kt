@@ -23,6 +23,7 @@ import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.AppVideoBackdrop
 import io.github.offlineglass.hook.adapters.localizeNavigationLabel
+import io.github.offlineglass.hook.navigation.FeedCollapsePage
 import kotlin.math.min
 import java.util.WeakHashMap
 
@@ -119,6 +120,9 @@ internal class YouTubeNavigationState(
     }
 
     override fun isNavigationEntryAvailable(index: Int): Boolean = bindPivot()?.entry(index) != null
+
+    override fun feedCollapsePage(host: GlassHostLayout): FeedCollapsePage? =
+        if (bindPivot()?.selected() == 0 && canDrawNavigation()) HOME_COLLAPSE_PAGE else null
 
     override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int =
         bindPivot(source)?.selected() ?: host.adapterSelectedIndex
@@ -236,24 +240,30 @@ internal class YouTubeNavigationState(
         val binding = bindPivot()
         val scale = frame.iconScale * frame.extraScale
         frame.enabledIndices.forEachIndexed { visual, index ->
-            val cx = 4f * frame.density + (visual + .5f) * frame.slotWidth
+            val cx = 4f * frame.density + (visual + .5f) * frame.artworkSlotWidth
             val cy = frame.height / 2f
-            val optical = tabsRenderer.opticalSelected ?: if (host.drawingNavigationForIndicatorOptics)
-                host.isNavigationSlotInsideIndicator(cx, cy) else null
-            val drawn = binding != null && tabsRenderer.drawSlot(canvas, binding,
-                index, cx, cy, scale, host.config, optical, frame.darkGlass,
-                frame.iconOnly, frame::localizeNavigationLabel)
-            if (!drawn) {
-                val iconY = if (frame.iconOnly) cy else cy - 8f * frame.density
-                drawFallbackGlyph(canvas, index, cx, iconY, 44f * frame.density * scale, frame.darkGlass)
-                if (!frame.iconOnly) {
-                    val paint = badgePaint.apply {
-                        color = if (frame.darkGlass) android.graphics.Color.WHITE else android.graphics.Color.BLACK
-                        style = Paint.Style.FILL; textAlign = Paint.Align.CENTER
-                        textSize = frame.textSize * frame.scaledDensity
+            frame.drawFeedArtwork(canvas, visual, index, cx) {
+                val caption = if (frame.iconOnly) 0f else frame.labelFraction(index)
+                val optical = tabsRenderer.opticalSelected ?: if (host.drawingNavigationForIndicatorOptics) {
+                    if (frame.feedCollapseActive) index == frame.selectedIndex
+                    else host.isNavigationSlotInsideIndicator(cx, cy)
+                } else null
+                val drawn = binding != null && tabsRenderer.drawSlot(canvas, binding,
+                    index, cx, cy, scale, host.config, optical, frame.darkGlass,
+                    frame.iconOnly, frame::localizeNavigationLabel, caption)
+                if (!drawn) {
+                    val iconY = cy - 8f * frame.density * caption
+                    drawFallbackGlyph(canvas, index, cx, iconY, 44f * frame.density * scale, frame.darkGlass)
+                    if (caption > 0f) {
+                        val paint = badgePaint.apply {
+                            color = if (frame.darkGlass) android.graphics.Color.WHITE else android.graphics.Color.BLACK
+                            style = Paint.Style.FILL; textAlign = Paint.Align.CENTER
+                            textSize = frame.textSize * frame.scaledDensity
+                            alpha = (255f * caption).toInt()
+                        }
+                        canvas.drawText(frame.localizeNavigationLabel(listOf("首页", "Shorts", "发布", "订阅", "我").getOrElse(index) { "" }),
+                            cx, cy + 19f * frame.density, paint)
                     }
-                    canvas.drawText(frame.localizeNavigationLabel(listOf("首页", "Shorts", "发布", "订阅", "我").getOrElse(index) { "" }),
-                        cx, cy + 19f * frame.density, paint)
                 }
             }
         }
@@ -284,10 +294,9 @@ internal class YouTubeNavigationState(
     override fun drawAppBadgeOverlay(canvas: Canvas, host: View, contentScale: Float) {
         if (!canDrawNavigation()) return
         if (!isNavigationEntryAvailable(2)) return
-        val action = YouTubeAdapter.barLayout(this.host.config, host.width, host.height,
-            host.resources.displayMetrics.density, 5) ?: return
+        val action = this.host.animatedNavigationLayout()?.takeIf { it.actionIndex == 2 && it.actionSize > 0f } ?: return
         drawPublishGlyph(canvas, action.actionLeft + action.actionSize / 2f,
-            host.height / 2f, action.actionSize, false)
+            action.actionCenterY(host.height.toFloat()), action.actionSize, false)
     }
 
     private fun drawPublishGlyph(canvas: Canvas, cx: Float, cy: Float, box: Float, dark: Boolean) {
@@ -491,7 +500,7 @@ internal class YouTubeNavigationState(
         val sourceWidth = bitmap.width.toFloat()
         val sourceHeight = bitmap.height.toFloat()
         val nativeSlotWidth = sourceWidth / frame.slotCount.coerceAtLeast(1)
-        val slotWidth = frame.slotWidth
+        val slotWidth = frame.artworkSlotWidth
         val pad = 4f * frame.density
         for ((visualIndex, index) in frame.enabledIndices.withIndex()) {
             val badge = badgeRects.getOrNull(index) ?: continue
@@ -503,14 +512,15 @@ internal class YouTubeNavigationState(
             val left = pad + visualIndex * slotWidth
             val right = left + slotWidth
             val centerX = (left + right) / 2f
-            canvas.save()
+            val savedSlot = frame.beginFeedArtwork(canvas, visualIndex, index, centerX)
+            if (savedSlot < 0) continue
             canvas.clipRect(left, 0f, right, frame.height.toFloat())
             canvas.scale(frame.extraScale, frame.extraScale, centerX, frame.height / 2f)
             canvas.translate(dx, dy)
             canvas.scale(scale, scale)
             val src = Rect(badge.left.toInt(), badge.top.toInt(), badge.right.toInt(), badge.bottom.toInt())
             canvas.drawBitmap(bitmap, src, badge, badgePaint)
-            canvas.restore()
+            canvas.restoreToCount(savedSlot)
         }
     }
 
@@ -661,6 +671,7 @@ internal class YouTubeNavigationState(
     }
 
     private companion object {
+        val HOME_COLLAPSE_PAGE = FeedCollapsePage(0)
         const val SHORTS_SCAN_INTERVAL_MS = 96L
         const val SHORTS_EXIT_GRACE_MS = 800L
         const val SHORTS_PROGRESS_CLASS = "ShortsPlayerProgressPresenter"

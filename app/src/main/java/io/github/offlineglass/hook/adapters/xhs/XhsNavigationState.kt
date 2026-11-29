@@ -9,14 +9,13 @@ import android.view.View
 import android.os.SystemClock
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import io.github.offlineglass.hook.compat.XposedHelpers
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
 
 /** Xiaohongshu's five fixed slots; middle publish action is drawn, not a page label. */
-internal class XhsNavigationState : AppNavigationState {
+internal class XhsNavigationState(host: GlassHostLayout) : AppNavigationState {
     private var lastActionScan = Long.MIN_VALUE
     private var lastListScan = Long.MIN_VALUE
     private val messageLists = java.util.WeakHashMap<ViewGroup, ListPadding>()
@@ -26,14 +25,49 @@ internal class XhsNavigationState : AppNavigationState {
     private val messageViewport = XhsMessageViewport()
     private val homeViewport = XhsHomeViewport()
     private val bottomGradient = XhsBottomGradient()
+    private val renderer = XhsNavigationRenderer()
+    private val feedCollapse = XhsFeedCollapse(renderer, host)
+    private val nativeTabs = XhsBottomTabs()
+
+    override fun confirmCommittedSelection(source: ViewGroup?, slotCount: Int): Int? =
+        if (slotCount == 5) nativeTabs.bind(source)?.selectedPage() else null
+
+    override fun animatedBarLayout(
+        base: io.github.offlineglass.hook.adapters.AdapterBarLayout?, width: Int, height: Int,
+    ) = feedCollapse.layout(base, width, height)
+
+    override fun indicatorHorizontalGeometry(center: Float, width: Float) = feedCollapse.indicator(center, width)
+
+    override fun onNavigationTabSwitched(index: Int, slotCount: Int, now: Long) = feedCollapse.pauseInput()
+
+    override fun onHostDetached() {
+        feedCollapse.detach(reset = false)
+        nativeTabs.clear()
+    }
+
+    override fun onHostWindowFocusChanged(hasFocus: Boolean) {
+        if (!hasFocus) feedCollapse.pauseInput()
+    }
+
+    override fun pageAllowsNavigation(root: View?): Boolean? =
+        if (XhsSidebar.progress(root) > 0f) false else null
+
+    override fun interceptNavigationTouch(host: View, event: android.view.MotionEvent): Boolean? =
+        if (XhsSidebar.progress(host) > 0f) true else feedCollapse.intercept(host, event)
 
     override fun onHostPreDraw(
         host: View, source: ViewGroup?, selected: () -> Int, enabled: Boolean,
         density: Float, barHeightPx: Int, surfaceColor: () -> Int,
     ) {
+        val page = if (enabled) selected() else -1
+        val bar = host as? GlassHostLayout
+        if (bar != null && page >= 0 && page != bar.selectedIndex && bar.config.hiddenMask and (1 shl page) == 0) {
+            bar.invalidate()
+        }
+        feedCollapse.update(host, enabled, page)
         bottomGradient.update(host, enabled)
         if (enabled) homeViewport.update(host.rootView) else homeViewport.restore()
-        if (!enabled || selected() != 3) {
+        if (page != 3) {
             messageViewport.restore()
             restoreListPadding()
             lastListScan = Long.MIN_VALUE
@@ -88,6 +122,8 @@ internal class XhsNavigationState : AppNavigationState {
     }
 
     override fun dispose() {
+        feedCollapse.detach(reset = false)
+        nativeTabs.clear()
         bottomGradient.clear()
         homeViewport.restore()
         messageViewport.restore()
@@ -98,7 +134,6 @@ internal class XhsNavigationState : AppNavigationState {
     private val xhsFloatingActionBaseTranslations = java.util.WeakHashMap<View, Float>()
     private val actionHostPosition = IntArray(2)
     private val actionPosition = IntArray(2)
-    private val renderer = XhsNavigationRenderer()
     private var diagnosticTapGeneration = 0
 
     private fun pagerIndex(view: View): Int? =
@@ -154,14 +189,20 @@ internal class XhsNavigationState : AppNavigationState {
         }, 1800L)
     }
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
-        val tabBar = findTabBar(host, source) ?: return false
-        val getter = TAB_GETTERS.getOrNull(index)?.takeIf { it.isNotEmpty() } ?: return false
-        val target = runCatching { XposedHelpers.callMethod(tabBar, getter) as? View }.getOrNull()
-            ?: return false
+        if (XhsSidebar.progress(host) > 0f) return false
+        val tabs = nativeTabs.bind(source ?: (host as? ViewGroup)?.getChildAt(0) as? ViewGroup)
+        if (index == XhsSearch.INDEX) {
+            val page = tabs?.selectedPage() ?: (host as? GlassHostLayout)?.selectedIndex
+            XhsSearch.openFromBottomBar(host, page == XhsBottomTabs.STORE)
+            return false
+        }
+        val tabBar = tabs?.bar ?: return false
+        val target = tabs.entry(index) ?: return false
         val pager = if (index != 2 && io.github.offlineglass.BuildConfig.DEBUG && android.os.Trace.isEnabled())
             diagnosticPager(host) else null
         val before = pager?.let(::pagerIndex)
-        val clicked = performClickThroughTab(target, tabBar)
+        val clicked = if (index == 1 && target.parent === tabBar && target.isAttachedToWindow &&
+            target.isEnabled && target.hasOnClickListeners()) target.performClick() else performClickThroughTab(target, tabBar)
         if (clicked && pager != null && before != null) observePagerCommit(pager, index, before)
         if (clicked && index == 2) {
             // Publish opens a native action, not a page. This callback's true
@@ -174,22 +215,6 @@ internal class XhsNavigationState : AppNavigationState {
     override fun onTapSucceeded(requestRefresh: (Long) -> Unit) {
         requestRefresh(0L)
         requestRefresh(SELECTION_SETTLE_MS)
-    }
-    private fun findTabBar(host: View, source: ViewGroup?): ViewGroup? {
-        if (source != null && source.javaClass.name == TAB_BAR_CLASS) return source
-        val root = source ?: (host as? ViewGroup)?.getChildAt(0) as? ViewGroup ?: return null
-        val stack = ArrayDeque<Pair<ViewGroup, Int>>()
-        stack += root to 0
-        while (stack.isNotEmpty()) {
-            val (group, depth) = stack.removeLast()
-            if (group.javaClass.name == TAB_BAR_CLASS) return group
-            if (depth < 5) {
-                for (childIndex in 0 until group.childCount) {
-                    (group.getChildAt(childIndex) as? ViewGroup)?.let { stack += it to (depth + 1) }
-                }
-            }
-        }
-        return null
     }
     private fun performClickThroughTab(target: View, boundary: ViewGroup): Boolean {
         var current: View? = target
@@ -408,10 +433,6 @@ internal class XhsNavigationState : AppNavigationState {
 
     private companion object {
         const val SELECTION_SETTLE_MS = 96L
-        const val TAB_BAR_CLASS = "com.xingin.xhs.homepage.tabbar.TabBarView"
-        val TAB_GETTERS = arrayOf(
-            "getIndexHome", "getIndexStore", "getIndexPost", "getIndexMessage", "getIndexMe",
-        )
         const val SCROLLABLE_PAGER_CLASS = "com.xingin.redview.viewpage.ExploreScrollableViewPager"
     }
 }

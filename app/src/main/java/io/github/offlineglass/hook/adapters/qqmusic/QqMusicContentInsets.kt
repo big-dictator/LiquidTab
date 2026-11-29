@@ -18,6 +18,7 @@ internal class QqMusicContentInsets {
     private val plates = WeakHashMap<View, Int>()
     private var activePage: Int? = null
     private var reservedHeight = 0
+    private var mainPager: ViewGroup? = null
 
     fun update(source: ViewGroup, pageIndex: Int?) {
         if (activePage != pageIndex) restore()
@@ -26,17 +27,21 @@ internal class QqMusicContentInsets {
             return
         }
         activePage = pageIndex
+        val root = source.rootView
+        val pager = mainPager?.takeIf { it.isAttachedToWindow && it.rootView === root }
+            ?: (QqMusicBinding.findEntry(root, "main_desk_fragment_pager") as? ViewGroup ?: return)
+                .also { mainPager = it }
         if (margins.isNotEmpty()) {
+            captureChannelReserves(pager)
             applyInsets()
             return
         }
-        val root = source.rootView
-        val pager = QqMusicBinding.findEntry(root, "main_desk_fragment_pager") as? ViewGroup ?: return
         // The main pager reserve belongs to the old solid navigation on every tab.
         // Internal page corrections below remain specific to Video and Star.
         if (pageIndex != 1 && pageIndex != 3) {
             val params = pager.layoutParams as? ViewGroup.MarginLayoutParams ?: return
             margins.getOrPut(pager) { params.bottomMargin }
+            captureChannelReserves(pager)
             applyInsets()
             return
         }
@@ -85,10 +90,18 @@ internal class QqMusicContentInsets {
             }
         }
         reservedHeight = reserve
+        captureChannelReserves(pager)
         recycler?.let { view ->
             paddings.getOrPut(view) { view.paddingBottom to view.clipToPadding }
         }
         applyInsets()
+    }
+
+    private fun captureChannelReserves(pager: ViewGroup) {
+        for (channel in QqMusicBinding.mainChannelPagers(pager)) {
+            val params = channel.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
+            if (params.bottomMargin > 0) margins.getOrPut(channel) { params.bottomMargin }
+        }
     }
 
     private fun applyInsets() {
@@ -109,6 +122,7 @@ internal class QqMusicContentInsets {
     }
 
     fun restore() {
+        mainPager = null
         plates.forEach { (view, visibility) -> view.visibility = visibility }
         plates.clear()
         activePage = null

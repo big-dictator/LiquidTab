@@ -1,0 +1,17 @@
+{
+  "sourceSha256": "5030b84065cfbacd2db0a92f3af284a9bf71d592c05ba06b9292b7d004849610",
+  "buildReturn": "0x117da3c",
+  "clipNonePool": "0x1ce68",
+  "clipNoneCompare": "0x10317b8",
+  "totalMarginReturn": "0xab4544",
+  "centerYRead": "0x8d85d4",
+  "delegateOffsetRead": "0x16f8580",
+  "positionedFactory": "0x132c7a4",
+  "positionedAllocator": "0x198f638",
+  "positionedTag": "0x1eef31c",
+  "xFullExit": "0xab4b24",
+  "xPackedExit": "0xab4b54",
+  "backgroundReturn": "0xedb4d0",
+  "outerMarginArgument": "0x177a374",
+  "geometry": "measured native outer margin times configured percentage; same margin for left/right/bottom; native parent, cell and hit geometry; no screenshot pixel constants"
+}

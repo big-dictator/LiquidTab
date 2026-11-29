@@ -32,8 +32,6 @@ internal object BottomBarIndicatorStyle {
     fun indicatorCurve(tabCount: Int, pressProgress: Float, activeCurve: Float = CURVE): Float =
         if (tabCount in 1..4) -1.10f + (activeCurve + 1.10f) * pressProgress.coerceIn(0f, 1f)
         else activeCurve
-    const val SPECULAR_WIDTH_DP = 1f
-    const val SPECULAR_MIN_ALPHA = 0.8f
     const val HIDDEN_SPECULAR_GAIN = 0.25f
     const val RESTING_TINT_RETURN_MS = 240L
     // The moving outline is un-clipped and already in final draw coordinates.

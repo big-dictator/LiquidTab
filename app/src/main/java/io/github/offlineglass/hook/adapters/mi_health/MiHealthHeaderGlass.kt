@@ -34,7 +34,8 @@ internal class MiHealthHeaderGlass {
     private var mount: FrameLayout? = null
     private var overlay: FrameLayout? = null
     private val buttons = ArrayList<Button>()
-    private val nativeAlphas = WeakHashMap<View, Float>()
+    private data class NativeVisual(val alpha: Float, val transitionAlpha: Float)
+    private val nativeAlphas = WeakHashMap<View, NativeVisual>()
     private var observer: ViewTreeObserver? = null
     private var beforeDraw: ViewTreeObserver.OnPreDrawListener? = null
     private var touchButton: Button? = null
@@ -55,18 +56,18 @@ internal class MiHealthHeaderGlass {
         selectedPage = page
         this.mineBackdrop = mineBackdrop
         val now = android.os.SystemClock.uptimeMillis()
-        if (pageChanged || now - lastBind >= 600L) {
+        if (pageChanged || controls.any { action -> buttons.none { it.target === action.view && it.page == page } } ||
+            now - lastBind >= 600L) {
             lastBind = now
             val old = buttons.filter { !it.plus && !it.target.isAttachedToWindow }
             old.forEach { it.restore(); overlay?.removeView(it.panel); buttons.remove(it) }
-            val expected = if (page == 3) 2 else 1
             // Roles come from the verified fixed-header binding, not arbitrary screen positions.
-            if (scene != null && controls.size == expected && controls.all { it.view.isShown && it.view.width > 0 && it.view.height > 0 }) {
+            if (controls.isNotEmpty() && controls.all { it.view.isShown && it.view.width > 0 && it.view.height > 0 }) {
                 controls.forEach { action ->
                     val view = action.view
                     val button = buttons.firstOrNull { if (action.plus) it.plus else !it.plus && it.target === view && it.page == page }
                         ?: Button(view, page, scene, main.config, action.plus).also { buttons += it; overlay?.addView(it.panel, FrameLayout.LayoutParams(1, 1)) }
-                    button.target = view; button.page = page; button.scene = scene
+                    button.target = view; button.page = page; button.updateScene(scene)
                     button.suppressOldRing()
                     if (button.config != main.config) { button.config = main.config; button.panel.refreshAdapterDerivedConfig() }
                 }
@@ -109,7 +110,8 @@ internal class MiHealthHeaderGlass {
             buttons.forEach { button ->
                 if (button.active()) {
                     button.suppressOldRing()
-                    if (button.scene?.isDirty == true || button.target.isDirty) button.panel.invalidate()
+                    if (button.scene?.isDirty == true) button.requestBackdropFrame()
+                    else if (button.target.isDirty) button.panel.invalidate()
                 }
             }
             true
@@ -150,7 +152,24 @@ internal class MiHealthHeaderGlass {
         }
     }
 
-    private inner class Button(var target: View, var page: Int, var scene: View?, var config: GlassConfig, val plus: Boolean) {
+    private inner class Button(var target: View, var page: Int, initialScene: View?, var config: GlassConfig, val plus: Boolean) {
+        var scene = initialScene
+            private set
+        private var sceneViews = listOfNotNull(initialScene)
+        private var sceneDirtyUntil = 0L
+
+        fun updateScene(next: View?) {
+            if (scene === next) return
+            scene = next
+            sceneViews = listOfNotNull(next)
+            panel.invalidateOpticalBackdropForAdapter()
+            requestBackdropFrame()
+        }
+
+        fun requestBackdropFrame() {
+            sceneDirtyUntil = android.os.SystemClock.uptimeMillis() + 40L
+            panel.invalidate()
+        }
         private val main get() = owner?.get()
         private var frames = 0
         private var feedbackEvents = 0
@@ -210,29 +229,33 @@ internal class MiHealthHeaderGlass {
         }
         private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
         fun suppressOldRing() {
-            nativeAlphas.putIfAbsent(target, target.alpha)
+            if (!nativeAlphas.containsKey(target)) {
+                nativeAlphas[target] = NativeVisual(target.alpha, target.transitionAlpha)
+            }
             if (target.alpha != 0f) target.alpha = 0f
+            if (plus && target.transitionAlpha != 0f) target.transitionAlpha = 0f
         }
-        fun restore() { feedbackGeneration++; feedback.cancel(); panel.animate().cancel(); nativeAlphas.remove(target)?.let { target.alpha = it } }
+        fun restore() { feedbackGeneration++; feedback.cancel(); panel.animate().cancel(); nativeAlphas.remove(target)?.let { restoreVisual(target, it) } }
         fun diagnostics(): String = "page=$page role=${if (plus) "add" else "message"} target=${target.javaClass.name} scene=${scene?.javaClass?.name} " +
             "usable=${panel.hasUsableBackdrop()} node=${panel.liveBackdropNodeForAdapter.hasDisplayList()} ${panel.adapterOpticalStateForDiagnostics} " +
             "liquid=${panel.config.liquidGlassEnabled} solid=${panel.config.solidBarEnabled} opacity=${panel.config.darkAlpha} blur=${panel.config.blurRadius} " +
             "hostId=${System.identityHashCode(panel)} frames=$frames feedbackEvents=$feedbackEvents feedback=$feedbackValue shown=${panel.isShown} focus=${panel.hasWindowFocus()} root=${panel.rootView.javaClass.name}:${panel.rootView.width}x${panel.rootView.height} bounds=${panel.left},${panel.top},${panel.width},${panel.height}"
         init { suppressOldRing() }
-        fun active() = selectedPage == page && target.isShown && target.isAttachedToWindow && scene?.isShown == true
+        fun active() = selectedPage == page && target.isShown && target.isAttachedToWindow
         fun displayed() = active() || (plus && selectedPage in 0..3 && main?.isShown == true)
         private val state = object : AppNavigationState {
             override val allowsSoftwareBackdropCapture = false
             override fun resolveBackdropScene(host: View): View? = scene
-            override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View>? = scene?.let { listOf(it) }
+            override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> = sceneViews
             override fun retainNavigationWithoutNativeSource(selectedIndex: Int) = true
             override fun suppressRedrawnSource() = false
             override fun allowsHostTouch() = true
             override fun hostPageAllowsNavigation(host: GlassHostLayout, root: View?) = displayed() || transitioning
             // The original event continues through the native window exactly once.
             override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int) = true
-            override fun pauseBackdropWork(host: View) = !active() || !host.hasWindowFocus()
-            override fun forceLiveBackdropFrame(selectedIndex: Int) = true
+            override fun pauseBackdropWork(host: View) = !active() || scene?.isShown != true || !host.hasWindowFocus()
+            override fun forceLiveBackdropFrame(selectedIndex: Int) =
+                active() && android.os.SystemClock.uptimeMillis() <= sceneDirtyUntil
             override fun onLiveBackdropRecorded(selectedIndex: Int) {
                 if (page == 3 && active()) mineBackdrop?.invoke(panel)
             }
@@ -332,6 +355,11 @@ internal class MiHealthHeaderGlass {
         }
     }
 
+    private fun restoreVisual(view: View, visual: NativeVisual) {
+        view.alpha = visual.alpha
+        view.transitionAlpha = visual.transitionAlpha
+    }
+
     fun dispose() {
         val listener = beforeDraw
         observer?.let { if (it.isAlive && listener != null) it.removeOnPreDrawListener(listener) }
@@ -339,7 +367,7 @@ internal class MiHealthHeaderGlass {
         root?.let { owners.remove(it) }
         touchButton = null
         buttons.forEach { it.restore() }
-        nativeAlphas.forEach { (view, alpha) -> view.alpha = alpha }
+        nativeAlphas.forEach { (view, visual) -> restoreVisual(view, visual) }
         nativeAlphas.clear()
         overlay?.removeAllViews()
         overlay?.let { (it.parent as? ViewGroup)?.removeView(it) }

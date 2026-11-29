@@ -809,17 +809,7 @@ class GlassHostLayout internal constructor(
         val adapted = targetAdapter?.normalizeConfig(normalized) ?: normalized
         // Rendering switches are enforced after app-specific normalization so
         // no adapter can accidentally re-enable a retired or disabled path.
-        val solid = if (followsBottomBarMaterial) normalized.solidBarEnabled else adapted.solidBarEnabled
-        val liquid = adapted.liquidGlassEnabled && !solid &&
-            (!followsBottomBarMaterial || normalized.liquidGlassEnabled)
-        return adapted.copy(
-            solidBarEnabled = solid,
-            liquidGlassEnabled = liquid,
-            backdropCapture = adapted.backdropCapture && !solid &&
-                (liquid || adapted.blurRadius > 0f),
-            nativeBlur = false,
-            bottomGradientBlurEnabled = false,
-        )
+        return io.github.offlineglass.config.GlassMaterialMode.forHost(normalized, adapted, context.packageName)
 
     }
 
@@ -1309,7 +1299,6 @@ internal val density = resources.displayMetrics.density
 
 internal val clipPath = Path()
 
-    private val outlinePath = Path()
 
 internal val outerRect = RectF()
 
@@ -1328,7 +1317,7 @@ internal val outerRect = RectF()
         }
     }
     private data class RestingOutline(val path: Path, val bounds: RectF, val radius: Float, val curve: Float,
-        val panelWidth: Float, val panelHeight: Int, val panelRadius: Float)
+        val panelWidth: Float, val panelHeight: Float, val panelRadius: Float)
     private var restingOutline: RestingOutline? = null
     private var measuredRestingOutline: RestingOutline? = null
     private var submittedRestingOutline: RestingOutline? = null
@@ -1344,31 +1333,53 @@ internal val outerRect = RectF()
     private var localExpandedBase: RestingOutline? = null
     private var localExpandedOutset = Float.NaN
     private var preparedInsetOutline: RestingOutline? = null
+    private var preparedCircleOutline = false
+    private val collapseOutlineScratch by lazy(LazyThreadSafetyMode.NONE) { InsetIndicatorOutline.Scratch() }
 
     private fun prepareSelectionOutline(radius: Float) {
-        val curve = indicatorSmoothing()
-        if (!usesInsetRestingIndicator()) {
+        if (compoundCircleProgress >= 1f) {
+            if (!preparedCircleOutline || preparedInsetBounds != selectionRect) {
+                selectionPath.rewind()
+                selectionPath.addOval(selectionRect, Path.Direction.CW)
+                preparedInsetBounds.set(selectionRect)
+                preparedInsetOutline = null
+                preparedCircleOutline = true
+            }
+            return
+        }
+        preparedCircleOutline = false
+        val collapsingPanel = compoundCollapseProgress > 0f && animatedPanelCornerExtent == null
+        val curve = if (collapsingPanel) compoundMainSmoothing() else indicatorSmoothing()
+        if (!collapsingPanel && !usesInsetRestingIndicator()) {
             preparedInsetOutline = null
             selectionPath.setBottomBarSquircle(selectionRect, radius, curve)
             return
         }
         val cached = restingOutline
-        val panelWidth = adapterBarLayout()?.mainWidth ?: width.toFloat()
+        val panelWidth = if (collapsingPanel) compoundMainRect.width() else
+            adapterBarLayout()?.mainWidth ?: width.toFloat()
+        val panelHeight = if (collapsingPanel || animatedPanelCornerExtent != null)
+            compoundMainRect.height() else height.toFloat()
         val panelRadius = outerCornerRadiusPx()
-        val baseRadius = (panelRadius.coerceAtMost(min(panelWidth, height.toFloat()) / 2f) -
-            (height - insetBaseHeight) / 2f).coerceIn(0f, min(insetBaseWidth, insetBaseHeight) / 2f)
+        val baseRadius = (panelRadius.coerceAtMost(min(panelWidth, panelHeight) / 2f) -
+            (panelHeight - insetBaseHeight) / 2f).coerceIn(0f, min(insetBaseWidth, insetBaseHeight) / 2f)
         val outline = if (cached != null && cached.bounds.width() == insetBaseWidth &&
             cached.bounds.height() == insetBaseHeight && cached.radius == baseRadius && cached.curve == curve &&
-            cached.panelWidth == panelWidth && cached.panelHeight == height && cached.panelRadius == panelRadius) {
+            cached.panelWidth == panelWidth && cached.panelHeight == panelHeight && cached.panelRadius == panelRadius) {
             cached
         } else {
             val base = RectF(0f, 0f, insetBaseWidth, insetBaseHeight)
             val path = Path()
-            if (!InsetIndicatorOutline.resting(path, base, panelWidth, height.toFloat(), panelRadius, curve) {
-                    panel, rect, r, smoothing -> panel.setBottomBarSquircle(rect, r, smoothing)
+            if (!InsetIndicatorOutline.resting(path, base, panelWidth, panelHeight, panelRadius, curve,
+                    allowWholePanelInset = collapsingPanel,
+                    scratch = if (collapsingPanel) collapseOutlineScratch else null) { panel, rect, r, smoothing ->
+                    if (collapsingPanel) {
+                        panel.set(compoundMainPath)
+                        panel.offset(-compoundMainRect.left, -compoundMainRect.top)
+                    } else panel.setBottomBarSquircle(rect, r, smoothing)
                 })
                 path.setBottomBarSquircle(base, max(baseRadius, min(base.width(), base.height()) / 4f), curve)
-            RestingOutline(path, base, baseRadius, curve, panelWidth, height, panelRadius).also { restingOutline = it }
+            RestingOutline(path, base, baseRadius, curve, panelWidth, panelHeight, panelRadius).also { restingOutline = it }
         }
         if (preparedInsetOutline === outline && preparedInsetBounds == selectionRect) return
         if (insetActiveOutset > 0.001f) {
@@ -1489,16 +1500,11 @@ internal val outerRect = RectF()
 
 internal val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    private val plainBlurOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-
-        style = Paint.Style.STROKE
-
-    }
 
     private val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { blendMode = BlendMode.PLUS }
     private val panelHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private fun refractionMultiplier(): Float =
-        config.refractionScale
+        if (context.packageName == "com.miui.home") 1f else config.refractionScale
 
     private val lightingPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -1572,6 +1578,13 @@ internal val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         createRuntimeShader(ROUNDED_RECT_DISPERSION_SHADER, "indicator") else null
 
     private val outerBloomShader = runCatching { io.github.offlineglass.rendering.GlassEdgeHighlight.shader() }.getOrNull()
+    private val animatedMainBloomShader by lazy(LazyThreadSafetyMode.NONE) { createAnimatedPanelEdge() }
+    private val animatedActionBloomShader by lazy(LazyThreadSafetyMode.NONE) { createAnimatedPanelEdge() }
+
+    private fun createAnimatedPanelEdge(): RuntimeShader? =
+        runCatching { io.github.offlineglass.rendering.GlassEdgeHighlight.animatedPanelShader() }
+            .onFailure { Log.w(DIAGNOSTIC_TAG, "Animated panel highlight unavailable", it) }
+            .getOrNull()
     private val sampledPanelBloomShader = if (configuredIndicatorInteractionPolicy.rendersSelectionLens)
         runCatching { io.github.offlineglass.rendering.GlassEdgeHighlight.shader() }.getOrNull() else null
 
@@ -2244,6 +2257,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
             radius = { outerCornerRadiusPx() },
 
             smoothing = { config.cornerSmoothing },
+            animatedPath = { compoundMainPath.takeIf { animatedPanelCornerExtent != null } },
 
         )
 
@@ -2626,6 +2640,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
 
                 if (!prioritizeTapTransition || targetAdapter?.updatesSceneDuringTapTransition == true)
                     appNavigationState?.onHostFrame(this)
+                updateFeedNavigationCollapse()
 
 
 
@@ -2857,6 +2872,8 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
     }
 
     override fun onDetachedFromWindow() {
+        feedNavigationCollapse?.suspend()
+        feedNavigationCollapse = null
         directSelectionSlide = false
         opticalSettleGate.reset()
         exactGeometryWork?.clear()
@@ -3090,12 +3107,20 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
         indicatorReturnLayers?.release()
         indicatorReturnLayers = null
         sampledSpecularSource.discardDisplayList()
+        sampledFinishInputs.clear()
         sampledSpecularLens.setRenderEffect(null)
         sampledSpecularLens.discardDisplayList()
         clearIndicatorEffectCache()
         indicatorInputRecording.clear()
         specularInputRecording.clear()
         localMainInputRecording.clear()
+        collapseBlurInputRecording.clear()
+        collapseBlurEffect = null
+        collapseHiddenInputRecording.clear()
+        collapseHiddenEffect = null
+        settledCollapseSceneInputs.clear()
+        settledCollapseTabsEffect = null
+        settledCollapseBlurEffect = null
         localActionInputRecording.clear()
 
         indicatorRenderNode.discardDisplayList()
@@ -3137,6 +3162,7 @@ internal val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat(
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
 
         super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) feedNavigationCollapse?.suspend()
         if (!hasWindowFocus) firstVisitPageSwitch?.cancel()
         if (!hasWindowFocus) coldTapMotionGate?.cancel()
         updateBloomTiltRegistration()
@@ -4140,9 +4166,13 @@ internal fun syncOpticalVisibilityCompanions() {
 
     /** One geometry rule for every app: the bar radius follows its real height. */
 
-    private fun outerCornerRadiusPx(): Float =
-
-        min(width.toFloat(), height.toFloat()) * (config.cornerRadiusPercent / 100f)
+    private fun outerCornerRadiusPx(): Float {
+        val radiusFraction = config.cornerRadiusPercent / 100f
+        animatedPanelCornerExtent?.let { return it * radiusFraction }
+        val expanded = min(width.toFloat(), height.toFloat()) * radiusFraction
+        if (compoundCollapseProgress == 0f) return expanded
+        return expanded + (compoundMainRect.height() / 2f - expanded) * compoundCollapseProgress
+    }
 
 
 
@@ -4172,7 +4202,8 @@ internal fun syncOpticalVisibilityCompanions() {
     }
 
     private fun drawRestingIndicatorFill(canvas: Canvas, path: Path, dark: Boolean) {
-        val blend = if (config.solidBarEnabled) null else targetAdapter?.glassSurfaceFillBlendMode(dark)
+        val blend = if (config.liquidGlassEnabled && !config.solidBarEnabled)
+            targetAdapter?.glassSurfaceFillBlendMode(dark) else null
         val color = fillPaint.color
         if (blend != null) {
             fillPaint.color = (color and 0xff000000.toInt()) or (surfaceContainerColor(dark) and 0x00ffffff)
@@ -4200,15 +4231,21 @@ internal fun syncOpticalVisibilityCompanions() {
         // gesture transform; the right action is rendered in fixed host space.
         val left = canvas.save()
         canvas.translate(panelFollowOffset(layout.mainWidth), 0f)
-        clipPath.setBottomBarSquircle(compoundMainRect, outerCornerRadiusPx(), config.cornerSmoothing)
-        drawGlassPanelSurface(canvas, dark, outerPanelScale, layout.mainWidth / 2f, compoundMainRect, panelScaleX)
+        if (compoundCollapseProgress > 0f || animatedPanelCornerExtent != null) clipPath.set(compoundMainPath)
+        else clipPath.setBottomBarSquircle(compoundMainRect, outerCornerRadiusPx(), config.cornerSmoothing)
+        drawGlassPanelSurface(canvas, dark, outerPanelScale, compoundMainRect.centerX(), compoundMainRect, panelScaleX)
         canvas.restoreToCount(left)
-        val right = canvas.save()
-        clipPath.reset()
-        clipPath.addOval(compoundActionRect, Path.Direction.CW)
-        drawGlassPanelSurface(canvas, dark, 1f + 0.08f * (appNavigationState?.actionButtonPressProgress() ?: 0f), layout.actionLeft + layout.actionSize / 2f, compoundActionRect)
-        canvas.restoreToCount(right)
-        rebuildBarPath()
+        if (layout.actionSize > 0f) {
+            val right = canvas.save()
+            clipPath.reset()
+            clipPath.addOval(compoundActionRect, Path.Direction.CW)
+            drawGlassPanelSurface(canvas, dark, 1f + 0.08f * (appNavigationState?.actionButtonPressProgress() ?: 0f), layout.actionLeft + layout.actionSize / 2f, compoundActionRect)
+            canvas.restoreToCount(right)
+        }
+        if (compoundCollapseProgress > 0f || animatedPanelCornerExtent != null) {
+            clipPath.set(compoundMainPath)
+            clipPath.addPath(compoundActionPath)
+        } else rebuildBarPath()
     }
 
     private fun drawGlassPanelSurface(canvas: Canvas, dark: Boolean, panelScale: Float, pivotX: Float,
@@ -4271,10 +4308,12 @@ internal fun syncOpticalVisibilityCompanions() {
 
         canvas.save()
 
-        canvas.scale(scaleX, panelScale, pivotX, height / 2f)
+        val pivotY = if ((compoundCollapseProgress > 0f || animatedPanelCornerExtent != null) && panelBounds !== outerRect)
+            panelBounds.centerY() else height / 2f
+        canvas.scale(scaleX, panelScale, pivotX, pivotY)
 
         if (appNavigationState?.drawsPanelAmbientShadow() != false) {
-            drawPanelAmbientShadow(canvas, dark, appChromeFade, panelBounds)
+            traceOpticalWork("LiquidTab.Panel.Shadow") { drawPanelAmbientShadow(canvas, dark, appChromeFade, panelBounds) }
         }
         appNavigationState?.drawAdditionalAmbientShadow(canvas, dark, appChromeFade)
 
@@ -4290,7 +4329,8 @@ internal fun syncOpticalVisibilityCompanions() {
 
         // for RenderNodes carrying RenderEffects.
 
-        canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+        if (animatedPanelCornerExtent != null && panelBounds === compoundMainRect) canvas.clipRect(panelBounds)
+        else canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
 
         // Always render the glass effect when a backdrop is available.
 
@@ -4299,11 +4339,13 @@ internal fun syncOpticalVisibilityCompanions() {
         // opticalSurfaceOuterGlassEffect and reduced alpha.
 
         if (hasUsableBackdrop() && !config.solidBarEnabled) {
-            if (panelBounds === compoundActionRect && adapterBarLayout()?.localActionOptics == true)
-                drawLocalActionGlass(canvas, panelBounds)
-            else if (panelBounds === compoundMainRect && adapterBarLayout()?.localMainOptics == true)
-                drawLocalActionGlass(canvas, panelBounds, mainPanel = true)
-            else drawOuterGlass(canvas)
+            traceOpticalWork("LiquidTab.Panel.Backdrop") {
+                if (panelBounds === compoundActionRect && adapterBarLayout()?.localActionOptics == true)
+                    drawLocalActionGlass(canvas, panelBounds)
+                else if (panelBounds === compoundMainRect && adapterBarLayout()?.localMainOptics == true)
+                    drawLocalActionGlass(canvas, panelBounds, mainPanel = true)
+                else drawOuterGlass(canvas)
+            }
         }
 
 
@@ -4346,13 +4388,16 @@ internal fun syncOpticalVisibilityCompanions() {
 
             val action = if (panelBounds === compoundActionRect) adapterBarLayout() else null
             val actionColor = action?.actionFillColor
-            val fillColor = if (actionColor != null && action?.actionFillUsesOnlySurfaceOpacity == true) {
+            val styledFill = if (actionColor != null && action?.actionFillUsesOnlySurfaceOpacity == true) {
                 (actionColor and 0x00ffffff) or (Color.alpha(surfaceContainerColor(false)) shl 24)
             } else adapterSurfaceOpacity(
                 actionColor?.let {
                     androidx.core.graphics.ColorUtils.blendARGB(it, Color.WHITE,
                         0.25f * (appNavigationState?.actionButtonPressProgress() ?: 0f))
                 } ?: targetAdapter?.glassSurfaceFillColor(dark, selectedIndex, baseFillColor) ?: baseFillColor)
+            // Custom colors/brand opacity may style a panel, but may not make
+            // a solid-mode material translucent. Visibility transitions still fade.
+            val fillColor = if (config.solidBarEnabled) styledFill or 0xff000000.toInt() else styledFill
             val effectiveFillAlpha = if (isExiting) {
 
                 val fadeProgress = ((0.7f - alpha) / 0.7f).coerceIn(0f, 1f)
@@ -4382,92 +4427,43 @@ internal fun syncOpticalVisibilityCompanions() {
             canvas.drawPath(clipPath, fillPaint)
             if (fillBlend != null) fillPaint.blendMode = null
 
-            if (!config.liquidGlassEnabled && config.outlineEnabled) {
+            if (config.outlineEnabled) {
 
-                val strokeWidth = 1f * density
-
-                val inset = strokeWidth * 0.5f
-
-                plainBlurOutlinePaint.strokeWidth = strokeWidth
-
-                plainBlurOutlinePaint.color = if (dark) {
-
-                    Color.argb((0.32f * 255f).toInt(), 255, 255, 255)
-
-                } else {
-
-                    Color.argb((0.24f * 255f).toInt(), 0, 0, 0)
-
-                }
-
-                lightingRect.set(panelBounds)
-
-                lightingRect.inset(inset, inset)
-
-                outlinePath.setBottomBarSquircle(
-
-                    lightingRect,
-
-                    outerCornerRadiusPx() - inset,
-
-                    config.cornerSmoothing,
-
-                )
-
-                if (adapterBarLayout() != null) {
-                    if (panelBounds === compoundActionRect) {
-                        outlinePath.reset()
-                        outlinePath.addOval(lightingRect, Path.Direction.CW)
+                val innerHighlight = targetAdapter?.featheredInnerPanelHighlight != false
+                val action = panelBounds === compoundActionRect
+                // Both compound panels supply a symmetric clip built by this host.
+                // Reuse their cached masks at either end of the geometry transition.
+                val movingEdge = if (innerHighlight && (action || panelBounds === compoundMainRect) &&
+                    compoundCollapseProgress > 0f && compoundCollapseProgress < 1f) {
+                    traceOpticalWork("LiquidTab.Panel.MovingEdge") {
+                        if (action) animatedActionBloomShader else animatedMainBloomShader
                     }
-                }
-                canvas.drawPath(outlinePath, plainBlurOutlinePaint)
+                } else null
+                traceOpticalWork("LiquidTab.Panel.Highlight") { drawBloomStroke(
 
-            }
+                    canvas,
 
-            if (config.liquidGlassEnabled) {
+                    panelBounds,
 
-                if (config.outlineEnabled) {
+                    outerCornerRadiusPx(),
 
-                    val innerHighlight = targetAdapter?.featheredInnerPanelHighlight != false
-                    drawBloomStroke(
+                    io.github.offlineglass.rendering.GlassEdgeHighlight.panelLightAlpha(
+                        dark, config.darkBarHighlightStrength, usesOpticalSurfaceHybridBackdrop()),
 
-                        canvas,
+                    -45f,
 
-                        panelBounds,
+                    outerBloomShader,
 
-                        outerCornerRadiusPx(),
+                    featherInside = innerHighlight,
+                    featherEdgePath = if (innerHighlight) clipPath else null,
+                    animatedShader = movingEdge,
+                    circle = action,
 
-                        ((if (usesOpticalSurfaceHybridBackdrop()) {
-
-                            0.10f
-
-                        } else if (dark) {
-
-                            0.58f
-
-                        } else {
-
-                            0.75f
-
-                        }) * config.darkBarHighlightStrength)
-
-                            .coerceAtMost(1f),
-
-                        -45f,
-
-                        outerBloomShader,
-
-                        featherInside = innerHighlight,
-                        featherEdgePath = if (innerHighlight) clipPath else null,
-
-                    )
-                    if (innerHighlight) {
-                        // The panel clip keeps only the inside half of the stroke.
-                        panelHairlinePaint.strokeWidth = .60f * density
-                        panelHairlinePaint.color = Color.argb(if (dark) 78 else 70, 0, 0, 0)
-                        canvas.drawPath(clipPath, panelHairlinePaint)
-                    }
-
+                ) }
+                if (innerHighlight) {
+                    // The panel clip keeps only the inside half of the stroke.
+                    io.github.offlineglass.rendering.GlassEdgeHighlight.drawPanelHairline(
+                        canvas, clipPath, panelHairlinePaint, density, dark)
                 }
 
             }
@@ -4515,7 +4511,12 @@ internal fun syncOpticalVisibilityCompanions() {
         // action's bounds must never overwrite the main panel's recorded mask.
         val action = shadowBounds === compoundActionRect
         val independentPath = adapterBarLayout()?.localMainOptics == true
-        val shadowPath = if (independentPath) {
+        val shadowPath = if ((compoundCollapseProgress > 0f || animatedPanelCornerExtent != null) &&
+            shadowBounds === compoundMainRect) {
+            compoundMainPath
+        } else if (compoundCollapseProgress > 0f && action) {
+            compoundActionPath
+        } else if (independentPath) {
             if (action) actionAmbientOutline.apply {
                 reset(); addOval(shadowBounds, Path.Direction.CW)
             } else mainAmbientOutline.apply {
@@ -5011,6 +5012,7 @@ internal fun syncOpticalVisibilityCompanions() {
         if (slotCount <= 0 || width <= 0) return super.dispatchTouchEvent(event)
 
         if (appNavigationState?.allowsHostTouch() == false) return false
+        if (feedNavigationCollapse?.intercept(event) == true) return true
         appNavigationState?.interceptNavigationTouch(this, event)?.let { return it }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             appNavigationState?.onHostTouchDown(this, selectedIndex)
@@ -5019,13 +5021,15 @@ internal fun syncOpticalVisibilityCompanions() {
         val compound = adapterBarLayout()
         if (compound != null) {
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-                if (event.x > compound.mainWidth && event.x < compound.actionLeft) return false
-                compoundActionTouch = event.x >= compound.actionLeft
+                compoundActionTouch = compound.containsAction(height.toFloat(), event.x, event.y)
+                if (!compoundActionTouch && (event.x < compound.mainLeft || event.x > compound.mainRight ||
+                    (compound.mainHeight != null && !io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+                        .containsMain(compound, height, event.x, event.y)))) return false
             }
             if (compoundActionTouch) {
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                     compoundActionTouch = false
-                    if (event.x >= compound.actionLeft && event.x <= width && event.y in 0f..height.toFloat()) {
+                    if (compound.containsAction(height.toFloat(), event.x, event.y)) {
                         performNavigationSelection(compound.actionIndex)
                     }
                 } else if (event.actionMasked == MotionEvent.ACTION_CANCEL) compoundActionTouch = false
@@ -5330,9 +5334,10 @@ internal fun syncOpticalVisibilityCompanions() {
         }
 
         val pressedScale = targetAdapter?.pressedIndicatorScale ?: PRESSED_SCALE
+        val layout = adapterBarLayout()
         motionSprings.press(if (followsBottomBarMaterial) 1f + (pressedScale - 1f) *
             io.github.offlineglass.rendering.BottomBarIndicatorStyle.PRESS_GROWTH_GAIN else pressedScale,
-            if (adapterBarLayout() != null) slotCount else visualSlotCount())
+            layout?.indicatorPressSlots ?: if (layout != null) slotCount else visualSlotCount())
 
     }
 
@@ -5505,6 +5510,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
         visualIndex: Int,
 
+        visualSlotWidth: Float = tabWidthPx(),
     ): SourceTransform {
 
         val sourceWidth = sourceWidthPx.coerceAtLeast(1).toFloat()
@@ -5512,8 +5518,6 @@ internal fun syncOpticalVisibilityCompanions() {
         val sourceHeight = sourceHeightPx.coerceAtLeast(1).toFloat()
 
         val nativeSlotWidth = sourceWidth / slotCount.coerceAtLeast(1)
-
-        val visualSlotWidth = tabWidthPx()
 
         val scale = min(visualSlotWidth / nativeSlotWidth, height / sourceHeight)
 
@@ -5579,29 +5583,125 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-    private fun adapterBarLayout() = targetAdapter?.barLayout(config, width, height, density, slotCount)
-        ?.takeUnless { appNavigationState?.isNavigationEntryAvailable(it.actionIndex) == false }
+    private var feedNavigationCollapse: io.github.offlineglass.hook.navigation.FeedNavigationCollapse? = null
+    private val feedCollapseProgress: Float
+        get() = if (feedCollapseEnabled() && sliderEnabled && slotCount > 1 &&
+            resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
+            feedNavigationCollapse?.progress ?: 0f else 0f
+
+    private fun feedCollapseEnabled(): Boolean =
+        primaryNavigationHost && followsBottomBarMaterial && config.enabled &&
+            config.feedScrollCollapse &&
+            appNavigationState?.ownsFeedCollapseGeometry != true
+
+    private fun canCollapseFeedNavigation(): Boolean =
+        sliderEnabled && (selectedIndex == 0 || targetAdapter?.feedCollapseUsesDwell == true ||
+            targetAdapter?.pageFeedCollapseEnabled(config) != null) &&
+            slotCount > 1 && alpha > 0.01f && !isNavigationEntryDisabled(selectedIndex) &&
+            resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE &&
+            appNavigationState?.feedCircleArtworkReady() != false &&
+            appNavigationState?.allowsHostTouch() != false
+
+    private fun updateFeedNavigationCollapse() {
+        val perPage = targetAdapter?.pageFeedCollapseEnabled(config) != null
+        if (feedNavigationCollapse == null && feedCollapseEnabled() &&
+            (perPage || targetAdapter?.feedCollapseUsesDwell == true ||
+                io.github.offlineglass.config.FeedScrollCollapseTargets.supports(targetAdapter?.key))) {
+            feedNavigationCollapse = io.github.offlineglass.hook.navigation.FeedNavigationCollapse(
+                this, ::feedCollapseEnabled, ::canCollapseFeedNavigation,
+                geometryChanged = {
+                    appNavigationState?.onOpticalSurfaceFrameInvalidated()
+                    refreshAnimatedBarGeometry()
+                },
+                dwellPage = if (targetAdapter?.feedCollapseUsesDwell == true) {
+                    { appNavigationState?.feedCollapseDwellPage(this) }
+                } else null,
+                dwellDelayMs = { config.douyinCollapseSeconds.coerceIn(15, 120) * 1_000L },
+                pageMode = if (perPage) { { appNavigationState?.feedCollapsePage(this) } } else null,
+                gestureScene = if (perPage && targetAdapter?.feedCollapseUsesStructuralScrollTarget != true) {
+                    { appNavigationState?.feedCollapseGestureScene() }
+                } else null,
+                compactLabelWidth = if (perPage) {
+                    {
+                        appNavigationState?.feedCollapseCompactLabelWidth(
+                            resources.displayMetrics.scaledDensity, config.managerEnglishNavigationLabels,
+                        )
+                    }
+                } else null,
+            )
+        }
+        feedNavigationCollapse?.update()
+    }
+
+    private fun baseAdapterBarLayout(): io.github.offlineglass.hook.adapters.AdapterBarLayout? {
+        val collapse = feedNavigationCollapse
+        val base = if (collapse != null && feedCollapseProgress > 0f)
+            collapse.reuseExpandedLayout(config, width, height, slotCount, density) {
+                targetAdapter?.barLayout(config, width, height, density, slotCount)
+            }
+        else targetAdapter?.barLayout(config, width, height, density, slotCount)
+        // Native availability is live and must not be cached with the geometry.
+        return base?.takeUnless { appNavigationState?.isNavigationEntryAvailable(it.actionIndex) == false }
+    }
+
+    private fun adapterBarLayout(): io.github.offlineglass.hook.adapters.AdapterBarLayout? {
+        val base = baseAdapterBarLayout()
+        val layout = appNavigationState?.animatedBarLayout(base, width, height) ?: base
+        val collapse = feedNavigationCollapse
+        return if (collapse != null && feedCollapseProgress > 0f) collapse.layout(layout, width, height, slotCount)
+            else layout
+    }
+
+    internal fun refreshAnimatedBarGeometry() {
+        rebuildBarPath()
+        if (compoundCollapseProgress == 0f && opticsConfiguredDuringCollapse) {
+            configureGlassEffects()
+        }
+        invalidate()
+    }
+
+    internal fun animatedNavigationLayout() = adapterBarLayout()
+    internal val usesFeedCollapseGeometry: Boolean get() = feedCollapseProgress > 0f
+    internal fun feedCompactActionSize(): Float = io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+        .compactHeight(baseAdapterBarLayout()?.actionSize ?: 0f, resources.displayMetrics.density)
 
     /** Host-local action geometry for a page decoration that needs to avoid the action. */
     internal fun adapterDetachedActionBounds(out: RectF): Boolean {
         val layout = adapterBarLayout() ?: return false
-        out.set(layout.actionLeft, 0f, layout.actionLeft + layout.actionSize, height.toFloat())
+        val bottom = layout.actionBottomY(height.toFloat())
+        out.set(layout.actionLeft, bottom - layout.actionSize, layout.actionLeft + layout.actionSize, bottom)
         return !out.isEmpty
     }
 
     private val compoundMainRect = RectF()
+    private val compoundMainPath = Path()
+    private var animatedPanelCornerExtent: Float? = null
     private val compoundActionRect = RectF()
     private val compoundActionPath = Path()
     private var compoundActionTouch = false
+    private var compoundCollapseProgress = 0f
+    private var compoundCircleProgress = 0f
+    private var opticsConfiguredDuringCollapse = false
+
+    private fun compoundMainSmoothing() = config.cornerSmoothing * (1f - compoundCircleProgress)
     private fun rebuildBarPath() {
         val layout = adapterBarLayout()
+        animatedPanelCornerExtent = layout?.let { appNavigationState?.animatedPanelCornerExtent() }
+        compoundCollapseProgress = layout?.collapseProgress ?: 0f
+        compoundCircleProgress = if (layout?.collapsesToIconCircle == true) compoundCollapseProgress else 0f
         if (layout == null) {
             clipPath.setBottomBarSquircle(outerRect, outerCornerRadiusPx(), config.cornerSmoothing)
             return
         }
-        compoundMainRect.set(0f, 0f, layout.mainWidth, height.toFloat())
-        clipPath.setBottomBarSquircle(compoundMainRect, outerCornerRadiusPx(), config.cornerSmoothing)
-        compoundActionRect.set(layout.actionLeft, 0f, layout.actionLeft + layout.actionSize, height.toFloat())
+        val mainHeight = layout.mainHeight ?: height.toFloat()
+        val bottom = layout.mainBottomY(height.toFloat())
+        compoundMainRect.set(layout.mainLeft, bottom - mainHeight, layout.mainRight, bottom)
+        if (compoundCircleProgress >= 1f) {
+            clipPath.rewind()
+            clipPath.addOval(compoundMainRect, Path.Direction.CW)
+        } else clipPath.setBottomBarSquircle(compoundMainRect, outerCornerRadiusPx(), compoundMainSmoothing())
+        if (compoundCollapseProgress > 0f || animatedPanelCornerExtent != null) compoundMainPath.set(clipPath)
+        adapterDetachedActionBounds(compoundActionRect)
         compoundActionPath.reset()
         compoundActionPath.addOval(compoundActionRect, Path.Direction.CW)
         clipPath.addPath(compoundActionPath)
@@ -6914,8 +7014,6 @@ internal fun syncOpticalVisibilityCompanions() {
 
         configureGlassEffects()
 
-
-
         if (old.backdropCapture != config.backdropCapture) {
 
             if (config.backdropCapture) installCaptureLoop() else removeCaptureLoop()
@@ -6970,7 +7068,9 @@ internal fun syncOpticalVisibilityCompanions() {
 
         val params = layoutParams as? FrameLayout.LayoutParams ?: return
 
-        val layoutSlots = adapterBarLayout()?.let { it.navigationIndices.size + 1 } ?: visualSlotCount()
+        val sizingLayout = if (usesFeedCollapseGeometry) baseAdapterBarLayout()
+            else adapterBarLayout()
+        val layoutSlots = sizingLayout?.let { it.navigationIndices.size + 1 } ?: visualSlotCount()
         val baseHeight = glassHostHeightPx(density, config, context.packageName, layoutSlots)
         val desiredHeight = appNavigationState?.hostPanelHeight(baseHeight) ?: baseHeight
 
@@ -7004,7 +7104,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
         val baseWidth = if (symmetricFloatingLayout) {
 
-            symmetricGlassHostWidthPx(content, density, config, layoutSlots)
+            symmetricGlassHostWidthPx(content, density, config, layoutSlots, sizingLayout)
 
         } else {
 
@@ -7309,10 +7409,14 @@ internal fun syncOpticalVisibilityCompanions() {
             managerEnglishLabels = config.managerEnglishNavigationLabels,
             detachedDirectSelection = usesDetachedDirectSelectionFill(),
             topBarTabs = activeTopBarTabs(),
+            feedCollapseActive = usesFeedCollapseGeometry,
+            drawSelectedArtworkDirectly = followsBottomBarMaterial && !config.liquidGlassEnabled &&
+                (config.solidBarEnabled || config.blurRadius > 0f),
         )
 
     private fun foregroundNavigationClipPath(): Path {
         if (usesDetachedDirectSelectionFill()) return renderedSelectionOutline
+        if (compoundCollapseProgress > 0f) return renderedSelectionOutline
         if (targetAdapter?.foregroundUsesRenderedSelectionOutline == true)
             return if (targetAdapter?.foregroundRequiresSubmittedIndicatorArtwork == true && !indicatorArtworkSubmitted)
                 Path() else renderedSelectionOutline
@@ -7394,9 +7498,13 @@ internal fun syncOpticalVisibilityCompanions() {
 
         val sourceHeight = snapshot?.height ?: source!!.height
 
-        val firstEnabled = enabledNavigationIndices().firstOrNull() ?: return
-
-        val transform = sourceTransformForSlot(sourceWidth, sourceHeight, firstEnabled, 0)
+        val indices = enabledNavigationIndices()
+        val firstEnabled = indices.firstOrNull() ?: return
+        val feedLayout = if (usesFeedCollapseGeometry) adapterBarLayout() else null
+        val edge = io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+        val horizontalPadding = 4f * density
+        val slotWidth = edge.artworkSlotWidth(feedLayout, indices.size, horizontalPadding, tabWidthPx())
+        val transform = sourceTransformForSlot(sourceWidth, sourceHeight, firstEnabled, 0, slotWidth)
 
         val projectionCompensation = when (context.packageName) {
 
@@ -7473,13 +7581,15 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
 
-        val slotWidth = tabWidthPx()
-
-        val horizontalPadding = 4f * density
-
         val dark = isDarkGlass()
 
-        for ((visualIndex, index) in enabledNavigationIndices().withIndex()) {
+        for ((visualIndex, index) in indices.withIndex()) {
+            val left = horizontalPadding + visualIndex * slotWidth
+            val right = left + slotWidth
+            val centerX = (left + right) / 2f
+            val savedSlot = edge.beginArtwork(canvas, feedLayout, visualIndex, indices.size,
+                index == selectedIndex, centerX, height / 2f, slotWidth, horizontalPadding)
+            if (savedSlot < 0) continue
 
             val slotTransform = sourceTransformForSlot(
 
@@ -7491,15 +7601,8 @@ internal fun syncOpticalVisibilityCompanions() {
 
                 visualIndex,
 
+                slotWidth,
             )
-
-            val left = horizontalPadding + visualIndex * slotWidth
-
-            val right = left + slotWidth
-
-            val centerX = (left + right) / 2f
-
-            canvas.save()
 
             canvas.clipRect(left, 0f, right, height.toFloat())
 
@@ -7535,7 +7638,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
                 // Hidden native slots remain the click/selection targets.
 
-                canvas.restore()
+                canvas.restoreToCount(savedSlot)
 
                 continue
 
@@ -7632,7 +7735,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
             if (tintLayer >= 0) canvas.restoreToCount(tintLayer)
 
-            canvas.restore()
+            canvas.restoreToCount(savedSlot)
 
         }
 
@@ -7944,6 +8047,12 @@ internal fun syncOpticalVisibilityCompanions() {
             barAnimationPriorityUntil = SystemClock.uptimeMillis() + 240L
         }
 
+        if (index >= slotCount && targetAdapter?.ownsNavigationTap != true &&
+            adapterBarLayout()?.actionIndex == index) {
+            appNavigationState?.performTap(this, navigationSource, index, slotCount)
+            return
+        }
+
         if (targetAdapter?.ownsNavigationTap == true) {
             if (traceOpticalWork("LiquidTab.NativeTapCPU") {
                     appNavigationState?.performTap(this, navigationSource, index, slotCount)
@@ -8214,6 +8323,7 @@ internal fun syncOpticalVisibilityCompanions() {
 
 
     private fun configureGlassEffects() {
+        opticsConfiguredDuringCollapse = (adapterBarLayout()?.collapseProgress ?: 0f) > 0f
         clearIndicatorEffectCache()
         io.github.offlineglass.rendering.LiquidMotion.configure(this,
             config.flowHorizontalStrength, config.flowVerticalStrength)
@@ -8407,13 +8517,21 @@ internal fun syncOpticalVisibilityCompanions() {
 
         shader.setFloatUniform("cornerRadii", corner, corner, corner, corner)
 
+        setOuterLensMaterialUniforms(shader, refractionHeightDp, refractionAmountDp)
+    }
+
+    /** Shared optics recipe; local lenses supply their own geometry once. */
+    private fun setOuterLensMaterialUniforms(
+        shader: RuntimeShader, refractionHeightDp: Float = 24f, refractionAmountDp: Float = -24f,
+    ) {
         shader.setFloatUniform("refractionHeight",
             io.github.offlineglass.rendering.BottomBarRefraction.depthPx(
                 refractionHeightDp * density, height.toFloat(), density))
 
+        val refraction = refractionMultiplier()
         shader.setFloatUniform("refractionAmount", refractionAmountDp * density *
-            (targetAdapter?.outerRefractionScale ?: 1f) * refractionMultiplier())
-        shader.setFloatUniform("refractionReduction", 1f - refractionMultiplier())
+            (targetAdapter?.outerRefractionScale ?: 1f) * refraction)
+        shader.setFloatUniform("refractionReduction", 1f - refraction)
 
         shader.setFloatUniform("depthEffect", 0f)
         shader.setFloatUniform("tiltBias", 0f, 0f)
@@ -9242,7 +9360,9 @@ internal fun hasUsableBackdrop(): Boolean =
     private val actionGlassNode = RenderNode("OfflineGlassDetachedAction")
     private var actionGlassShader: RuntimeShader? = null
     private var actionGlassEffect: RenderEffect? = null
-    private var actionGlassKey: List<Any?>? = null
+    private class LocalGlassEffectKey(val config: GlassConfig, val width: Float, val height: Float,
+        val padding: Int, val tiltAt: Long, val mainRadius: Float, val hostHeight: Int, val blur: RenderEffect?)
+    private var actionGlassKey: LocalGlassEffectKey? = null
     private val mainGlassNode = RenderNode("OfflineGlassDetachedMain")
     private val mainAmbientOutline = Path()
     private val actionAmbientOutline = Path()
@@ -9250,7 +9370,7 @@ internal fun hasUsableBackdrop(): Boolean =
     private val hiddenMaterialFillOutline = Path()
     private var mainGlassShader: RuntimeShader? = null
     private var mainGlassEffect: RenderEffect? = null
-    private var mainGlassKey: List<Any?>? = null
+    private var mainGlassKey: LocalGlassEffectKey? = null
 
     /** The action's filter is not the whole bar filtered again under a tiny clip.
      * Its padded local input, lens origin and safe sample rectangle agree. This
@@ -9299,32 +9419,45 @@ internal fun hasUsableBackdrop(): Boolean =
         }
         node.setPosition((bounds.left - padding).roundToInt(), (bounds.top - padding).roundToInt(),
             (bounds.left - padding).roundToInt() + w, (bounds.top - padding).roundToInt() + h)
-        val key = listOf(config, w, h, padding, lastTiltOpticsAt)
+        val mainRadius = if (mainPanel) outerCornerRadiusPx() else 0f
+        val oldKey = if (mainPanel) mainGlassKey else actionGlassKey
+        val boundsWidth = bounds.width()
+        val boundsHeight = bounds.height()
         var effect = if (mainPanel) mainGlassEffect else actionGlassEffect
-        if ((if (mainPanel) mainGlassKey else actionGlassKey) != key || effect == null) {
-            setOuterLensUniforms(shader)
-            shader.setFloatUniform("size", bounds.width(), bounds.height())
-            shader.setFloatUniform("detachedGeometry", 0f, 0f, 0f)
-            shader.setFloatUniform("offset", -padding.toFloat(), -padding.toFloat())
-            val radius = if (mainPanel) outerCornerRadiusPx() else min(bounds.width(), bounds.height()) / 2f
+        val blur = sharedOpticalBlurEffect
+        val materialChanged = oldKey == null || oldKey.config != config || oldKey.hostHeight != height
+        if (effect == null || materialChanged || oldKey == null || oldKey.width != boundsWidth ||
+            oldKey.height != boundsHeight || oldKey.padding != padding || oldKey.tiltAt != lastTiltOpticsAt ||
+            oldKey.mainRadius != mainRadius || oldKey.blur !== blur) {
+            val key = LocalGlassEffectKey(config, boundsWidth, boundsHeight, padding, lastTiltOpticsAt, mainRadius, height, blur)
+            if (compoundCollapseProgress == 0f || materialChanged || effect == null) {
+                setOuterLensMaterialUniforms(shader)
+                shader.setFloatUniform("detachedGeometry", 0f, 0f, 0f)
+            }
+            shader.setFloatUniform("size", boundsWidth, boundsHeight)
+            if (oldKey?.padding != padding || effect == null)
+                shader.setFloatUniform("offset", -padding.toFloat(), -padding.toFloat())
+            val radius = if (mainPanel) mainRadius else min(boundsWidth, boundsHeight) / 2f
             shader.setFloatUniform("cornerRadii", radius, radius, radius, radius)
             shader.setFloatUniform("safeSampleBounds", padding + 0.5f, padding + 0.5f,
-                padding + bounds.width() - 0.5f, padding + bounds.height() - 0.5f)
-            val strength = targetAdapter?.tiltRefractionStrength ?: io.github.offlineglass.rendering.PostureGlass.STRENGTH
-            shader.setFloatUniform("tiltBias",
-                if (tiltRefractionEnabled && lastTiltOpticsX.isFinite()) -lastTiltOpticsX * strength else 0f,
-                if (tiltRefractionEnabled && lastTiltOpticsY.isFinite()) -lastTiltOpticsY * strength else 0f)
-            io.github.offlineglass.rendering.PostureGlass.sync(shader, this, tiltRefractionEnabled)
+                padding + boundsWidth - 0.5f, padding + boundsHeight - 0.5f)
+            if (compoundCollapseProgress == 0f || materialChanged || oldKey?.tiltAt != lastTiltOpticsAt || effect == null) {
+                val strength = targetAdapter?.tiltRefractionStrength ?: io.github.offlineglass.rendering.PostureGlass.STRENGTH
+                shader.setFloatUniform("tiltBias",
+                    if (tiltRefractionEnabled && lastTiltOpticsX.isFinite()) -lastTiltOpticsX * strength else 0f,
+                    if (tiltRefractionEnabled && lastTiltOpticsY.isFinite()) -lastTiltOpticsY * strength else 0f)
+                io.github.offlineglass.rendering.PostureGlass.sync(shader, this, tiltRefractionEnabled)
+            }
             val lens = RenderEffect.createRuntimeShaderEffect(shader, "content")
             // reuseOpticalBlur describes the mutable main-row blur cache. Its
             // immutable effect can be shared, but this action's input cannot.
-            effect = sharedOpticalBlurEffect?.let {
+            effect = blur?.let {
                 RenderEffect.createChainEffect(lens, it)
             } ?: lens
             if (mainPanel) { mainGlassEffect = effect; mainGlassKey = key }
             else { actionGlassEffect = effect; actionGlassKey = key }
+            node.setRenderEffect(effect)
         }
-        node.setRenderEffect(effect)
         canvas.drawRenderNode(node)
     }
 
@@ -9508,9 +9641,19 @@ internal fun drawOuterGlass(canvas: Canvas) {
     private var retainedIndicatorBlurLens: RenderEffect? = null
     private var retainedIndicatorBlurChain: RenderEffect? = null
     private val indicatorInputRecording = io.github.offlineglass.rendering.ExactRenderInputs(8)
+    private var collapseIndicatorEffectTracked = false
+    private var collapseIndicatorEffect: RenderEffect? = null
     private val specularInputRecording = io.github.offlineglass.rendering.ExactRenderInputs(8)
     private val localMainInputRecording = io.github.offlineglass.rendering.ExactRenderInputs(8)
     private val localActionInputRecording = io.github.offlineglass.rendering.ExactRenderInputs(8)
+    private val collapseBlurInputRecording = io.github.offlineglass.rendering.ExactRenderInputs(8)
+    private val collapseHiddenInputRecording = io.github.offlineglass.rendering.ExactRenderInputs(8)
+    private val settledCollapseSceneInputs = io.github.offlineglass.rendering.ExactRenderInputs(9)
+    private var settledCollapseTabsEffect: RenderEffect? = null
+    private var settledCollapseBlurEffect: RenderEffect? = null
+    private var collapseHiddenEffect: RenderEffect? = null
+    private var collapseTabsCompositing: Boolean? = null
+    private var collapseBlurEffect: RenderEffect? = null
 
     private fun clearIndicatorEffectCache() {
         indicatorEffectInputs.clear()
@@ -9519,6 +9662,8 @@ internal fun drawOuterGlass(canvas: Canvas) {
         retainedIndicatorBlur = null
         retainedIndicatorBlurLens = null
         retainedIndicatorBlurChain = null
+        collapseIndicatorEffectTracked = false
+        collapseIndicatorEffect = null
     }
 
     /** Keep live child RenderNode references; only the wrapper's transform is recorded here.
@@ -9527,11 +9672,20 @@ internal fun drawOuterGlass(canvas: Canvas) {
     private fun recordIndicatorInput(node: RenderNode, source: RenderNode,
         inputs: io.github.offlineglass.rendering.ExactRenderInputs,
         w: Int, h: Int, centerX: Float, centerY: Float,
-        scaleX: Float, scaleY: Float, sourceX: Float, sourceY: Float) {
+        scaleX: Float, scaleY: Float, sourceX: Float, sourceY: Float,
+        foldIdentityTranslationKey: Boolean = false) {
         inputs.set(0, w.toFloat()); inputs.set(1, h.toFloat())
-        inputs.set(2, centerX); inputs.set(3, centerY)
         inputs.set(4, scaleX); inputs.set(5, scaleY)
-        inputs.set(6, sourceX); inputs.set(7, sourceY)
+        if (foldIdentityTranslationKey && scaleX == 1f && scaleY == 1f) {
+            // Keep the original recording (including its own clip and the
+            // original two Canvas transforms). Only compare the matrix key.
+            io.github.offlineglass.rendering.FeedCollapseScene.stageTranslationKey(
+                inputs, centerX, centerY, sourceX, sourceY,
+            )
+        } else {
+            inputs.set(2, centerX); inputs.set(3, centerY)
+            inputs.set(6, sourceX); inputs.set(7, sourceY)
+        }
         if (node.hasDisplayList() && inputs.matches(source)) return
         inputs.clear()
         val recording = node.beginRecording(w, h)
@@ -9547,10 +9701,20 @@ internal fun drawOuterGlass(canvas: Canvas) {
         perfNodeRecords++
     }
 
+    private fun submitIndicatorEffect(effect: RenderEffect?) {
+        val collapsing = compoundCollapseProgress > 0f
+        if (!collapsing || !collapseIndicatorEffectTracked || collapseIndicatorEffect !== effect)
+            indicatorRenderNode.setRenderEffect(effect)
+        collapseIndicatorEffectTracked = collapsing
+        collapseIndicatorEffect = if (collapsing) effect else null
+    }
+
     private fun syncIndicatorLensContour(shader: RuntimeShader, w: Float, h: Float, radius: Float) {
         io.github.offlineglass.rendering.PostureGlass.sync(shader, this, tiltRefractionEnabled)
-        val smoothing = indicatorSmoothing()
-        val rest = if (usesInsetRestingIndicator() && w == selectionRect.width() && h == selectionRect.height()) {
+        val matchesSelection = w == selectionRect.width() && h == selectionRect.height()
+        val settledCircle = compoundCircleProgress >= 1f && matchesSelection
+        val smoothing = if (settledCircle) 0f else indicatorSmoothing()
+        val rest = if (usesInsetRestingIndicator() && matchesSelection && !settledCircle) {
             prepareSelectionOutline(radius)
             restingOutline
         } else null
@@ -9565,6 +9729,10 @@ internal fun drawOuterGlass(canvas: Canvas) {
                 if (local) {
                     set(localExpandedInset)
                     offset(insetActiveOutset, insetActiveOutset)
+                } else if (settledCircle) {
+                    // Match the visible inset circle, not the previous frame's
+                    // retained continuous corner. Keep the same lens recipe.
+                    addOval(0f, 0f, w, h, Path.Direction.CW)
                 } else if (rest != null) {
                     set(selectionPath)
                     offset(-selectionRect.left, -selectionRect.top)
@@ -9612,7 +9780,6 @@ internal fun drawOuterGlass(canvas: Canvas) {
             shader.setFloatUniform("contourSearchEnabled", 0f)
             shader.setFloatUniform("contourGroupBounds", boundedContourBounds.boxes)
             shader.setFloatUniform("contourSearchEnabled", if (boundedContourBounds.isEnabled) 1f else 0f)
-            boundedContourShaders[shader] = boundedContourRevision
         }
     }
 
@@ -9649,7 +9816,14 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
         val position = if (adapterBarLayout() != null) indicatorPosition.coerceIn(0f, (visualSlotCount() - 1).toFloat()) else indicatorPosition
         val naturalCenter = horizontalPadding + (position + 0.5f) * naturalSlotWidth
+        val feedLayout = if (usesFeedCollapseGeometry) adapterBarLayout() else null
         val indicatorGeometry = traceOpticalWork("LiquidTab.Selection.GeometryLookup") {
+            if (feedLayout != null) {
+                val slots = visualSlotCount().coerceAtLeast(1).toFloat()
+                val edge = io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
+                return@traceOpticalWork edge.selectedCenter(feedLayout, (position + .5f) / slots, horizontalPadding) to
+                    edge.selectedWidth(feedLayout, slots, horizontalPadding)
+            }
             val adaptive = activeTopBarTabs()?.indicator(naturalCenter, naturalSlotWidth, width, horizontalPadding)
             appNavigationState?.indicatorHorizontalGeometry(adaptive?.first ?: naturalCenter,
                 adaptive?.second ?: naturalSlotWidth) ?: adaptive
@@ -9664,22 +9838,26 @@ internal fun drawOuterGlass(canvas: Canvas) {
         val adapterNavigationGeometry = traceOpticalWork("LiquidTab.Selection.GeometryLookup") {
             appNavigationState?.navigationBarGeometry()
         }
-        if (adapterNavigationGeometry != null) {
+        if (adapterNavigationGeometry != null && (compoundCollapseProgress == 0f || animatedPanelCornerExtent != null)) {
             navCenterY = adapterNavigationGeometry.centerY()
             navHeight = adapterNavigationGeometry.height()
+        } else if (compoundCollapseProgress > 0f) {
+            navCenterY = compoundMainRect.centerY()
+            navHeight = compoundMainRect.height()
 
         } else {
 
             navCenterY = height / 2f
 
-            navHeight = height.toFloat()
+            navHeight = adapterBarLayout()?.mainHeight ?: height.toFloat()
 
         }
 
         // One translated geometry feeds the visible path, lens node, rim and
         // foreground mask. The panel, hidden source and native artwork stay fixed.
+        val expandedFraction = 1f - compoundCollapseProgress
         val dragVerticalOffset = if (config.liquidGlassEnabled && !config.solidBarEnabled)
-            indicatorVerticalOffset else 0f
+            indicatorVerticalOffset * expandedFraction else 0f
         // Half the extension shifts the pivot, keeping the opposite edge at
         // its translated position. Reuse the lens's existing inverse transform.
         val verticalExtension = dragVerticalOffset * 0.5f
@@ -9703,13 +9881,15 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
         var scaleY = if (expands) indicatorScaleY * (1f - (velocity * 0.25f).coerceIn(-0.2f, 0.2f)) else 1f
         insetActiveOutset = if (expands && usesInsetRestingIndicator())
-            io.github.offlineglass.rendering.BottomBarDynamics.indicatorOutset(insetBaseHeight, indicatorScaleY) else 0f
+            io.github.offlineglass.rendering.BottomBarDynamics.indicatorOutset(insetBaseHeight, indicatorScaleY) *
+                expandedFraction else 0f
         if (expands && (usesInsetRestingIndicator() || targetAdapter?.concentricIndicatorExpansion == true)) {
             // Parallel expansion, not anisotropic scaling of a completed pill:
             // width, height and radius gain the same radial outset. Corner
             // centres stay fixed and the optical input remains host-local.
             val outset = if (usesInsetRestingIndicator()) insetActiveOutset else
-                baseHalfHeight * (indicatorScaleY - 1f) * (targetAdapter?.concentricIndicatorExpansionGain ?: 1f)
+                baseHalfHeight * (indicatorScaleY - 1f) * (targetAdapter?.concentricIndicatorExpansionGain ?: 1f) *
+                    expandedFraction
             baseHalfWidth += outset
             baseHalfHeight += outset
             // Preserve transient velocity-driven stretch after the parallel
@@ -9727,6 +9907,10 @@ internal fun drawOuterGlass(canvas: Canvas) {
                 io.github.offlineglass.rendering.BottomBarDynamics.stretchY(indicatorVelocity)
         }
 
+        if (compoundCollapseProgress > 0f) {
+            scaleX = 1f + (scaleX - 1f) * expandedFraction
+            scaleY = 1f + (scaleY - 1f) * expandedFraction
+        }
         scaleY += abs(verticalExtension) / (2f * baseHalfHeight)
 
         val visualLeft = centerX - baseHalfWidth * scaleX
@@ -9893,7 +10077,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
                 val scenePaddingInt = scenePadding.roundToInt()
 
-                val sceneWidth = (adapterBarLayout()?.mainWidth?.roundToInt() ?: width) + scenePaddingInt * 2
+                val sceneWidth = (adapterBarLayout()?.mainRight?.roundToInt() ?: width) + scenePaddingInt * 2
 
                 val sceneHeight = height + scenePaddingInt * 2
 
@@ -9941,22 +10125,43 @@ internal fun drawOuterGlass(canvas: Canvas) {
                     (appNavigationState?.includeNavigationInIndicatorScene(
                         opticalSurfaceSurfacePipelineActive,
                     ) ?: !opticalSurfaceSurfacePipelineActive)
+                val cacheSettledCollapse = targetAdapter?.reuseSettledCollapseScene == true &&
+                    compoundCollapseProgress == 1f && liveBackdropActive && liveBackdropNode.hasDisplayList() &&
+                    !opticalSurfaceSurfacePipelineActive && appNavigationState?.videoBackdrop() == null &&
+                    !artworkOnlyLens && !touching && pressProgress <= 0.001f && !gestureExpandedForScene &&
+                    !clipSampledNavigation && !retainReturn && tabsBackdropEffect != null
+                val settledSceneMatches = if (cacheSettledCollapse) {
+                    settledCollapseSceneInputs.set(0, sceneWidth.toFloat())
+                    settledCollapseSceneInputs.set(1, sceneHeight.toFloat())
+                    settledCollapseSceneInputs.set(2, compoundMainRect.width())
+                    settledCollapseSceneInputs.set(3, compoundMainRect.height())
+                    settledCollapseSceneInputs.set(4, if (dark) 1f else 0f)
+                    settledCollapseSceneInputs.set(5, selectedIndex.toFloat())
+                    settledCollapseSceneInputs.set(6, resources.displayMetrics.scaledDensity)
+                    settledCollapseSceneInputs.set(7, if (sharpUnderlay) 1f else 0f)
+                    settledCollapseSceneInputs.set(8, navigationOpticalMix())
+                    settledCollapseSceneInputs.matches(config) && indicatorCombinedNode.hasDisplayList() &&
+                        settledCollapseTabsEffect === tabsBackdropEffect &&
+                        settledCollapseBlurEffect === sharedOpticalBlurEffect
+                } else {
+                    settledCollapseSceneInputs.clear()
+                    settledCollapseTabsEffect = null
+                    settledCollapseBlurEffect = null
+                    false
+                }
                 val combinedNeedsRecord = if (clipSampledNavigation ||
                     combinedIndicatorContinuousSample != continuousSample ||
                     combinedIndicatorNavigationClipped != clipSampledNavigation ||
-                    !reusableScene || combinedRetainedReturn != retainReturn ||
+                    (!reusableScene && !settledSceneMatches) || combinedRetainedReturn != retainReturn ||
                     (followsBottomBarMaterial &&
                         combinedIndicatorGestureExpanded != gestureExpandedForScene) ||
                     (!retainReturn && continuousReturn && combinedIndicatorPanelMix != trialPanelMix) ||
                     combinedIndicatorTintSuppressed != suppressSampleTint ||
                     (!retainReturn && combinedIndicatorRestingTint != restingTintProgress) ||
                     combinedIndicatorNavigationIncluded != includeNavigationInIndicator ||
-                    ((targetAdapter?.independentSampledIndicatorHighlight == true ||
-                        targetAdapter?.insetTapArtworkForegroundOnly == true) &&
-                        combinedIndicatorNavigationMix != navigationOpticalMix()) ||
-                    (targetAdapter?.independentSampledIndicatorHighlight != true &&
-                        targetAdapter?.samplesPanelHighlightInIndicator == true && pressProgress > 0.001f)) true
-                    else stateNeedsRecord ?: !indicatorCombinedNode.hasDisplayList()
+                    (targetAdapter?.insetTapArtworkForegroundOnly == true &&
+                        combinedIndicatorNavigationMix != navigationOpticalMix())) true
+                    else if (settledSceneMatches) false else stateNeedsRecord ?: !indicatorCombinedNode.hasDisplayList()
 
                 if (combinedNeedsRecord) {
                     if (io.github.offlineglass.BuildConfig.DEBUG && targetAdapter?.key == "xhs" && android.os.Trace.isEnabled()) {
@@ -9986,7 +10191,10 @@ internal fun drawOuterGlass(canvas: Canvas) {
                     if (!artworkOnlyLens && (continuousReturn || panelBackdropMix < 1f)) {
                         // Leave the lower scene fully covered. Fading BOTH layers
                         // with SRC_OVER produces only 75% coverage at the midpoint.
-                        val layer = if (continuousReturn) -1 else combinedCanvas.saveLayerAlpha(0f, 0f,
+                        // The underlay is the first draw into a fresh node. A fully
+                        // opaque isolation layer here copies the same pixels twice.
+                        val layer = if (continuousReturn ||
+                            (compoundCollapseProgress > 0f && panelBackdropMix == 0f)) -1 else combinedCanvas.saveLayerAlpha(0f, 0f,
                             sceneWidth.toFloat(), sceneHeight.toFloat(),
                             ((1f - panelBackdropMix) * 255f).toInt())
                         // A raised thumb refracts the raw feed outside the
@@ -9996,8 +10204,11 @@ internal fun drawOuterGlass(canvas: Canvas) {
                             skipBlur = sharpUnderlay)
                         if (layer >= 0) combinedCanvas.restoreToCount(layer)
                     }
-                    tabsBackdropNode.alpha = 1f
-                    tabsBackdropNode.setUseCompositingLayer(retainReturn, null)
+                    if (tabsBackdropNode.alpha != 1f) tabsBackdropNode.alpha = 1f
+                    if (collapseTabsCompositing != retainReturn) {
+                        tabsBackdropNode.setUseCompositingLayer(retainReturn, null)
+                        collapseTabsCompositing = retainReturn
+                    }
                     if (returnLayers != null) {
                         val panel = returnLayers.panel
                         if (!panel.hasDisplayList() || panel.width != sceneWidth ||
@@ -10058,6 +10269,11 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
                     indicatorCombinedNode.endRecording()
                     }
+                    if (cacheSettledCollapse) {
+                        settledCollapseSceneInputs.commit(config)
+                        settledCollapseTabsEffect = tabsBackdropEffect
+                        settledCollapseBlurEffect = sharedOpticalBlurEffect
+                    }
                     combinedIndicatorTintSuppressed = suppressSampleTint
                     combinedIndicatorRestingTint = restingTintProgress
                     combinedIndicatorNavigationIncluded = includeNavigationInIndicator
@@ -10087,20 +10303,9 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
 
 
-                if (targetAdapter?.independentSampledIndicatorHighlight == true) {
-                    // Same hidden-row coordinates as drawHiddenTabsBackdrop, without its
-                    // sampling bleed. Update specular every frame, not the material/nav.
-                    val inset = 4f * density
-                    val rowHeight = (height - 8f * density).coerceAtLeast(1f)
-                    val rowTop = (height - rowHeight) / 2f
-                    traceOpticalWork("LiquidTab.Selection.HighlightRecord") {
-                    recordSampledIndicatorHighlight(RectF(
-                        scenePadding + inset, scenePadding + rowTop,
-                        scenePadding + (adapterBarLayout()?.mainWidth ?: width.toFloat()) - inset,
-                        scenePadding + rowTop + rowHeight,
-                    ).apply { inset(-1.5f * density, -1.5f * density) }, sceneWidth, sceneHeight, dark)
-                    }
-                }
+                val separateSpecular = (followsBottomBarMaterial || targetAdapter?.samplesPanelHighlightInIndicator == true) &&
+                    config.liquidGlassEnabled && config.outlineEnabled && pressProgress > .001f &&
+                    recordSampledIndicatorFinish(scenePadding, sceneWidth, sceneHeight, dark)
 
                 // Apply the lens to a pill-sized layer so the transformed
 
@@ -10128,8 +10333,6 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
 
 
-                indicatorRenderNode.setPosition(nodeLeft, nodeTop, nodeRight, nodeBottom)
-
                 // miuix-blur's LayerBackdrop applies the inverse of
 
                 // drawBackdrop.layerBlock before capturing each backdrop.
@@ -10149,16 +10352,6 @@ internal fun drawOuterGlass(canvas: Canvas) {
                 val localCenterY = centerY - nodeTop
 
 
-                traceOpticalWork("LiquidTab.Selection.InputPrepare") {
-                recordIndicatorInput(indicatorRenderNode, indicatorCombinedNode, indicatorInputRecording,
-                    nodeWidth, nodeHeight, localCenterX, localCenterY, scaleX, scaleY,
-                    centerX + scenePaddingInt, centerY + scenePaddingInt)
-                }
-
-                val separateSpecular = targetAdapter?.samplesPanelHighlightInIndicator == true &&
-                    config.liquidGlassEnabled && config.outlineEnabled && config.darkBarHighlightStrength > 0f &&
-                    pressProgress > 0.001f &&
-                    sampledSpecularSource.hasDisplayList()
                 if (separateSpecular) {
                     sampledSpecularLens.setPosition(nodeLeft, nodeTop, nodeRight, nodeBottom)
                     recordIndicatorInput(sampledSpecularLens, sampledSpecularSource, specularInputRecording,
@@ -10199,6 +10392,14 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
                     pressProgress
 
+                }
+
+                traceOpticalWork("LiquidTab.Selection.InputPrepare") {
+                    indicatorRenderNode.setPosition(nodeLeft, nodeTop, nodeRight, nodeBottom)
+                    recordIndicatorInput(indicatorRenderNode, indicatorCombinedNode, indicatorInputRecording,
+                        nodeWidth, nodeHeight, localCenterX, localCenterY, scaleX, scaleY,
+                        centerX + scenePaddingInt, centerY + scenePaddingInt,
+                        foldIdentityTranslationKey = compoundCollapseProgress > 0f)
                 }
 
                 traceOpticalWork("LiquidTab.Selection.EffectPrepare") {
@@ -10317,7 +10518,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
                     }
                     if (separateSpecular) sampledSpecularLens.setRenderEffect(lensEffect)
 
-                    indicatorRenderNode.setRenderEffect(
+                    submitIndicatorEffect(
 
                         if (hybridBackdrop && !usesSharpExpandedIndicator()) {
                             val blur = targetAdapter?.backdropBlurEffect(
@@ -10346,19 +10547,20 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
                     // omitted when its animated dimensions reach zero.
 
-                    indicatorRenderNode.setRenderEffect(null)
-                    sampledSpecularLens.setRenderEffect(null)
+                    submitIndicatorEffect(null)
+                    if (compoundCollapseProgress == 0f || separateSpecular) sampledSpecularLens.setRenderEffect(null)
 
                 }
 
                 }
-                 indicatorRenderNode.alpha = if (hybridBackdrop) 0.34f else 1f
+                val indicatorAlpha = if (hybridBackdrop) 0.34f else 1f
+                if (indicatorRenderNode.alpha != indicatorAlpha) indicatorRenderNode.alpha = indicatorAlpha
 
                 prepareSelectionOutline(radius)
                 selectionOutlineReady = true
 
                 traceOpticalWork("LiquidTab.Selection.Submit") {
-                 val composed = appNavigationState?.drawSelectionBackdrop(
+                val composed = appNavigationState?.drawSelectionBackdrop(
                     canvas, selectionPath, selectedIndex,
                 ) { canvas.drawRenderNode(indicatorRenderNode) } == true
                 if (!composed) {
@@ -10513,7 +10715,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
             canvas.drawPath(indicatorOutsidePath, indicatorMaskPaint)
             canvas.restoreToCount(indicatorLayer)
         }
-        if (targetAdapter?.foregroundUsesRenderedSelectionOutline == true) {
+        if (targetAdapter?.foregroundUsesRenderedSelectionOutline == true || compoundCollapseProgress > 0f) {
             renderedSelectionTransform.setScale(scaleX, scaleY, centerX, centerY)
             selectionPath.transform(renderedSelectionTransform, renderedSelectionOutline)
         }
@@ -10575,23 +10777,34 @@ internal fun drawOuterGlass(canvas: Canvas) {
             // The indicator applies its own lens after composing this input.
             // Refracting the short hidden row first folds feed edges twice.
             val effect = tabsBackdropEffect ?: return
-            // Record only while the hidden material contributes to the output.
-            // The original padded coordinates and shared blur node are retained.
-            tabsBackdropNode.setPosition(0, 0, expandedWidth, expandedHeight)
-            perfNodeRecords++
-            val tabsCanvas = tabsBackdropNode.beginRecording(expandedWidth, expandedHeight)
-            drawSharedOpticalBackdrop(tabsCanvas, expandedBackdropRect)
-            tabsBackdropNode.endRecording()
-            tabsBackdropNode.setRenderEffect(effect)
+            val rowOffset = hiddenMaterialOffsetY()
+            val liveInput = if (returnLayers == null) collapseLiveInput(expandedBackdropRect) else null
+            if (tabsBackdropNode.width != expandedWidth || tabsBackdropNode.height != expandedHeight)
+                tabsBackdropNode.setPosition(0, 0, expandedWidth, expandedHeight)
+            if (liveInput != null) {
+                // The wrapper retains a live child, not an image. If the
+                // feed scrolls after the bar settles, the child still redraws.
+                recordIndicatorInput(tabsBackdropNode, liveInput, collapseHiddenInputRecording,
+                    expandedWidth, expandedHeight, 0f, -rowOffset, 1f, 1f, 0f, 0f)
+                if (collapseHiddenEffect !== effect) tabsBackdropNode.setRenderEffect(effect)
+                collapseHiddenEffect = effect
+            } else {
+                // Video, bitmap, and special adapter sources may change
+                // independently. Keep their original recording cadence.
+                collapseHiddenInputRecording.clear()
+                collapseHiddenEffect = null
+                perfNodeRecords++
+                val tabsCanvas = tabsBackdropNode.beginRecording(expandedWidth, expandedHeight)
+                try {
+                    tabsCanvas.translate(0f, -rowOffset)
+                    drawSharedOpticalBackdrop(tabsCanvas, expandedBackdropRect)
+                } finally { tabsBackdropNode.endRecording() }
+                tabsBackdropNode.setRenderEffect(effect)
+            }
+            if (tabsBackdropNode.translationY != rowOffset) tabsBackdropNode.translationY = rowOffset
         }
 
 
-
-        val rowHeight = (height - 8f * density).coerceAtLeast(1f)
-
-        val rowTop = (height - rowHeight) / 2f
-
-        val rowRadius = rowHeight / 2f
 
         val horizontalInset = 4f * density
 
@@ -10603,56 +10816,17 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
         // exposed a second curved boundary inside the stationary pill.
 
-        val rowRect = RectF(
-
-            padding + horizontalInset,
-
-            padding + rowTop,
-
-            padding + (adapterBarLayout()?.mainWidth ?: width.toFloat()) - horizontalInset,
-
-            padding + rowTop + rowHeight,
-
-        )
-
-        // This is an internal sampling mask, not the visible pill outline.
-
-        // If it exactly coincides with the final indicator path, the two
-
-        // antialiased edges multiply their fractional alpha (especially on
-
-        // AndroidX's three-segment inward corner) and expose a translucent
-
-        // crescent. Give the sampled row a tiny bleed; drawSelection still
-
-        // applies the exact configured squircle as the final clip.
-
-        val samplingBleed = 1.5f * density
-
-        rowRect.inset(-samplingBleed, -samplingBleed)
-
-        val sampledHighlightRow = if (continuousSample) RectF(rowRect) else rowRect
+        val hiddenMaterialBounds = RectF().also { setHiddenMaterialBounds(it, padding) }
+        val rowRect = if (continuousSample) RectF(0f, 0f, expandedWidth.toFloat(), expandedHeight.toFloat())
+            else hiddenMaterialBounds
         val hiddenOutline = hiddenMainOutline
         if (continuousSample) {
-            rowRect.set(0f, 0f, expandedWidth.toFloat(), expandedHeight.toFloat())
             hiddenOutline.rewind()
             hiddenOutline.addRect(rowRect, Path.Direction.CW)
-        } else hiddenOutline.setBottomBarSquircle(
-
-            rowRect,
-
-            rowRect.height() * (config.cornerRadiusPercent / 100f),
-
-            config.cornerSmoothing,
-
-        )
+        } else setHiddenMaterialContour(hiddenOutline, hiddenMaterialBounds)
 
         val materialFillOutline = if (boundedMaterialFill) {
-            hiddenMaterialFillOutline.setBottomBarSquircle(
-                sampledHighlightRow,
-                sampledHighlightRow.height() * (config.cornerRadiusPercent / 100f),
-                config.cornerSmoothing,
-            )
+            setHiddenMaterialContour(hiddenMaterialFillOutline, hiddenMaterialBounds)
             hiddenMaterialFillOutline
         } else hiddenOutline
 
@@ -10754,12 +10928,12 @@ internal fun drawOuterGlass(canvas: Canvas) {
                 if (targetAdapter?.usesNavigationOpticalMix == true) {
                     val opticalMix = navigationOpticalMix()
                     if (opticalMix > 0f) {
-                        val layer = combinedCanvas.saveLayerAlpha(
+                        val layer = if (compoundCollapseProgress > 0f && opticalMix >= 1f) -1 else combinedCanvas.saveLayerAlpha(
                             0f, 0f, width.toFloat(), height.toFloat(),
                             (opticalMix * 255f).roundToInt().coerceIn(0, 255),
                         )
                         drawScaledNavigationSource(combinedCanvas, 1f)
-                        combinedCanvas.restoreToCount(layer)
+                        if (layer >= 0) combinedCanvas.restoreToCount(layer)
                     }
                 } else {
                     drawScaledNavigationSource(combinedCanvas, 1f)
@@ -10807,42 +10981,96 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
         combinedCanvas.restore()
 
-        // Material and navigation first, sampled specular last. This only
-        // changes the hidden optical source, never the visible outer outline.
-        if (targetAdapter?.independentSampledIndicatorHighlight != true) {
-            recordSampledIndicatorHighlight(sampledHighlightRow, expandedWidth, expandedHeight, dark)
-        }
-
         combinedCanvas.restore()
 
     }
 
-    private fun recordSampledIndicatorHighlight(opticalRow: RectF,
-        expandedWidth: Int, expandedHeight: Int, dark: Boolean) {
-        if (config.darkBarHighlightStrength <= 0f) {
-            if (sampledSpecularSource.hasDisplayList()) sampledSpecularSource.discardDisplayList()
+    private fun hiddenMaterialOffsetY(): Float =
+        if (compoundCollapseProgress > 0f || animatedPanelCornerExtent != null)
+            compoundMainRect.centerY() - height / 2f else 0f
+
+    private fun setHiddenMaterialBounds(row: RectF, padding: Float) {
+        val inset = 4f * density
+        val panelHeight = if (animatedPanelCornerExtent != null) compoundMainRect.height() else height.toFloat()
+        val rowHeight = (panelHeight - 8f * density).coerceAtLeast(1f)
+        val rowTop = (height - rowHeight) / 2f + hiddenMaterialOffsetY()
+        val layout = adapterBarLayout()
+        row.set(padding + (layout?.mainLeft ?: 0f) + inset, padding + rowTop,
+            padding + (layout?.mainRight ?: width.toFloat()) - inset,
+            padding + rowTop + rowHeight)
+        // Keep the existing overlap: two coincident antialiased clips can
+        // expose a translucent crescent. This is the painted material contour,
+        // not the outer lens clip or the area of the padded source recording.
+        val materialBleed = 1.5f * density
+        row.inset(-materialBleed, -materialBleed)
+    }
+
+    private fun hiddenMaterialRadius(bounds: RectF): Float =
+        bounds.height() * (config.cornerRadiusPercent / 100f)
+
+    private val collapseHiddenContour by lazy(LazyThreadSafetyMode.NONE) { Path() }
+    private val collapseHiddenContourBounds by lazy(LazyThreadSafetyMode.NONE) { RectF() }
+    private var collapseHiddenContourRadius = Float.NaN
+    private var collapseHiddenContourSmoothing = Float.NaN
+
+    private fun setHiddenMaterialContour(path: Path, bounds: RectF) {
+        val radius = hiddenMaterialRadius(bounds)
+        val smoothing = config.cornerSmoothing
+        if (compoundCollapseProgress == 0f) {
+            path.setBottomBarSquircle(bounds, radius, smoothing)
             return
         }
-        if (targetAdapter?.samplesPanelHighlightInIndicator == true &&
-            config.liquidGlassEnabled && config.outlineEnabled && !config.solidBarEnabled) {
-            val highlightAlpha = ((if (dark) 0.58f else 0.75f)
-                .coerceAtLeast(targetAdapter?.sampledPanelHighlightMinimumAlpha ?: 0f) *
-                (2f * config.darkBarHighlightStrength)).coerceAtMost(1f)
+        if (collapseHiddenContourBounds != bounds || collapseHiddenContourRadius != radius ||
+            collapseHiddenContourSmoothing != smoothing) {
+            collapseHiddenContour.setBottomBarSquircle(bounds, radius, smoothing)
+            collapseHiddenContourBounds.set(bounds)
+            collapseHiddenContourRadius = radius
+            collapseHiddenContourSmoothing = smoothing
+        }
+        path.set(collapseHiddenContour)
+    }
+
+    private val sampledFinishRow = RectF()
+    private val sampledFinishContour = Path()
+    private val sampledFinishInputs = io.github.offlineglass.rendering.ExactRenderInputs(14)
+
+    private fun recordSampledIndicatorFinish(padding: Float,
+        expandedWidth: Int, expandedHeight: Int, dark: Boolean): Boolean {
+        val row = sampledFinishRow
+        // Sample the edge from the exact contour used for the hidden fill.
+        // The independent recording changes only when this edge changes.
+        setHiddenMaterialBounds(row, padding)
+        if (row.isEmpty) return false
+        val ink = io.github.offlineglass.rendering.GlassEdgeHighlight
+        val progress = pressProgress.coerceIn(0f, 1f)
+        val alpha = ink.panelLightAlpha(dark, config.darkBarHighlightStrength, usesOpticalSurfaceHybridBackdrop())
+        val transparency = ink.hiddenTransparency(ink.transparency, progress)
+        val radius = hiddenMaterialRadius(row)
+        val key = sampledFinishInputs
+        key.set(0, row.left); key.set(1, row.top); key.set(2, row.right); key.set(3, row.bottom)
+        key.set(4, radius); key.set(5, config.cornerSmoothing); key.set(6, alpha); key.set(7, transparency)
+        key.set(8, progress); key.set(9, if (dark) 1f else 0f); key.set(10, displayRotationCompat().toFloat())
+        key.set(11, if (config.postureEffectsEnabled) BloomTiltTracker.gravityX else 0f)
+        key.set(12, if (config.postureEffectsEnabled) BloomTiltTracker.gravityY else 0f)
+        key.set(13, density)
+        if (sampledSpecularSource.hasDisplayList() && sampledSpecularSource.width == expandedWidth &&
+            sampledSpecularSource.height == expandedHeight && key.matches(sampledSpecularSource)) return true
+        traceOpticalWork("LiquidTab.Selection.HighlightRecord") {
             sampledSpecularSource.setPosition(0, 0, expandedWidth, expandedHeight)
+            setHiddenMaterialContour(sampledFinishContour, row)
             val specularCanvas = sampledSpecularSource.beginRecording(expandedWidth, expandedHeight)
             try {
-                drawBloomStroke(specularCanvas, opticalRow,
-                    opticalRow.height() * config.cornerRadiusPercent / 100f,
-                    highlightAlpha * pressProgress *
-                        io.github.offlineglass.rendering.BottomBarIndicatorStyle.HIDDEN_SPECULAR_GAIN,
-                    -45f, sampledPanelBloomShader,
-                    targetAdapter?.sampledPanelHighlightWidthDp ?: 1f,
-                    featherInside = targetAdapter?.featheredInnerPanelHighlight == true)
+                specularCanvas.clipPath(sampledFinishContour)
+                drawBloomStroke(specularCanvas, row, radius, alpha, -45f, sampledPanelBloomShader,
+                    featherInside = true, featherEdgePath = sampledFinishContour, edgeTransparency = transparency)
+                ink.drawPanelHairline(specularCanvas, sampledFinishContour, panelHairlinePaint,
+                    density, dark, progress, strokeDp = ink.HIDDEN_BLACK_HAIRLINE_STROKE_DP)
             } finally {
                 sampledSpecularSource.endRecording()
             }
+            key.commit(sampledSpecularSource)
         }
-
+        return true
     }
 
 
@@ -10959,7 +11187,38 @@ internal fun drawOuterGlass(canvas: Canvas) {
 
 
 
+    private fun collapseLiveInput(
+        destination: RectF, forceBlur: Boolean = false, skipBlur: Boolean = false,
+    ): RenderNode? {
+        if (compoundCollapseProgress <= 0f || !liveBackdropActive || !liveBackdropNode.hasDisplayList() ||
+            destination.left != 0f || destination.top != 0f ||
+            opticalSurfaceSurfacePipelineActive || appNavigationState?.videoBackdrop() != null) return null
+        val effect = sharedOpticalBlurEffect
+        if (skipBlur || (!reuseOpticalBlur && !forceBlur) || !config.liquidGlassEnabled || effect == null)
+            return liveBackdropNode
+        val w = (width + (destination.height() - height).coerceAtLeast(0f)).roundToInt().coerceAtLeast(1)
+        val h = destination.height().roundToInt().coerceAtLeast(1)
+        recordIndicatorInput(sharedOpticalBlurNode, liveBackdropNode, collapseBlurInputRecording,
+            w, h, 0f, 0f, 1f, 1f, 0f, 0f)
+        if (sharedOpticalBlurNode.width != w || sharedOpticalBlurNode.height != h)
+            sharedOpticalBlurNode.setPosition(0, 0, w, h)
+        if (collapseBlurEffect !== effect) {
+            sharedOpticalBlurNode.setRenderEffect(effect)
+            collapseBlurEffect = effect
+        }
+        // The ordinary bitmap/expanded renderer still owns its own preparation.
+        sharedOpticalBlurPrepared = false
+        return sharedOpticalBlurNode
+    }
+
     private fun drawSharedOpticalBackdrop(canvas: Canvas, destination: RectF, forceBlur: Boolean = false, skipBlur: Boolean = false) {
+        if (canvas.isHardwareAccelerated) {
+            val liveInput = collapseLiveInput(destination, forceBlur, skipBlur)
+            if (liveInput != null) {
+                canvas.drawRenderNode(liveInput)
+                return
+            }
+        }
         // A detached main panel is a crop of the full captured host, not a
         // horizontally compressed copy of the host including its action.
         // Keep the shared node in capture coordinates for both panel and lens;
@@ -10985,12 +11244,13 @@ internal fun drawOuterGlass(canvas: Canvas) {
         val h = destination.height().roundToInt().coerceAtLeast(1)
 
         val currentBackdrop = backdrop
-
         val needsRecord = appNavigationState?.opticalBlurNodeNeedsRecord(
             sharedOpticalBlurPrepared, currentBackdrop, w, h, effect,
         ) ?: !sharedOpticalBlurPrepared
 
         if (needsRecord) {
+            collapseBlurInputRecording.clear()
+            collapseBlurEffect = null
 
             val recording = sharedOpticalBlurNode.beginRecording(w, h)
 
@@ -11124,6 +11384,7 @@ internal fun drawOuterGlass(canvas: Canvas) {
             val pushed = GlassConfig.fromBundle(extras)
 
             if (!HookConfigReader.acceptPushedConfig(packageName, pushed,
+                transient = extras.getBoolean(io.github.offlineglass.config.ConfigContract.KEY_TRANSIENT_PREVIEW, false),
                 revision = extras.getLong(io.github.offlineglass.config.ConfigContract.KEY_REVISION, -1L))) return
 
             val updated = packageConfig(pushed)
@@ -12525,12 +12786,20 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
         lightingPaint.blendMode = BlendMode.SRC_OVER
 
         lightingPaint.color = Color.argb((blackAlpha * opacity * 255f).roundToInt(), 0, 0, 0)
+        val boundedSyntheticLight = compoundCollapseProgress > 0f &&
+            width > 0 && height > 0 && !selectionRect.isEmpty
 
         if (canvas.isHardwareAccelerated) {
 
-            indicatorShadowNode.setPosition(0, 0, width, height)
             perfNodeRecords++
-            val shadowCanvas = indicatorShadowNode.beginRecording(width, height)
+            val shadowCanvas = if (boundedSyntheticLight) {
+                io.github.offlineglass.rendering.CollapsedSyntheticLighting.begin(
+                    indicatorShadowNode, width, height, selectionRect.left, selectionRect.right, blackBlur,
+                )
+            } else {
+                indicatorShadowNode.setPosition(0, 0, width, height)
+                indicatorShadowNode.beginRecording(width, height)
+            }
 
             shadowCanvas.drawPath(selectionPath, lightingPaint)
 
@@ -12560,9 +12829,16 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
 
         val causticsCanvas = if (canvas.isHardwareAccelerated) {
 
-            indicatorCausticsNode.setPosition(0, 0, width, height)
             perfNodeRecords++
-            indicatorCausticsNode.beginRecording(width, height)
+            if (boundedSyntheticLight) {
+                io.github.offlineglass.rendering.CollapsedSyntheticLighting.begin(
+                    indicatorCausticsNode, width, height, selectionRect.left - offset,
+                    selectionRect.right + offset * 0.9f, colorBlur,
+                )
+            } else {
+                indicatorCausticsNode.setPosition(0, 0, width, height)
+                indicatorCausticsNode.beginRecording(width, height)
+            }
 
         } else {
 
@@ -12642,15 +12918,14 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
 
     /** Native accessory surfaces share the panel's settings and device-tilt light. */
     internal fun drawAccessoryPanelHighlight(canvas: Canvas, target: RectF, radius: Float, edge: Path) {
-        if (!config.liquidGlassEnabled || !config.outlineEnabled || config.solidBarEnabled) return
+        if (!config.outlineEnabled) return
         val save = canvas.save()
         canvas.clipPath(edge)
         drawBloomStroke(canvas, target, radius,
             (0.58f * config.darkBarHighlightStrength).coerceAtMost(1f),
             -45f, outerBloomShader, featherInside = true, featherEdgePath = edge)
-        panelHairlinePaint.strokeWidth = .60f * density
-        panelHairlinePaint.color = Color.argb(if (isDarkGlass()) 78 else 70, 0, 0, 0)
-        canvas.drawPath(edge, panelHairlinePaint)
+        io.github.offlineglass.rendering.GlassEdgeHighlight.drawPanelHairline(
+            canvas, edge, panelHairlinePaint, density, isDarkGlass())
         canvas.restoreToCount(save)
     }
 
@@ -12666,24 +12941,28 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
 
         rotation: Float,
 
-        shader: RuntimeShader?,
+        restingShader: RuntimeShader?,
 
         strokeWidthDp: Float = 1f,
 
         featherInside: Boolean = false,
         featherEdgePath: Path? = null,
+        edgeTransparency: Float = io.github.offlineglass.rendering.GlassEdgeHighlight.transparency,
+        animatedShader: RuntimeShader? = null,
+        circle: Boolean = false,
 
     ) {
         if (target === outerRect && adapterBarLayout() != null) {
-            drawBloomStroke(canvas, compoundMainRect, radius, alpha, rotation, shader, strokeWidthDp,
-                featherInside, featherEdgePath)
-            drawBloomStroke(canvas, compoundActionRect, height / 2f, alpha, rotation, shader, strokeWidthDp)
+            drawBloomStroke(canvas, compoundMainRect, radius, alpha, rotation, restingShader, strokeWidthDp,
+                featherInside, featherEdgePath, edgeTransparency)
+            drawBloomStroke(canvas, compoundActionRect, compoundActionRect.height() / 2f, alpha, rotation, restingShader, strokeWidthDp,
+                edgeTransparency = edgeTransparency)
             return
         }
 
         val highlightAlpha = if (target === compoundActionRect)
             alpha * (adapterBarLayout()?.actionHighlightScale ?: 1f) else alpha
-        if (highlightAlpha <= 0f || target.isEmpty || shader == null || !canvas.isHardwareAccelerated) return
+        if (highlightAlpha <= 0f || target.isEmpty || restingShader == null || !canvas.isHardwareAccelerated) return
 
         runCatching {
 
@@ -12694,6 +12973,30 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
             val halfWidth = width / 2f
 
             val halfHeight = height / 2f
+
+            if (featherEdgePath != null) {
+                // The main panel already clips to this very same contour.
+                lightingPath.set(featherEdgePath)
+                lightingPath.offset(-target.left, -target.top)
+            } else {
+                lightingRect.set(0f, 0f, width, height)
+                if (target === compoundMainRect && compoundCircleProgress >= 1f) {
+                    lightingPath.rewind()
+                    lightingPath.addOval(lightingRect, Path.Direction.CW)
+                } else lightingPath.setBottomBarSquircle(lightingRect, radius, when {
+                    restingShader === indicatorBloomShader -> indicatorSmoothing()
+                    target === compoundMainRect -> compoundMainSmoothing()
+                    else -> config.cornerSmoothing
+                })
+            }
+            val reach = 4.25f * density * strokeWidthDp
+            val shader = animatedShader?.takeIf {
+                runCatching {
+                    io.github.offlineglass.rendering.GlassEdgeHighlight.prepareAnimatedPanelEdge(
+                        it, lightingPath, reach, circle
+                    )
+                }.getOrDefault(false)
+            } ?: restingShader
 
             val uniformCache = exactBloomWork?.let { caches ->
                 synchronized(caches) { caches.getOrPut(shader) {
@@ -12722,25 +13025,24 @@ internal fun disableOpticalSurfaceNativeBlur(view: View) {
 
             bloomPaint.strokeWidth = density * strokeWidthDp
 
-            if (featherEdgePath != null) {
-                // The main panel already clips to this very same contour.
-                lightingPath.set(featherEdgePath)
-                lightingPath.offset(-target.left, -target.top)
-            } else {
-                lightingRect.set(0f, 0f, width, height)
-                lightingPath.setBottomBarSquircle(lightingRect, radius,
-                    if (shader === indicatorBloomShader) indicatorSmoothing() else config.cornerSmoothing)
-            }
-
             val save = canvas.save()
             val originalBloomAlpha = bloomPaint.alpha
             try {
                 canvas.translate(target.left, target.top)
                 val dark = isDarkGlass()
-                if (io.github.offlineglass.rendering.GlassEdgeHighlight.drawContinuousLight(
-                        canvas, lightingPath, bloomPaint, shader, 4.25f * density * strokeWidthDp, dark))
-                    return@runCatching
-                bloomPaint.alpha = io.github.offlineglass.rendering.GlassEdgeHighlight.fallbackLightAlpha(originalBloomAlpha, dark)
+                val drawn = if (shader === animatedShader) {
+                    traceOpticalWork("LiquidTab.Panel.AnimatedEdge") {
+                        io.github.offlineglass.rendering.GlassEdgeHighlight.drawContinuousLight(
+                            canvas, lightingPath, bloomPaint, shader, reach, dark, edgeTransparency, circle
+                        )
+                    }
+                } else {
+                    io.github.offlineglass.rendering.GlassEdgeHighlight.drawContinuousLight(
+                        canvas, lightingPath, bloomPaint, shader, reach, dark, edgeTransparency
+                    )
+                }
+                if (drawn) return@runCatching
+                bloomPaint.alpha = io.github.offlineglass.rendering.GlassEdgeHighlight.fallbackLightAlpha(originalBloomAlpha, dark, edgeTransparency)
                 shader.setFloatUniform("whiteLight", if (dark) 0f else 1f)
                 if (featherInside) {
                     if (featherEdgePath == null) canvas.clipPath(lightingPath)
@@ -12907,22 +13209,9 @@ internal fun surfaceContainerColor(dark: Boolean): Int {
                 else (slotCount - 1).coerceAtLeast(0)
         }
 
-        // XHS fragment changes and the global show/hide animation can overlap.
-
-        // Its native selected flags are stale for several draw frames (and in
-
-        // some builds Store remains selected while Home is already visible).
-
-        // The glass host is the sole hit target, so its own committed index is
-
-        // the stable source of truth.  This prevents animation invalidations
-
-        // from changing navigation state and keeps cold start on Home.
-
         if (targetAdapter?.usesCommittedSelection == true) {
-
+            appNavigationState?.confirmCommittedSelection(navigationSource, slotCount)?.let { return it }
             return selectedIndex.coerceIn(0, slotCount - 1)
-
         }
 
         // JD's hidden row can report two selected descendants at once and its
@@ -15113,6 +15402,7 @@ internal class BottomBarSquircleOutlineProvider(
     private val radius: () -> Float,
 
     private val smoothing: () -> Float = { 0.5f },
+    private val animatedPath: () -> Path? = { null },
 
 ) : android.view.ViewOutlineProvider() {
 
@@ -15123,6 +15413,12 @@ internal class BottomBarSquircleOutlineProvider(
 
 
     override fun getOutline(view: View, outline: android.graphics.Outline) {
+
+        val currentPath = animatedPath()
+        if (currentPath != null && !currentPath.isEmpty) {
+            outline.setPath(currentPath)
+            return
+        }
 
         rect.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
 

@@ -10,22 +10,44 @@ import android.graphics.Matrix
 import android.graphics.RuntimeShader
 import io.github.offlineglass.hook.GlassHostLayout
 import java.util.WeakHashMap
+import kotlin.math.roundToInt
 
 /** The caller supplies the exact local material edge and configured light uniforms. */
 internal object GlassEdgeHighlight {
     // Callers clip the centered stroke to the material, leaving 0.30 dp visible.
     const val BLACK_HAIRLINE_STROKE_DP = .60f
+    // The hidden rim is clipped in half before being sampled through the slider.
+    const val HIDDEN_BLACK_HAIRLINE_STROKE_DP = 1.20f
     const val LIGHT_BLACK_HAIRLINE_ALPHA = 70
     // Output opacity only: leave light distribution, feather width and the strength slider intact.
     private const val LIGHT_THEME_OPACITY = 200
-    @Volatile var transparency = io.github.offlineglass.config.GlassConfig.DEFAULT_HIGHLIGHT_TRANSPARENCY_PERCENT / 100f
+    @Volatile var transparency = 0f
+    fun panelLightAlpha(dark: Boolean, strength: Float, lowEnergyBackdrop: Boolean = false): Float =
+        ((if (lowEnergyBackdrop) .10f else if (dark) .58f else .75f) * strength).coerceIn(0f, 1f)
+
+    // Attenuate the composite, not the light uniform that defines feather width.
+    fun hiddenTransparency(transparency: Float, progress: Float): Float =
+        1f - (1f - transparency) * BottomBarIndicatorStyle.HIDDEN_SPECULAR_GAIN * progress.coerceIn(0f, 1f)
+
+    /** The caller clips to the same contour, leaving the inner half of the hairline. */
+    fun drawPanelHairline(canvas: Canvas, edge: Path, paint: Paint, density: Float, dark: Boolean,
+        progress: Float = 1f, strokeDp: Float = BLACK_HAIRLINE_STROKE_DP) {
+        val alpha = ((if (dark) 78 else LIGHT_BLACK_HAIRLINE_ALPHA) * progress.coerceIn(0f, 1f)).roundToInt()
+        if (alpha == 0) return
+        paint.shader = null
+        paint.blendMode = BlendMode.SRC_OVER
+        paint.style = Paint.Style.STROKE
+        paint.color = Color.argb(alpha, 0, 0, 0)
+        paint.strokeWidth = strokeDp * density
+        canvas.drawPath(edge, paint)
+    }
     private fun opacity(dark: Boolean, transparency: Float): Int =
         ((if (dark) 185 else LIGHT_THEME_OPACITY) * (1f - transparency) + .5f).toInt()
     fun fallbackLightAlpha(alpha: Int, dark: Boolean, transparency: Float = this.transparency): Int =
         ((if (dark) alpha.toFloat() else alpha * LIGHT_THEME_OPACITY / 255f) *
             (1f - transparency) + .5f).toInt()
     private val widths = floatArrayOf(4.5f, 3.3f, 2.3f, 1.3f)
-    private class EdgeState {
+    private class EdgeState(val animated: AnimatedPanelEdgeFalloff? = null) {
         val mask = ContinuousEdgeFalloff()
         val bounds = RectF()
         val local = Path()
@@ -35,6 +57,9 @@ internal object GlassEdgeHighlight {
         var geometry = 0
     }
     private val continuousStates = WeakHashMap<RuntimeShader, EdgeState>()
+    private val animatedPanelSource by lazy {
+        AnimatedPanelEdgeFalloff.source(GlassHostLayout.BLOOM_STROKE_DUAL_SHADER)
+    }
 
     fun shader(source: String = GlassHostLayout.BLOOM_STROKE_DUAL_SHADER,
         customize: (String) -> String = { it }): RuntimeShader {
@@ -44,21 +69,37 @@ internal object GlassEdgeHighlight {
         return effect
     }
 
+    fun animatedPanelShader(): RuntimeShader = RuntimeShader(animatedPanelSource).also { shader ->
+        synchronized(continuousStates) { continuousStates[shader] = EdgeState(AnimatedPanelEdgeFalloff()) }
+    }
+
+    internal fun animatedPanelReferenceShader(): RuntimeShader =
+        RuntimeShader(AnimatedPanelEdgeFalloff.source(GlassHostLayout.BLOOM_STROKE_DUAL_SHADER, false)).also { shader ->
+            synchronized(continuousStates) { continuousStates[shader] = EdgeState(AnimatedPanelEdgeFalloff(false)) }
+        }
+
+    fun prepareAnimatedPanelEdge(shader: RuntimeShader, path: Path, reach: Float, circle: Boolean): Boolean =
+        synchronized(continuousStates) { continuousStates[shader] }?.animated?.bind(shader, path, reach, circle) == true
+
     /** One draw for the light. The caller still owns the black outline. */
     fun drawContinuousLight(canvas: Canvas, edge: Path, paint: Paint, shader: RuntimeShader,
-        reach: Float, dark: Boolean, transparency: Float = this.transparency): Boolean {
+        reach: Float, dark: Boolean, transparency: Float = this.transparency, circle: Boolean = false): Boolean {
         val state = synchronized(continuousStates) { continuousStates[shader] } ?: return false
         if (edge.isEmpty || reach <= 0f) return false
         val tintAlpha = opacity(dark, transparency)
         if (tintAlpha == 0) return true
-        if (state.measuredGeneration != edge.generationId) {
-            edge.computeBounds(state.bounds, true)
-            if (state.bounds.isEmpty) return false
-            edge.offset(-state.bounds.left, -state.bounds.top, state.local)
-            state.geometry = state.local.approximate(.25f).contentHashCode()
-            state.measuredGeneration = edge.generationId
+        if (state.animated != null) {
+            if (!state.animated.bind(shader, edge, reach, circle)) return false
+        } else {
+            if (state.measuredGeneration != edge.generationId) {
+                edge.computeBounds(state.bounds, true)
+                if (state.bounds.isEmpty) return false
+                edge.offset(-state.bounds.left, -state.bounds.top, state.local)
+                state.geometry = state.local.approximate(.25f).contentHashCode()
+                state.measuredGeneration = edge.generationId
+            }
+            state.mask.bind(shader, state.local, state.bounds.width(), state.bounds.height(), state.geometry, reach)
         }
-        state.mask.bind(shader, state.local, state.bounds.width(), state.bounds.height(), state.geometry, reach)
         if (state.dark != dark || state.tintAlpha != tintAlpha) {
             shader.setColorUniform("edgeTint", if (dark) Color.argb(tintAlpha, 210, 210, 210)
                 else Color.argb(tintAlpha, 255, 255, 255))
@@ -75,7 +116,8 @@ internal object GlassEdgeHighlight {
     }
 
     fun draw(canvas: Canvas, edge: Path, paint: Paint, shader: RuntimeShader, density: Float, dark: Boolean,
-        lightEnabled: Boolean, transparency: Float = this.transparency, blackOutline: Boolean = true) {
+        lightEnabled: Boolean, transparency: Float = this.transparency, blackOutline: Boolean = true,
+        outlineProgress: Float = 1f, outlineStrokeDp: Float = BLACK_HAIRLINE_STROKE_DP) {
         if (!canvas.isHardwareAccelerated || edge.isEmpty) return
         val save = canvas.save()
         val originalWidth = paint.strokeWidth
@@ -99,11 +141,7 @@ internal object GlassEdgeHighlight {
                 }
             }
             if (blackOutline) {
-                paint.shader = null
-                paint.blendMode = BlendMode.SRC_OVER
-                paint.color = Color.argb(if (dark) 78 else LIGHT_BLACK_HAIRLINE_ALPHA, 0, 0, 0)
-                paint.strokeWidth = BLACK_HAIRLINE_STROKE_DP * density
-                canvas.drawPath(edge, paint)
+                drawPanelHairline(canvas, edge, paint, density, dark, outlineProgress, outlineStrokeDp)
             }
         } finally {
             if (lightEnabled) shader.setFloatUniform("featherBand", 0f)

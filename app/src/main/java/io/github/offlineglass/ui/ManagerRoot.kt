@@ -52,21 +52,32 @@ fun ManagerRoot(settings: ManagerSettings, actions: UiActions) {
         LocalIosDark provides dark, LocalIosSmoothing provides settings.glass.cornerSmoothing) {
     val rootBackdrop = rememberLayerBackdrop()
     var rootNoticeVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
+    var materialMenuAnchor by androidx.compose.runtime.remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var frostConfirmation by rememberSaveable { mutableStateOf(false) }
     val settingsActions = actions.copy(setFrostedGlassEnabled = { enabled ->
         if (enabled && settings.glass.blurRadius == 0f) frostConfirmation = true
         else actions.setFrostedGlassEnabled(enabled)
     })
     Box(Modifier.fillMaxSize()) {
-    // The dialog is the sole consumer; don't record a redundant full-screen
-    // backdrop during ordinary scrolling when no dialog is visible.
-    Box(Modifier.fillMaxSize().then(if (rootNoticeVisible || frostConfirmation) Modifier.layerBackdrop(rootBackdrop) else Modifier)) {
-    when (settings.uiMode) {
-        UiMode.MATERIAL -> MaterialManager(settings, selectedPage, onSelected, settingsActions)
-        UiMode.MIUIX -> MiuixManager(settings, selectedPage, onSelected, settingsActions)
+    val needsBackdrop = rootNoticeVisible || frostConfirmation ||
+        (materialMenuAnchor != null && !settings.solidBarEnabled)
+    Box(Modifier.fillMaxSize().then(if (needsBackdrop) Modifier.layerBackdrop(rootBackdrop) else Modifier)) {
+        CompositionLocalProvider(LocalOpenManagerMaterialMenu provides { materialMenuAnchor = it }) {
+            when (settings.uiMode) {
+                UiMode.MATERIAL -> MaterialManager(settings, selectedPage, onSelected, settingsActions)
+                UiMode.MIUIX -> MiuixManager(settings, selectedPage, onSelected, settingsActions)
+            }
+        }
     }
+    materialMenuAnchor?.let { anchor ->
+        ManagerMaterialMenu(settings, rootBackdrop, anchor, dark,
+            onDismiss = { materialMenuAnchor = null },
+            onSelect = { index ->
+                materialMenuAnchor = null
+                if (index != settings.managerMaterialIndex) settingsActions.selectManagerMaterial(index)
+            })
     }
-    RootPermissionNotice(rootBackdrop, dark, settings.glass.blurRadius, suppressed = frostConfirmation,
+    RootPermissionNotice(rootBackdrop, dark, settings.glass.blurRadius, suppressed = frostConfirmation || materialMenuAnchor != null,
         highlightStrength = settings.glass.darkBarHighlightStrength) {
         rootNoticeVisible = it
     }
