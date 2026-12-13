@@ -9,8 +9,20 @@ import re,sys,lzma,json,struct,collections
 N=Path(__file__).resolve().parents[1]; P=N/'payload'; I=Path(__file__).resolve().parent
 sys.path.insert(0,str(N));from resolve_contract import Elf
 SOURCES=[N/'semantics_provider.cpp']+[P/s for s in ['cold_code_guard_settings_v33.cpp','shell_bootstrap_v3.cpp','material_roles_v59.cpp','kyant_bridge_v163.cpp']]
-TABLES={'kGuardChecks','kNativeChecks','kWidgetFilterSpaceChecks','kWidgetStageChecks','kWidgetImageChecks','kWidgetSnapshotChecks','kMenuBlurAbiChecks','kMenuContinuousChecks'}
+TABLES={'kGuardChecks','kNativeChecks','kWallpaperChecks','kWidgetFilterSpaceChecks','kWidgetStageChecks','kWidgetImageChecks','kWidgetSnapshotChecks','kMenuBlurAbiChecks','kMenuContinuousChecks'}
 NUMBER=r'(?:0x[0-9a-fA-F]+|[0-9]+)'
+# These checks are used only by optional menu reveal, wallpaper input,
+# texture mapping and widget image capture. The runtime stage remains required.
+OPTIONAL_TABLES={'kWidgetFilterSpaceChecks','kWidgetImageChecks','kWidgetSnapshotChecks','kMenuBlurAbiChecks'}
+OPTIONAL_ROLES={
+ 'kNativeMenuBlurMake','kNativeClassicEquals','kEngineGetLocalCoverage',
+ 'kEngineInitCompose','kVtBlurFilter','kVtBlurRect','kVtClassicBlurRect','kVtComposeFilter',
+ 'kEngineConsumeBackdrop','kEngineMakeTextureInput',
+ 'kWidgetSnapshot_call','kWidgetSnapshot_target','kWidgetSnapshot_continuation',
+ 'kWidgetImage_draw','kWidgetImage_canvas_vtable','kWidgetImage_image_vtable',
+ 'kWidgetImage_wrapper_vtable','kWidgetImage_gpu_vtable','kWidgetImage_gpu_size',
+ 'kWidgetImage_impeller_vtable','kWidgetImage_impeller_size',
+}
 def canonical(name):return re.sub(r'\d+\$_\d+','{lambda}',name)
 def symbols(e):return [(canonical(n),a,z,k)for n,a,z,k in Elf(lzma.decompress(e.section_bytes(e.sections['.gnu_debugdata']))).symbols()]
 def mask(w,prev=0):
@@ -119,15 +131,28 @@ def candidates(e,ss,r):
    if len(callee)!=1 or branch(words[c['word']],pc+c['word']*4)!=callee[0][1]+c['offset']:ok=False;break
   if ok:result.append(((words[0]>>10)&4095)<<r['field_scale']if r.get('field_scale',-1)>=0 else pc+r['target_in_window'])
  return [start]if r.get('validation')and result else result
+def optional_contracts(rows):
+ mapping={int(k):v for k,v in json.loads((I/'engine_rewrite_evidence.json').read_text()).items()}
+ optional={i for i,row in enumerate(rows) if row['role'] in OPTIONAL_ROLES}
+ assert {rows[i]['role'] for i in optional}==OPTIONAL_ROLES
+ for header in sorted(P.glob('*.h')):
+  source=header.read_text()
+  for table in OPTIONAL_TABLES:
+   match=re.search(r'\b'+table+r'\s*\[\]\s*=\s*\{(.*?)\n\};',source,re.S)
+   if match:
+    optional.update(mapping[int(pc,0)] for pc in re.findall(r'^\s*\{\s*('+NUMBER+r')\s*,',match[1],re.M))
+ return optional
+
 def emit():
- rows=json.loads((I/'engine_contracts.json').read_text())['rows'];lines=['#pragma once','struct EngineCall{unsigned word;const char*semantic;unsigned offset;};','struct EngineContract{const char*role;const char*semantic;unsigned kind,symbol_size,offset,target_in_window,count;const uint32_t*words;const uint32_t*masks;unsigned calls;const EngineCall*relations;bool entry,validation;int field_scale;};']
+ rows=json.loads((I/'engine_contracts.json').read_text())['rows'];optional=optional_contracts(rows)
+ lines=['#pragma once','struct EngineCall{unsigned word;const char*semantic;unsigned offset;};','struct EngineContract{const char*role;const char*semantic;unsigned kind,symbol_size,offset,target_in_window,count;const uint32_t*words;const uint32_t*masks;unsigned calls;const EngineCall*relations;bool entry,validation;int field_scale;bool optional;};']
  for i,r in enumerate(rows):
   if not r['words']:continue
   lines+=['static const uint32_t engine_words_%d[]={%s};'%(i,','.join(hex(w)for w in r['words'])),'static const uint32_t engine_masks_%d[]={%s};'%(i,','.join(hex(w)for w in r['masks']))]
   if r['calls']:lines+=['static const EngineCall engine_calls_%d[]={%s};'%(i,','.join('{%d,%s,%d}'%(c['word'],json.dumps(c['semantic']),c['offset'])for c in r['calls']))]
  lines+=['static const EngineContract engine_contracts[]={']
  for i,r in enumerate(rows):
-  n=len(r['words']);calls=len(r['calls']);lines+=['{%s,%s,%d,%d,%d,%d,%d,%s,%s,%d,%s,%s,%s,%d},'%(json.dumps(r['role']),json.dumps(r['semantic']),r['kind'],r['symbol_size'],r['offset'],r.get('target_in_window',0),n,'engine_words_'+str(i)if n else'nullptr','engine_masks_'+str(i)if n else'nullptr',calls,'engine_calls_'+str(i)if calls else'nullptr',str(r['entry']).lower(),str(bool(r['validation'])).lower(),r['field_scale'])]
+  n=len(r['words']);calls=len(r['calls']);lines+=['{%s,%s,%d,%d,%d,%d,%d,%s,%s,%d,%s,%s,%s,%d,%s},'%(json.dumps(r['role']),json.dumps(r['semantic']),r['kind'],r['symbol_size'],r['offset'],r.get('target_in_window',0),n,'engine_words_'+str(i)if n else'nullptr','engine_masks_'+str(i)if n else'nullptr',calls,'engine_calls_'+str(i)if calls else'nullptr',str(r['entry']).lower(),str(bool(r['validation'])).lower(),r['field_scale'],str(i in optional).lower())]
  lines+=['};','static constexpr unsigned home_engine_contract_count=sizeof(engine_contracts)/sizeof(engine_contracts[0]);'];(I/'engine_contract.generated.h').write_text('\n'.join(lines)+'\n')
 if __name__=='__main__':
  rows=create(sys.argv[1]);emit();print('contracts',len(rows))

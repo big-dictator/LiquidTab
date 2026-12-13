@@ -306,6 +306,11 @@ internal object SpotifyHomeTopBar {
         private fun button(initialCells: List<SpotifyHeaderBinding.Button>, avatar: Boolean): GlassHostLayout {
             var cells=initialCells
             var drawnCells=initialCells
+            fun primarySegment(width: Float, collapsed: Int, expanded: Int): Float {
+                val reveal = SpotifyFilterTransition.reveal(width, collapsed, expanded)
+                val each = expanded.toFloat() / drawnCells.size.coerceAtLeast(1)
+                return minOf(width, collapsed + (each - collapsed) * reveal)
+            }
             var panel: GlassHostLayout?=null
             var tapX=Float.NaN
             val primaryRole=SpotifyHeaderBinding.role(initialCells.first().label)
@@ -421,18 +426,22 @@ internal object SpotifyHomeTopBar {
                     return null
                 }
                 override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
-                    val segment=SpotifyFilterTransition.segment(host.width.toFloat(),primaryWidth,expandedWidth)
+                    val segment=primarySegment(host.width.toFloat(),primaryWidth,expandedWidth)
                     val action=when {
                         !expandable -> 0
-                        tapX.isFinite() -> if(tapX>=segment)1 else 0
-                        else -> index.coerceIn(0,1)
+                        tapX.isFinite() && tapX < segment -> 0
+                        tapX.isFinite() && drawnCells.size > 1 -> {
+                            val fraction = (tapX - segment) / (host.width - segment).coerceAtLeast(1f)
+                            1 + (fraction * (drawnCells.size - 1)).toInt().coerceIn(0, drawnCells.size - 2)
+                        }
+                        else -> index.coerceIn(0,drawnCells.lastIndex.coerceAtLeast(0))
                     }
                     tapX=Float.NaN
                     // An accepted visible child can temporarily leave the native
                     // lazy-row snapshot. Refresh/reveal its label via the binding;
                     // never turn that right-side tap into a primary-button click.
                     val target=if(action==0)cells.firstOrNull() else
-                        drawnCells.getOrNull(1)?.takeIf { presentationExpanded }
+                        drawnCells.getOrNull(action)?.takeIf { presentationExpanded }
                     if(action>0)localIntent=null
                     val result=target?.let {
                         if(!avatar)beginNativeFilterClick(it.label)
@@ -450,7 +459,7 @@ internal object SpotifyHomeTopBar {
                     }
                     val selected=motion.selected().toFloat().coerceIn(0f,1f)
                     val expansion=SpotifyFilterTransition.reveal(frame.width.toFloat(),primaryWidth,expandedWidth)
-                    val segment=SpotifyFilterTransition.segment(frame.width.toFloat(),primaryWidth,expandedWidth)
+                    val segment=primarySegment(frame.width.toFloat(),primaryWidth,expandedWidth)
                     val extra=(frame.width-segment).coerceAtLeast(0f)
                     if(expandable && selected>0f) {
                         val inset=3f*frame.density
@@ -461,10 +470,20 @@ internal object SpotifyHomeTopBar {
                     }
                     text.textSize=16f*frame.scaledDensity
                     drawnCells.forEachIndexed { i,cell ->
-                        text.color=if(if(i==0 && expandable)selected>.5f else cell.selected)Color.BLACK else Color.WHITE
+                        val active = if (i == 0 && expandable) selected > .5f else cell.selected
+                        text.color = when {
+                            !active -> Color.WHITE
+                            config.glassmioEnabled && !(i == 0 && expandable && config.darkAlpha * selected > .55f) -> nativeGreen
+                            else -> Color.BLACK
+                        }
                         text.alpha=if(i==0)255 else (255*expansion).roundToInt().coerceIn(0,255)
-                        val center=if(!expandable)frame.width/2f else if(i==0)minOf(frame.width.toFloat(),segment)/2f else segment+extra/2f
+                        val center=if(!expandable)frame.width/2f else if(i==0)minOf(frame.width.toFloat(),segment)/2f else segment + extra * (i - .5f) / (drawnCells.size - 1).coerceAtLeast(1)
+                        val clip = canvas.save()
+                        val span = if (!expandable) frame.width.toFloat() else if (i == 0) segment
+                            else extra / (drawnCells.size - 1).coerceAtLeast(1)
+                        canvas.clipRect(center - span/2, 0f, center + span/2, frame.height.toFloat())
                         canvas.drawText(cell.label,center,frame.height/2f-(text.ascent()+text.descent())/2f,text)
+                        canvas.restoreToCount(clip)
                     }
                 }
             }

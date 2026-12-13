@@ -27,6 +27,8 @@ import java.lang.ref.WeakReference
 /** International Bilibili's tab_host is Compose-backed, not a row of child Views. */
 internal object BilibiliInAdapter : TargetAdapter {
     override val key = "bilibili_in"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
+    override val staticGlasmioArtwork = true
     override val homeOnlyNavigation: Boolean get() = io.github.offlineglass.BuildConfig.BETA_BUILD
     override fun installHooks(lpparam: io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage.LoadPackageParam, spec: TargetSpec) {
         if (lpparam.processName == "$PACKAGE_NAME:web") {
@@ -81,7 +83,7 @@ internal object BilibiliInAdapter : TargetAdapter {
     private var searchLayout: SearchLayout? = null
 
     override fun barLayout(config: GlassConfig, width: Int, height: Int, density: Float, slots: Int): AdapterBarLayout? {
-        if (!config.bilibiliTopBar || !config.bilibiliInDetachedSearch || slots != 4 || height <= 0 || width <= height+12*density) return null
+        if (!config.bilibiliInDetachedSearch || slots != 4 || height <= 0 || width <= height+12*density) return null
         val mask = config.hiddenMask and 15
         searchLayout?.let {
             if (it.width == width && it.height == height && it.density == density && it.hiddenMask == mask) return it.bar
@@ -135,7 +137,8 @@ internal object BilibiliInAdapter : TargetAdapter {
     private fun drawNavigation(canvas: Canvas, frame: AdapterNavigationFrame, searchPress: Float) {
         BilibiliInRenderer.draw(
         canvas, frame.extraScale, frame.slotCount, frame.width, frame.height, frame.artworkSlotWidth,
-        frame.density, frame.iconScale, frame.textSize, frame.scaledDensity,
+        frame.density, if (frame.glasmio) frame.glasmioIconPx / (23f * frame.density * 1.15f) else frame.iconScale,
+        frame.textSize, frame.scaledDensity,
         frame.selectedIndex, frame.enabledIndices, frame.iconOnly, frame.darkGlass, frame.hideSelectedForOptics,
         frame.managerEnglishLabels, frame.feedCollapseLayout,
         )

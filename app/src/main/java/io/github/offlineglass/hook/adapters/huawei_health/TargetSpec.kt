@@ -15,7 +15,7 @@ internal val targetSpec = TargetSpec(
     ),
     idHints = setOf("hw_main_tabs", "hw_health_main_viewpager"),
     preferredSlots = 2..7,
-    defaultAccentColor = 0xFF00A392.toInt(),
-    glassAccentColor = 0xFF00A392.toInt(),
+    defaultAccentColor = 0xFFE26C38.toInt(),
+    glassAccentColor = 0xFFE26C38.toInt(),
     entryLabels = listOf("首页", "运动", "健康", "我的"),
 )

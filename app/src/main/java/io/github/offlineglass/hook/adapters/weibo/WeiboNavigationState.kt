@@ -169,12 +169,16 @@ internal class WeiboNavigationState(private val context: Context) : AppNavigatio
         }
     }
 
+    override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? =
+        activeHost?.findWeiboTabHost()?.currentTab?.takeIf { it in 0 until slotCount }
+
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
         val glassHost = host as? GlassHostLayout ?: return false
         refreshNavigationSource(glassHost)
         val tabHost = glassHost.findWeiboTabHost() ?: return false
         return runCatching {
             tabHost.currentTab = index
+            if (tabHost.currentTab != index) return false
             WeiboAdapter.currentTab = index
             glassHost.postInvalidateOnAnimation()
             true

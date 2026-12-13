@@ -20,20 +20,93 @@ internal object BilibiliDetailInsetsHooks {
     private val ownedStatusPadding = WeakHashMap<View, Int>()
     private val focusedInsets = WeakHashMap<View, WindowInsets>()
     private val owners = WeakHashMap<View, WeakReference<Activity>>()
-    private val insetGeometry = WeakHashMap<View, String>()
+    private class Geometry(root: View) {
+        var width = 0
+        var height = 0
+        var dpWidth = 0
+        var dpHeight = 0
+        var orientation = 0
+        val location = IntArray(2)
+        val hasImmersionStub = runCatching { XposedHelpers.hasMethod(root, "getDecorViewImmersiveStub") }.getOrDefault(false)
+    }
+    private val insetGeometry = WeakHashMap<View, Geometry>()
     private val ownedLayoutFlag = WeakHashMap<View, Boolean>()
     private val ownedImmersion = WeakHashMap<View, Boolean>()
     private val windowModes = WeakHashMap<View, Boolean>()
+    // ART can inline the platform getter inside AndroidX. Intercept the verified
+    // caller boundary too, rebuilding only when the native result still has a gap.
+    fun bindCompatViewportReader(loader: ClassLoader, viewport: Class<*>) {
+        val compat = loader.loadClass("androidx.core.view.WindowInsetsCompat")
+        val unwrap = compat.getMethod("toWindowInsets")
+        val wrap = compat.getMethod("toWindowInsetsCompat", WindowInsets::class.java)
+        val reader = loader.loadClass("androidx.core.view.ViewCompat").getMethod("getRootWindowInsets", View::class.java)
+        check(reader.returnType == compat && unwrap.returnType == WindowInsets::class.java && wrap.returnType == compat)
+        XposedBridge.hookMethod(reader, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val view = param.args[0] as? View ?: return
+                if (!viewport.isInstance(view) || detailWindows[view.rootView] != true || windowed(view.rootView)) return
+                val original = unwrap.invoke(param.result ?: return) as? WindowInsets ?: return
+                val filtered = withoutNavigationBottom(original)
+                if (filtered !== original) param.result = wrap.invoke(null, filtered)
+            }
+        })
+    }
+    fun bindCommentViewportDispatch(viewport: Class<*>) {
+        val dispatch = viewport.getMethod("dispatchApplyWindowInsets", WindowInsets::class.java)
+        if (dispatch.declaringClass == View::class.java) return
+        XposedBridge.hookMethod(dispatch, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val view = param.thisObject as? View ?: return
+                if (!viewport.isInstance(view) || detailWindows[view.rootView] != true || windowed(view.rootView)) return
+                val insets = param.args[0] as? WindowInsets ?: return
+                param.args[0] = withoutNavigationBottom(insets)
+            }
+        })
+    }
+
+    fun refreshCommentInsets(viewport: Class<*>, invalidateComposition: (View) -> Unit) {
+        detailWindows.keys.toList().forEach { root ->
+            if (!root.isAttachedToWindow || windowed(root)) return@forEach
+            root.requestApplyInsets()
+            // Discovery can complete after the first native composition. Visit the
+            // existing viewport once, keeping its original composition and scroll state.
+            val pending = ArrayDeque<Pair<View, Boolean>>()
+            pending.add(root to false)
+            var remaining = 2048
+            while (pending.isNotEmpty() && remaining-- > 0) {
+                val (view, inside) = pending.removeFirst()
+                val inComments = inside || viewport.isInstance(view)
+                if (inComments && view.javaClass.name == "androidx.compose.ui.platform.ComposeView") {
+                    invalidateComposition(view)
+                } else if (view is android.view.ViewGroup) {
+                    for (i in 0 until view.childCount) pending.add(view.getChildAt(i) to inComments)
+                }
+            }
+        }
+    }
+
     private fun windowed(root: View): Boolean = owners[root]?.get()?.let(BilibiliDetailWindowMode::windowed) == true
     private fun validateInsets(root: View): Boolean {
         val config = root.resources.configuration
-        val key = "${root.width}/${root.height}/${config.screenWidthDp}/${config.screenHeightDp}/${config.orientation}"
-        if (insetGeometry.put(root, key) != key) focusedInsets.remove(root)
+        val key = insetGeometry.getOrPut(root) { Geometry(root) }
+        if (key.width != root.width || key.height != root.height || key.dpWidth != config.screenWidthDp ||
+            key.dpHeight != config.screenHeightDp || key.orientation != config.orientation) {
+            key.width = root.width
+            key.height = root.height
+            key.dpWidth = config.screenWidthDp
+            key.dpHeight = config.screenHeightDp
+            key.orientation = config.orientation
+            focusedInsets.remove(root)
+        }
         if (!windowed(root)) return true
         focusedInsets.remove(root)
         return false
     }
-    fun install(loader: ClassLoader, targetPackage: String = "tv.danmaku.bili") {
+    fun install(
+        loader: ClassLoader,
+        targetPackage: String = "tv.danmaku.bili",
+        nativeCommentViewport: ((View) -> Boolean)? = null,
+    ) {
         XposedBridge.hookAllMethods(View::class.java, "setSystemUiVisibility", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (detailWindows[param.thisObject] != true || param.args.size != 1) return
@@ -57,13 +130,28 @@ internal object BilibiliDetailInsetsHooks {
         // Keep a covered video page at its last focused geometry. Overlay IME
         // and system-bar animations belong to the assistant, not this player.
         for (method in listOf("dispatchApplyWindowInsets", "dispatchWindowInsetsAnimationProgress")) {
+            val mainDispatch = targetPackage == "tv.danmaku.bili" && method == "dispatchApplyWindowInsets"
             XposedBridge.hookAllMethods(View::class.java, method, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val view = param.thisObject as? View ?: return
                     val root = view.rootView
-                    if (view !== root || detailWindows[root] != true) return
+                    if (mainDispatch && view is android.view.ViewGroup) {
+                        val incoming = param.args[0] as? WindowInsets ?: return
+                        if (BilibiliMainInsets.applies(root, view, incoming)) {
+                            // Main's native listener merges both stable sources into content padding.
+                            param.args[0] = withoutNavigationBottom(incoming, includeTappable = true)
+                            return
+                        }
+                    }
+                    if (detailWindows[root] != true) return
+                    if (view !== root && nativeCommentViewport?.invoke(view) != true) return
                     if (!validateInsets(root)) return
                     val incoming = param.args.firstOrNull() as? WindowInsets ?: return
+                    if (view !== root) {
+                        // Compose also uses the dispatched navigation inset for input padding.
+                        param.args[0] = withoutNavigationBottom(incoming)
+                        return
+                    }
                     if (root.hasWindowFocus()) focusedInsets[root] = incoming
                     else param.args[0] = focusedInsets[root] ?: withoutOverlayIme(incoming)
                 }
@@ -82,7 +170,8 @@ internal object BilibiliDetailInsetsHooks {
                     focusedInsets[root] = original
                     original
                 } else focusedInsets[root] ?: withoutOverlayIme(original)
-                param.result = if (isCommentViewport(view)) withoutNavigationBottom(stable) else stable
+                param.result = if (nativeCommentViewport?.invoke(view) == true || isCommentViewport(view))
+                    withoutNavigationBottom(stable) else stable
             }
         })
         // Let the native edge-to-edge service calculate status/cutout and player geometry first.
@@ -180,7 +269,8 @@ internal object BilibiliDetailInsetsHooks {
         if (!decor.hasWindowFocus()) return
         // HyperOS can keep fitting the gesture edge even when the app restores its navigation
         // layout flag. Opt out at that edge; retain/correct the status fit independently below.
-        runCatching {
+        val geometry = insetGeometry.getOrPut(decor) { Geometry(decor) }
+        if (geometry.hasImmersionStub) runCatching {
             val stub = XposedHelpers.callMethod(decor, "getDecorViewImmersiveStub") ?: return@runCatching
             if (XposedHelpers.callMethod(stub, "isForceImmersive") != true) {
                 ownedImmersion[decor] = true
@@ -191,7 +281,7 @@ internal object BilibiliDetailInsetsHooks {
         val content = activity.findViewById<View>(android.R.id.content) ?: return
         val insets = content.rootWindowInsets
         val status = insets?.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())?.top ?: 0
-        val location = IntArray(2)
+        val location = geometry.location
         content.getLocationInWindow(location)
         val fullscreen = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_FULLSCREEN != 0 ||
             insets?.isVisible(WindowInsets.Type.statusBars()) == false ||
@@ -218,21 +308,29 @@ internal object BilibiliDetailInsetsHooks {
         var current: View? = view
         while (current != null) {
             if (BilibiliCommentGlass.isRegisteredView(current)) return true
-            if (runCatching { current!!.resources.getResourceEntryName(current!!.id) }.getOrNull() == "comment_container") return true
+            if (current.id != View.NO_ID && runCatching { current!!.resources.getResourceEntryName(current!!.id) }.getOrNull() == "comment_container") return true
             current = current.parent as? View
         }
         return false
     }
 
-    private fun withoutNavigationBottom(original: WindowInsets): WindowInsets {
+    private fun withoutNavigationBottom(original: WindowInsets, includeTappable: Boolean = false): WindowInsets {
         val type = WindowInsets.Type.navigationBars()
         val visible = original.getInsets(type)
         val stable = original.getInsetsIgnoringVisibility(type)
         if (visible.bottom == 0 && stable.bottom == 0) return original
-        return WindowInsets.Builder(original)
+        val builder = WindowInsets.Builder(original)
             .setInsets(type, Insets.of(visible.left, visible.top, visible.right, 0))
             .setInsetsIgnoringVisibility(type, Insets.of(stable.left, stable.top, stable.right, 0))
-            .build()
+        if (includeTappable) {
+            val tappable = WindowInsets.Type.tappableElement()
+            val tap = original.getInsets(tappable)
+            val stableTap = original.getInsetsIgnoringVisibility(tappable)
+            if (tap.bottom != 0) builder.setInsets(tappable, Insets.of(tap.left, tap.top, tap.right, 0))
+            if (stableTap.bottom != 0) builder.setInsetsIgnoringVisibility(tappable,
+                Insets.of(stableTap.left, stableTap.top, stableTap.right, 0))
+        }
+        return builder.build()
     }
 
     private fun withoutOverlayIme(original: WindowInsets): WindowInsets =

@@ -76,7 +76,7 @@ internal object CainiaoArtworkCapture {
             canvas.clipRect(index * slotWidth, 0f, (index + 1) * slotWidth, target.height.toFloat())
             drawLeaf(canvas, icon, center, top, ENLARGEMENT)
             drawLabel(canvas, label, center, top + iconHeight + gap, ENLARGEMENT,
-                if (managerEnglishLabels) NavigationLabelLocalization.toEnglish("cainiao", label.text.toString())
+                if (managerEnglishLabels) NavigationLabelLocalization.localize("cainiao", label.text.toString())
                 else label.text.toString())
             // Badge size and colour stay native; anchor follows the enlarged icon's top/right.
             val newIconRight = center + icon.width * icon.scaleX * ENLARGEMENT / 2f

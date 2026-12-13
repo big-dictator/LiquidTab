@@ -452,12 +452,29 @@ internal object BilibiliStoryCommentHooks {
         var invalidateAmbient: () -> Unit = {}
         fun stop() { animator?.cancel() }
         private val sourceField = View::class.java.getDeclaredField("mRenderNode").apply { isAccessible = true }
+        private val control = io.github.offlineglass.hook.glasmio.GlasmioControls()
         override fun draw(canvas: Canvas) {
             if (bounds.isEmpty) return
             val config = HookConfigReader.read(host.context, packageName)
             val d = host.resources.displayMetrics.density
             val dark = host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
             val w = bounds.width(); val h = bounds.height(); val radius = min(w, h) / 2f
+            if (config.glassmioEnabled) {
+                sampleMatrix.reset()
+                (scene.parent as? View)?.transformMatrixToGlobal(sampleMatrix)
+                host.transformMatrixToLocal(sampleMatrix)
+                val point = floatArrayOf(0f, 0f)
+                sampleMatrix.mapPoints(point)
+                if (control.draw(host, canvas, config, dark, sourceField.get(scene) as? RenderNode,
+                        point[0], point[1], w, h)) {
+                    if (ambient.hasDisplayList()) {
+                        ambient.discardDisplayList()
+                        signature = ""
+                        invalidateAmbient()
+                    }
+                    return
+                }
+            } else control.release()
             rect.set(bounds)
             if (circular) { path.reset(); path.addOval(rect, Path.Direction.CW) }
             else path.setBottomBarSquircle(rect, radius, config.cornerSmoothing)

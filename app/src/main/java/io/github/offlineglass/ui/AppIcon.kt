@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import io.github.offlineglass.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +45,14 @@ internal fun WarmAppIcons(installedPackages: Set<String>) {
 
 @Composable
 fun AppIcon(packageName: String, displayName: String, modifier: Modifier = Modifier) {
+    if (packageName == HyperOsApps.route) {
+        Image(
+            painter = painterResource(R.drawable.ic_xiaomi_hyperos),
+            contentDescription = displayName,
+            modifier = modifier.size(48.dp),
+        )
+        return
+    }
     val context = LocalContext.current
     var bitmap by remember(packageName) { mutableStateOf(AppIconCache.get(packageName)) }
     LaunchedEffect(packageName) {

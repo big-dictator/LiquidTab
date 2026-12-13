@@ -1,6 +1,9 @@
 package io.github.offlineglass.hook.adapters.tiktok
 
 import android.graphics.*
+import android.animation.ValueAnimator
+import io.github.offlineglass.hook.GlassHostLayout
+import io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
@@ -22,7 +25,6 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
     private var publishCenterX = .5f
     private var publishCenterY = .5f
     private val opticalCache = TikTokOpticalCache(host, ::videoBackdrop)
-    private val backdropHold = TikTokBackdropHold()
     private var opticalWorker: android.os.HandlerThread? = null
     private var opticalHandler: android.os.Handler? = null
     override fun opticalSurfaceCopyHandler(): android.os.Handler = opticalHandler ?: run {
@@ -56,8 +58,6 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
     private var lastArtworkRead = 0L
     private var liveTexture: android.view.TextureView? = null
     private var sampledSurfaceTexture: android.graphics.SurfaceTexture? = null
-    private var textureGapStarted = 0L
-    private var waitingForTexture = false
     private val texturePosition = IntArray(2)
     private var textureLeft = Int.MIN_VALUE
     private var textureTop = Int.MIN_VALUE
@@ -75,35 +75,23 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
     private var sceneReady = false
     private var outerSceneEpoch = -1L
     private var blurSceneEpoch = -1L
-    private var sceneRoot: ViewGroup? = null
-    private var sceneDirty = true
-    private var sceneCollectedAt = 0L
-    private var sceneViews: List<View> = emptyList()
-    private val sceneLayoutListener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
-        sceneDirty = true
-        if (ownsSampler && host.isShown) host.invalidate()
-    }
+    private val scene = sampler.scene
+    private var recordedRevision = -1L
+    private var lastHostFrame = -1L
     override fun onLiveBackdropRecorded(selectedIndex: Int) {
         // A wrapper recorded before the first native display list is usable
         // contains no live-node reference. Rebuild both derived caches when
         // that first valid scene arrives, even if their display lists exist.
         if (liveTexture == null || !sceneReady) sceneEpoch++
         sceneReady = true
-        // Top panels have Session.framePulse; the bottom deliberately has no
-        // continuous pump. Updating a sibling scene RenderNode does not dirty
-        // this host's cached display list. Submit the newly committed input
-        // to the bottom optics in this traversal, including the first valid
-        // frame after an empty/transition background.
-        if (ownsSampler && host.isAttachedToWindow && host.isShown) host.invalidate()
+        // A new scene must also refresh paused, live and photo panels.
+        if (host.isAttachedToWindow && host.isShown) host.invalidate()
     }
     override val allowsSoftwareBackdropCapture = false
     override val pauseBackdropDuringBarExit = true
-    // Discovering a Surface is not a completed capture. In particular live
-    // preview source changes must not turn the existing GPU scene off while
-    // the asynchronous first frame is still pending.
-    // Bottom composites ordinary page pixels over any independent Surface
-    // sample. A decoder sample must not disable its cover/photo scene.
-    override fun needsSurfaceBackdrop() = !ownsSampler && liveTexture == null && videoBackdrop() != null
+    // The sampled decoder is an underlay. Keep native covers, photos and
+    // overlay controls live on every panel even while the decoder is pending.
+    override fun needsSurfaceBackdrop() = false
     override fun reuseOuterBackdropForSurface(surfaceActive: Boolean) = surfaceActive
     override fun opticalBlurNodeNeedsRecord(prepared: Boolean, backdrop: Bitmap?, width: Int, height: Int, effect: RenderEffect?) =
         if (liveTexture != null) blurSceneEpoch != sceneEpoch || !prepared || width != blurWidth || height != blurHeight || effect !== blurEffect
@@ -128,7 +116,7 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
     override fun canReuseLiveBackdrop(selectedIndex: Int): Boolean {
         val texture = liveTexture ?: return false
         val timestamp = runCatching { texture.surfaceTexture?.timestamp }.getOrNull() ?: return false
-        val reuse = sceneReady && (!ownsSampler || !sceneDirty) && texture.isAvailable && timestamp == recordedTextureTimestamp
+        val reuse = sceneReady && !scene.sceneDirty && recordedRevision == scene.revision && texture.isAvailable && timestamp == recordedTextureTimestamp
         recordedTextureTimestamp = timestamp
         return reuse
     }
@@ -139,32 +127,84 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
         host.disableOpticalSurfaceRendererForAdapter()
         return true
     }
-    override fun onHostFrame(host: View) {
-        val now = android.os.SystemClock.uptimeMillis()
-        val allowed = mediaPageAllowed?.invoke() ?: (pageAllowsNavigation(host.rootView) == true)
-        if (backdropHold.expire(host, now, allowed)) {
-            sceneReady = false
-            opticalCache.clear()
-            this.host.clearLiveBackdropForAdapter()
-            if (ownsSampler) this.host.invalidate()
+    private var searchTarget: Boolean? = null
+    private var searchProgress = 0f
+    private var searchMotion: ValueAnimator? = null
+    private var searchLayoutBase: AdapterBarLayout? = null
+    private var searchLayoutProgress = -1f
+    private var searchLayout: AdapterBarLayout? = null
+
+    private fun updateSearch(panel: GlassHostLayout) {
+        val config = panel.config
+        if (!config.enabled || !config.tiktokDetachedSearch) {
+            searchMotion?.cancel()
+            searchMotion = null
+            searchTarget = null
+            return
         }
-        // Native attachment precedes the first decoder buffer. An attached
-        // empty texture must not replace a valid glass scene.
-        val next = TikTokTextureHooks.active(host)?.takeIf { it.isAvailable &&
-            runCatching { (it.surfaceTexture?.timestamp ?: 0L) > 0L }.getOrDefault(false) }
-        waitingForTexture = next == null && liveTexture != null
-        if (next == null && liveTexture != null) {
-            if (textureGapStarted == 0L) textureGapStarted = now
-            // Top panels retain their established behavior. The bottom must
-            // start the incoming live sampler immediately, never stall it
-            // behind a reference to the outgoing TextureView.
-            if (!ownsSampler && allowed && now-textureGapStarted < 800L) return
-            if (ownsSampler && allowed) backdropHold.capture(this.host, now)
-        } else textureGapStarted = 0L
+        val show = panel.adapterSelectedIndex == 0
+        val previous = searchTarget
+        if (show == previous) return
+        searchTarget = show
+        searchMotion?.cancel()
+        val end = if (show) 1f else 0f
+        if (previous == null || !panel.isShown || searchProgress == end) {
+            searchMotion = null
+            searchProgress = end
+            panel.refreshAnimatedBarGeometry()
+        } else {
+            searchMotion = EdgeNavigationCollapse.animatePanels(searchProgress, end) {
+                searchProgress = it
+                panel.refreshAnimatedBarGeometry()
+            }.also { it.start() }
+        }
+    }
+
+    override fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? {
+        if (base?.actionIndex != TikTokTopBar.SEARCH_INDEX || searchTarget == null || searchProgress >= 1f) {
+            return base
+        }
+        if (searchLayoutBase == base && searchLayoutProgress == searchProgress) return searchLayout
+        val availableWidth = base.actionLeft + base.actionSize
+        val mainWidth = availableWidth - (availableWidth - base.mainWidth) * searchProgress
+        val actionSize = base.actionSize * searchProgress
+        return base.copy(
+            mainWidth = mainWidth,
+            expandedMainWidth = mainWidth,
+            actionLeft = availableWidth - actionSize,
+            actionSize = actionSize,
+            actionIndex = if (actionSize > 0f) base.actionIndex else -1,
+        ).also {
+            searchLayoutBase = base
+            searchLayoutProgress = searchProgress
+            searchLayout = it
+        }
+    }
+
+    override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean =
+        index == TikTokTopBar.SEARCH_INDEX && (host as? GlassHostLayout)?.adapterSelectedIndex == 0 &&
+            TikTokTopBar.openSearch(host.rootView)
+
+    override fun onHostFrame(host: View) {
+        if (ownsSampler) {
+            TikTokTopBar.observeBottomHost(this.host)
+            updateSearch(this.host)
+        }
+        // Both the navigation and capture listeners run before each draw.
+        val frame = host.drawingTime
+        if (frame > 0 && lastHostFrame == frame) return
+        lastHostFrame = frame
+        if (!this.host.config.backdropCapture || this.host.config.solidBarEnabled) {
+            if (ownsSampler) sampler.suspendCapture()
+            return
+        }
+        val allowed = mediaPageAllowed?.invoke() ?: (pageAllowsNavigation(host.rootView) == true)
+        val next = if (allowed) TikTokTextureHooks.active(host) else null
         next?.getLocationInWindow(texturePosition)
         host.getLocationInWindow(hostPosition)
         val nextSurface = next?.surfaceTexture
-        if (next !== liveTexture || nextSurface !== sampledSurfaceTexture || (next != null &&
+        val replaced = next !== liveTexture || nextSurface !== sampledSurfaceTexture
+        if (replaced || (next != null &&
             (textureLeft != texturePosition[0] || textureTop != texturePosition[1] ||
                 textureWidth != next.width || textureHeight != next.height ||
                 sampledHostLeft != hostPosition[0] || sampledHostTop != hostPosition[1]))) {
@@ -176,20 +216,13 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
             textureWidth = next?.width ?: 0; textureHeight = next?.height ?: 0
             sampledHostLeft = hostPosition[0]; sampledHostTop = hostPosition[1]
             sceneReady = false
-            if (ownsSampler) sceneDirty = true
-            this.host.clearLiveBackdropForAdapter()
-            opticalCache.clear()
-            if (ownsSampler) this.host.invalidate()
+            // Motion only changes the host transform. Keep the live display
+            // list until its replacement is recorded in this traversal.
+            if (replaced) scene.sceneDirty = true
+            this.host.invalidate()
         }
-        if (next != null) {
-            backdropHold.clear()
-            if (ownsSampler && sampler.snapshot()!=null) sampler.dispose()
-        } else sampler.request(host, allowed)
+        if (ownsSampler && (!allowed || next != null)) sampler.suspendCapture()
     }
-    override fun retainBackdropDuringTransition(now: Long): Boolean =
-        ((waitingForTexture && textureGapStarted != 0L && now-textureGapStarted < 800L) ||
-            (liveTexture == null && sampler.awaitingFirstFrame(now))) &&
-            (mediaPageAllowed?.invoke() ?: (pageAllowsNavigation(host.rootView) == true))
     override fun logDiagnostic(message: String) { android.util.Log.i("TikTokGlassDiag", message) }
     private fun call(view: Any?, name: String): Any? = view?.let {
         runCatching { XposedHelpers.callMethod(it, name) }.getOrNull()
@@ -209,6 +242,7 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
         enabled: Boolean, density: Float, barHeightPx: Int, surfaceColor: () -> Int) {
         this.source = source
         if (!enabled || source == null || source.childCount != 5) {
+            pageLayout.dispose()
             TikTokInsets.setFeedStatus(host, false)
             return
         }
@@ -290,6 +324,9 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
             }
         }.getOrNull()
     }
+    override fun glasmioArtworkAccent(index: Int, dark: Boolean): Int? =
+        cells.getOrNull(index)?.color
+
     override fun forceDarkMode(selectedIndex: Int): Boolean? {
         val color = cells.getOrNull(selectedIndex)?.color ?: return null
         return Color.red(color) + Color.green(color) + Color.blue(color) > 500
@@ -302,76 +339,41 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
         !pageLayout.overlayVisible(root) &&
             (host.adapterNavigationSource?.let { allowsFeedPage(it, root) && it.isAttachedToWindow && it.isShown && it.width > 0 && it.height > 0 } == true)
 
-    override fun skipNavigationExitAnimation(root: View?): Boolean = TikTokAssistantVisibility.visible(root)
+    override fun skipNavigationExitAnimation(root: View?): Boolean =
+        pageLayout.overlayVisible(root) || TikTokFeedVisibility.fastForward(root)
 
     private fun allowsFeedPage(row: ViewGroup, root: View?): Boolean {
         val selected = resolveSelectedIndex(row, 5)
-        return selected != null && selected !in 0..1 || TikTokFeedVisibility.isVisible(root) != false
+        return selected != null && selected !in 0..1 ||
+            (!TikTokFeedVisibility.fastForward(root) && TikTokFeedVisibility.isVisible(root) != false)
     }
 
     override val backdropSceneViewsAreDescendants = true
     override fun resolveBackdropScene(host: View): View? =
         host.rootView.findViewById<View>(android.R.id.content)
 
-    /** Keep native page imagery and decoded textures in their actual draw order. */
     override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> {
-        // Preserve the accepted top-panel path. Bottom samples the complete
-        // native page, including an incoming cover before its decoder starts.
-        if (!ownsSampler) liveTexture?.let { return listOf(it) }
-        if (ownsSampler) {
-            if (sceneRoot !== content) {
-                sceneRoot?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(sceneLayoutListener)
-                sceneRoot = content
-                content.viewTreeObserver.addOnGlobalLayoutListener(sceneLayoutListener)
-                sceneDirty = true
-            }
-            // Visibility-only native cover changes need not request layout.
-            // Revalidate those at bounded cadence, never walk the tree for
-            // every decoded frame. Source changes invalidate immediately.
-            if (!sceneDirty && android.os.SystemClock.uptimeMillis()-sceneCollectedAt < 250L) return sceneViews
+        val views = scene.views(content, hostIndex, source)
+        if (recordedRevision != scene.revision && liveTexture == null && scene.candidates.isNotEmpty()) {
+            host.postInvalidateOnAnimation()
         }
-        val safe = ArrayList<View>()
-        var visited = 0
-        fun collect(view: View, depth: Int): Boolean {
-            if (++visited > 8000 || depth > 32) return true
-            if (view is io.github.offlineglass.hook.GlassHostLayout || view === source ||
-                view is AdapterOwnedOverlay) return true
-            // Hidden cached feed/player pages draw nothing. They must not force
-            // an otherwise safe inbox/profile subtree into foreground-only
-            // leaves, which drops its own opaque background from the GPU scene.
-            if (view.visibility != View.VISIBLE || view.alpha <= .001f) return false
-            // A SurfaceView's node clears a compositor hole; its pixels come
-            // from the independent sampler. Never replay that CLEAR operation.
-            if (view is android.view.SurfaceView) return true
-            if (view is android.view.TextureView) {
-                if (ownsSampler && TikTokTextureHooks.registered(view) && view.isAvailable &&
-                    runCatching { (view.surfaceTexture?.timestamp ?: 0L) > 0L }.getOrDefault(false)) safe += view
-                return true
-            }
-            val start = safe.size
-            // Safety is a property of the current visible tree. Never retain a
-            // prior page's split decision after its player becomes hidden.
-            var split = false
-            if (view is ViewGroup) for (i in 0 until view.childCount)
-                split = collect(view.getChildAt(i), depth+1) || split
-            if (!split) {
-                while (safe.size > start) safe.removeAt(safe.lastIndex)
-                safe += view
-            }
-            return split
-        }
-        for (i in 0 until hostIndex) collect(content.getChildAt(i), 0)
-        if (ownsSampler) {
-            sceneViews = safe
-            sceneDirty = false
-            sceneCollectedAt = android.os.SystemClock.uptimeMillis()
-        }
-        return safe
+        recordedRevision = scene.revision
+        return views
     }
     override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) = synchronized(this) {
         with(frame) {
             val snapshot = cells
             text.textSize = textSize * scaledDensity
+            barLayout?.takeIf { it.actionIndex == TikTokTopBar.SEARCH_INDEX && !hideSelectedForOptics && it.actionSize > 0f }?.let { layout ->
+                val x = layout.actionLeft + layout.actionSize / 2f
+                val y = layout.actionCenterY(height.toFloat())
+                val radius = layout.actionSize * .105f
+                val normal = enabledIndices.firstOrNull { it != selectedIndex && it != 2 }
+                actionPaint.color = snapshot.getOrNull(normal ?: 1)?.color ?: if (darkGlass) Color.WHITE else Color.BLACK
+                actionPaint.strokeWidth = 2f * density * (layout.actionSize / height.coerceAtLeast(1))
+                canvas.drawCircle(x - radius * .2f, y - radius * .2f, radius, actionPaint)
+                canvas.drawLine(x + radius * .5f, y + radius * .5f, x + radius * 1.35f, y + radius * 1.35f, actionPaint)
+            }
             barLayout?.takeIf { it.actionIndex == 2 && it.actionSize > 0f }?.let { layout ->
                 if (!hideSelectedForOptics) {
                     val cx = layout.actionLeft + layout.actionSize / 2f
@@ -395,7 +397,7 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
                 if (save < 0) continue
                 canvas.scale(extraScale, extraScale, x, height / 2f)
                 val originalIconHeight = 27f * density * iconScale
-                val iconHeight = (if (i == 2) 40f * density * iconScale else originalIconHeight * 1.32f)
+                val iconHeight = (if (i == 2) 40f * density * iconScale else if (glasmio) glasmioIconPx else originalIconHeight * 1.32f)
                 val metrics = text.fontMetrics
                 // Preserve the old edge-to-text gap, while centering the whole
                 // enlarged icon/text block instead of two fixed percentages.
@@ -421,9 +423,10 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
                 }
                 if (cell.badge != null || cell.dot) {
                     val bx = x + 13f*density
-                    val by = height * .2f
+                    // The labelled Glasmio icon layer is translated up from bar centre.
                     paint.color = Color.rgb(254, 44, 85)
                     val radius = (if (cell.badge == null) 3f else 8f)*density
+                    val by = maxOf(height * .2f, radius + badgeTopLimit)
                     val bw = if (cell.badge == null) radius else maxOf(radius, cell.badge.length*3.5f*density)
                     canvas.drawRoundRect(RectF(bx-bw, by-radius, bx+bw, by+radius), radius, radius, paint)
                     cell.badge?.let {
@@ -455,10 +458,9 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
         return true
     }
     override fun requestVideoBackdrop(host: View, pageAllowed: Boolean) {
-        if (!ownsSampler || liveTexture == null) sampler.request(host, pageAllowed)
-        if (!pageAllowed) backdropHold.clear()
+        if (!pageAllowed || liveTexture == null) sampler.request(host, pageAllowed)
     }
-    override fun videoBackdrop(): AppVideoBackdrop? = sampler.snapshot() ?: backdropHold.frame
+    override fun videoBackdrop(): AppVideoBackdrop? = if (liveTexture == null) sampler.snapshot() else null
     override fun outerBackdropNeedsRecord(backdrop: Bitmap?, width: Int, height: Int, hasDisplayList: Boolean) =
         if (liveTexture != null) outerSceneEpoch != sceneEpoch || !hasDisplayList
         else outerSceneEpoch != sceneEpoch || opticalCache.outerNeedsRecord(backdrop, width, height, hasDisplayList)
@@ -467,14 +469,14 @@ internal class TikTokNavigationState(private val host: io.github.offlineglass.ho
         opticalCache.recordOuter(backdrop, width, height)
     }
     override fun onHostDetached() {
-        sceneRoot?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(sceneLayoutListener)
-        sceneRoot = null
-        sceneViews = emptyList()
-        sceneDirty = true
+        searchMotion?.cancel()
+        searchMotion = null
+        searchTarget = null
+        recordedRevision = -1L
+        lastHostFrame = -1L
         liveTexture = null
         sampledSurfaceTexture = null
         sceneReady = false
-        backdropHold.clear()
         if (ownsSampler) sampler.dispose()
         opticalWorker?.quitSafely()
         opticalWorker = null; opticalHandler = null

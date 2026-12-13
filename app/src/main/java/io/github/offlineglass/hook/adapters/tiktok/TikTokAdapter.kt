@@ -11,6 +11,7 @@ import io.github.offlineglass.targets.TargetSpec
 /** Native five-cell rows verified in 47.0.3 and 47.1.4. */
 internal object TikTokAdapter : TargetAdapter {
     override val key = "tiktok"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override val feedCollapseUsesDwell = true
     override val supportsNativeEnglishLocale = true
     // As in Bilibili, the renderer owns each panel's shadow. The platform
@@ -18,6 +19,7 @@ internal object TikTokAdapter : TargetAdapter {
     override val suppressPlatformElevation = true
     override fun glassSurfaceFillColor(dark: Boolean, selectedIndex: Int, defaultColor: Int): Int =
         defaultColor
+    override val usesShortVideoTint = true
     override fun surfaceOpacityScale(config: io.github.offlineglass.config.GlassConfig) = config.shortVideoBarOpacity
     private var detachedLayout: io.github.offlineglass.hook.adapters.AdapterBarLayout? = null
     private var detachedWidth = 0
@@ -26,18 +28,19 @@ internal object TikTokAdapter : TargetAdapter {
     private var detachedMask = -1
     override fun barLayout(config: io.github.offlineglass.config.GlassConfig, width: Int,
         height: Int, density: Float, slots: Int): io.github.offlineglass.hook.adapters.AdapterBarLayout? {
-        if (!config.detachedPublish || slots != 5 || config.hiddenMask and 4 != 0 ||
-            height <= 0 || width <= height + 12f * density) return null
+        val action = if (config.tiktokDetachedSearch) TikTokTopBar.SEARCH_INDEX else 2
+        if (slots != 5 || height <= 0 || width <= height + 12f * density) return null
+        if (action == 2 && (!config.detachedPublish || config.hiddenMask and 4 != 0)) return null
         if (width == detachedWidth && height == detachedHeight && density == detachedDensity &&
-            config.hiddenMask == detachedMask) return detachedLayout
-        val navigation = listOf(0, 1, 3, 4).filter { config.hiddenMask and (1 shl it) == 0 }
+            config.hiddenMask == detachedMask && detachedLayout?.actionIndex == action) return detachedLayout
+        val navigation = (0 until slots).filter { it != action && config.hiddenMask and (1 shl it) == 0 }
         if (navigation.isEmpty()) return null
         val actionLeft = width - height.toFloat()
         return io.github.offlineglass.hook.adapters.AdapterBarLayout(
             mainWidth = actionLeft - 12f * density, actionLeft = actionLeft,
-            actionSize = height.toFloat(), actionIndex = 2, navigationIndices = navigation,
+            actionSize = height.toFloat(), actionIndex = action, navigationIndices = navigation,
             actionFillColor = null,
-            localActionOptics = true,
+            localActionOptics = true, localMainOptics = action == TikTokTopBar.SEARCH_INDEX,
         ).also {
             detachedLayout = it; detachedWidth = width; detachedHeight = height
             detachedDensity = density; detachedMask = config.hiddenMask
@@ -96,6 +99,7 @@ internal object TikTokAdapter : TargetAdapter {
             "insets" to { TikTokInsets.install() },
             "top bar" to { TikTokTopBar.install(lpparam.classLoader) },
             "comments" to { TikTokCommentVisibility.install(lpparam.classLoader) },
+            "fast forward" to { TikTokFeedVisibility.installSpeedup(lpparam.classLoader) },
             "assistant page" to { TikTokAssistantVisibility.install(lpparam.classLoader) },
             "player" to { TikTokPlayerLayout.install(lpparam.classLoader) },
             "photos" to { TikTokPhotoLayout.install(lpparam.classLoader) },

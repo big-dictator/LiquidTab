@@ -1,11 +1,21 @@
 package io.github.offlineglass.ui
 
+import io.github.offlineglass.config.ManagerLanguage
+
 /** Display-only translations. Native labels/IDs and target app locales remain untouched. */
 internal object ManagerTranslations {
     private val english = mapOf(
+        "手势提示线" to "Gesture indicator", "自动隐藏" to "Auto-hide",
+        "关闭后在应用内持续显示，桌面和最近任务仍隐藏。" to "When off, the indicator stays visible in apps and hidden on the home screen and in Recents.",
+        "自动隐藏与窗口跟随" to "Auto-hide and window motion",
+        "跟随窗口" to "Follow window",
+        "提示线随应用窗口移动，关闭后使用系统原生动效" to "Move the indicator with the app window. Turn off to use the system animation.",
+        "好友" to "Friends", "小组" to "Groups", "菜单" to "Menu",
         "主页" to "Home", "首页" to "Home", "应用" to "Apps", "设置" to "Settings",
         "打赏作者" to "Support the developer", "致谢" to "Acknowledgements",
         "选择模块界面与底栏的语言" to "Choose the language for LiquidTab and its bottom bar",
+        "语言/Language" to "Language",
+        "选择模块界面的显示语言" to "Choose the display language for LiquidTab",
         "中文" to "Chinese", "英文" to "English",
         "模块已就绪" to "Module ready", "模块正在工作" to "Module active",
         "在 LSPosed 中启用作用域后生效" to "Enable the module and its scope in LSPosed",
@@ -39,6 +49,7 @@ internal object ManagerTranslations {
         "感谢 Kyant 的开源液态玻璃实现。本模块参考 LiquidButton，改编折射着色器，并使用 LiquidToggle、LiquidSlider 示例实现可选的 iOS 风格控件。许可证：Apache-2.0。点击查看开源项目。" to "Thanks to Kyant's liquid glass implementation. LiquidTab adapts LiquidButton's shader and the LiquidToggle and LiquidSlider examples for optional iOS-style controls. Apache-2.0. Tap to view the project.",
         "作者赞赏码" to "Developer support QR code", "返回上一页" to "Back",
         "搜索应用或包名" to "Search apps or package names",
+        "独立快捷键" to "Standalone shortcut",
         "开启" to "On", "关闭" to "Off", "消息" to "Messages", "联系人" to "Contacts", "动态" to "Feed",
         "底栏入口" to "Bottom bar tabs", "显示在底栏" to "Show in bottom bar",
         "显示图标、文字和触控入口" to "Show the icon, label and touch target",
@@ -77,16 +88,43 @@ internal object ManagerTranslations {
         "对 9:16 及更修长的视频等比缩放至屏幕上下边界，可能裁切左右；关闭恢复完整居中。切换后重新进入视频生效。" to "Scale videos at 9:16 or taller to fill the screen vertically; sides may be cropped. Turn off to fit and center. Reopen the video to apply.",
         "三 Tab 保持五 Tab 边距" to "Use five-tab margins for three tabs",
         "底栏有三个入口时，左右边距与五个入口时一致。" to "Keep the same outer margins for three-tab and five-tab bottom bars.",
-        "方案 B（调试）" to "Plan B (debug)",
-        "开启后折叠置顶聊天使用右侧绿色圆形按钮；关闭使用方案 A。" to "Show folded pinned chats as a green circular button on the right. Turn off to use Plan A.",
+        "独立折叠置顶聊天按键" to "Separate pinned chat button",
+        "开启后在底栏右侧显示绿色圆形按钮。关闭后在底栏上方显示横向按钮。" to "Show a green circular button to the right of the tab bar, or a wide button above it when off.",
+        "顶栏和底栏底色透明度" to "Top and bottom bar tint transparency",
+        "底栏底色透明度" to "Bottom bar tint transparency",
         "底栏底色透明度系数" to "Bottom bar tint opacity multiplier",
         "底栏与迷你播放器底色透明度系数" to "Bottom bar and mini player tint opacity multiplier",
         "主题色播放进度" to "Track-colored playback progress",
         "歌曲主题色随播放进度从左向右铺满迷你播放器。" to "Fill the mini player from left to right with the track's color as playback progresses.",
         "自动隐藏底栏" to "Auto-hide bottom bar",
         "开启：信息流上滑收起、下滑展开，跟随原生节奏；关闭：滚动时底栏与发布键始终显示。帖子详情页仍会隐藏。" to "When on, hide on upward scrolling and show on downward scrolling. When off, keep the bar and post button visible while scrolling. They still hide on post detail pages.",
+        "恢复默认" to "Reset",
+        "液态玻璃（glasmio）" to "Liquid glass (glasmio)",
+        "液态玻璃（旧版）" to "Liquid glass (legacy)",
+        "感谢开发并开源 Glasmio。" to "Thanks for developing and open-sourcing Glasmio.",
+        "液态玻璃控件与动画。点击查看开源项目。" to "Liquid glass controls and animations. Tap to view the project.",
         "液态玻璃" to "Liquid glass", "纯色模式" to "Solid color mode",
         "外观与布局" to "Appearance and layout",
+        "材质参数" to "Material parameters",
+        "原生" to "Native", "恢复原生布局" to "Restore native layout",
+        "Dock 模糊强度" to "Dock blur", "文件夹模糊强度" to "Folder blur",
+        "小组件模糊强度" to "Widget blur",
+        "等待桌面提供 Dock 轮廓" to "Waiting for the Dock outline from the launcher",
+        "按系统原有模糊强度的百分比调整。100% 保留原生效果。" to "Adjust blur relative to the system setting. 100% keeps the native effect.",
+        "底栏左右边距" to "Bottom bar side margins",
+        "底栏底部边距" to "Bottom bar bottom margin",
+        "手机管家" to "Security",
+        "系统功能设置" to "System feature settings",
+        "打开 HyperOS 设置" to "Open HyperOS settings",
+        "打开手机管家设置" to "Open Security settings",
+        "小窗侧边栏液态玻璃" to "Floating window sidebar glass",
+        "材质、底色和模糊半径跟随负一屏小组件，圆角沿用侧边栏原生样式。" to "Uses App vault widget material, tint and blur radius with the sidebar’s own corners.",
+        "桌面缩放幅度" to "Desktop scaling amount",
+        "小组件底色不透明度" to "Widget background opacity",
+        "小组件底色透明度" to "Widget background transparency",
+        "负一屏小组件底色透明度" to "App vault widget background transparency",
+        "负一屏背景模糊半径" to "App vault background blur radius",
+        "100% 使用系统原生半径，0% 关闭整页背景模糊。" to "100% uses the system radius. At 0%, the page background has no blur.",
         "动画" to "Animations",
         "底栏自动折叠" to "Auto-collapse bottom bar",
         "适配应用可在滑动或停留时自动折叠底栏。" to "Automatically collapse the bottom bar when scrolling or staying on a page in supported apps.",
@@ -119,9 +157,9 @@ internal object ManagerTranslations {
         "单个栏目宽度" to "Tab width", "底部间距" to "Bottom spacing", "模糊半径" to "Blur radius",
         "底色不透明度" to "Tint opacity", "图标比例" to "Icon scale", "文字大小" to "Text size",
         "底栏高度" to "Bottom bar height", "底栏高度\n50–64 dp" to "Bottom bar height\n50–64 dp",
-        "模糊半径\n默认 0.0" to "Blur radius\nDefault 0.0",
+        "模糊半径\n默认 2.0" to "Blur radius\nDefault 2.0",
         "底色透明度\n深浅色统一 · 100% 为完全透明" to "Tint transparency\nSame in light and dark · 100% is fully transparent",
-        "高光描边强度\n适用于深浅色液态玻璃控件 · 默认 60%" to "Highlight outline strength\nLiquid glass in light and dark modes · Default 60%",
+        "高光描边强度\n适用于深浅色液态玻璃控件 · 默认 50%" to "Highlight outline strength\nLiquid glass in light and dark modes · Default 50%",
         "高光透明度\n深浅色同时生效 · 100% 隐藏高光" to "Highlight transparency\nLight and dark modes · 100% hides highlights",
         "姿态动态效果" to "Tilt-driven effects",
         "随握持角度改变液态折射和阴影；关闭后使用静态效果。" to "Adjust liquid refraction and shadows with the phone's tilt. Turn off for static effects.",
@@ -165,7 +203,7 @@ internal object ManagerTranslations {
         "通知" to "Notifications", "你" to "You", "隐藏云盘" to "Hide cloud drive",
         "隐藏直播" to "Hide live streams", "隐藏多多视频" to "Hide Duoduo Video", "隐藏领券" to "Hide coupons", "隐藏搜索" to "Hide Search", "隐藏笔记" to "Hide Notes",
     )
-    private val patterns = listOf(
+    private val patterns = managerTranslationPatterns(
         "{0} 的头像" to "{0}'s avatar",
         "LiquidTab {0} 已就绪" to "LiquidTab {0} is ready",
         "{0} · 底栏入口设置" to "{0} · Bottom bar tabs",
@@ -176,11 +214,23 @@ internal object ManagerTranslations {
         "已选择 {0}/3，按选择顺序从右向左排列" to "Selected {0}/3, ordered from right to left",
         "已选择 {0}/3，同城跟随当前城市" to "Selected {0}/3; Nearby follows the current city",
         "已选择 {0}/3。先开启的页面在最右侧，后开启的依次向左排列；其余位置跟随当前页面。" to "Selected {0}/3. The first selected page is on the right; later pages are added to its left. Remaining slots follow the current page.",
-    ).map { (source, translated) ->
-        Regex("^" + source.split("{0}").joinToString("(.*?)") { Regex.escape(it) } + "$", RegexOption.DOT_MATCHES_ALL) to translated
+    )
+
+    fun translate(text: String, language: ManagerLanguage): String = when (language) {
+        ManagerLanguage.CHINESE -> text
+        ManagerLanguage.ENGLISH -> translate(text, english, patterns)
+        ManagerLanguage.GERMAN -> translate(text, ManagerGerman.labels, ManagerGerman.patterns)
+        ManagerLanguage.FRENCH -> translate(text, ManagerFrench.labels, ManagerFrench.patterns)
+        ManagerLanguage.RUSSIAN -> translate(text, ManagerRussian.labels, ManagerRussian.patterns)
+        ManagerLanguage.PORTUGUESE -> translate(text, ManagerPortuguese.labels, ManagerPortuguese.patterns)
     }
-    fun english(text: String): String {
-        english[text]?.let { return it }
+
+    private fun translate(
+        text: String,
+        labels: Map<String, String>,
+        patterns: List<Pair<Regex, String>>,
+    ): String {
+        labels[text]?.let { return it }
         if (text.none { it in '\u4e00'..'\u9fff' }) return text
         for ((pattern, translated) in patterns) {
             val match = pattern.matchEntire(text) ?: continue
@@ -189,3 +239,9 @@ internal object ManagerTranslations {
         return text // App names, package names, technical identifiers and user content stay original.
     }
 }
+
+internal fun managerTranslationPatterns(vararg templates: Pair<String, String>): List<Pair<Regex, String>> =
+    templates.map { (source, translated) ->
+        val expression = source.split("{0}").joinToString("(.*?)", transform = Regex::escape)
+        Regex("^$expression$", RegexOption.DOT_MATCHES_ALL) to translated
+    }

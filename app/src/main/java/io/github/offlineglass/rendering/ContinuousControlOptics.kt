@@ -9,6 +9,47 @@ import kotlin.math.*
 
 /** Composer geometry only. Shared posture, blur and optical policy are retained. */
 internal object ContinuousControlOptics {
+    // Native-position buttons use the same lens as the host. Supply its shape
+    // routine explicitly so the normal comes from the original path tangents.
+    private const val BUTTON_CONTOUR = """
+        uniform float continuousShape;
+        uniform float shapeOrientation;
+        uniform float2 shapePoints[64];
+        uniform float2 shapeNormals[64];
+        uniform float2 contourFlatBounds;
+
+        float3 continuousContour(float2 p) {
+            if (p.x >= contourFlatBounds.x && p.x <= contourFlatBounds.y &&
+                min(p.y, size.y - p.y) <= min(p.x, size.x - p.x)) {
+                float y = p.y - size.y * 0.5;
+                return float3(abs(y) - size.y * 0.5, 0, y < 0.0 ? -1.0 : 1.0);
+            }
+            float best = 1.0e20;
+            float2 delta = float2(0);
+            float2 normal = float2(0, -1);
+            for (int i = 0; i < 64; ++i) {
+                float2 a = shapePoints[i];
+                float2 edge = shapePoints[i == 63 ? 0 : i + 1] - a;
+                float t = clamp(dot(p - a, edge) / max(dot(edge, edge), 0.0001), 0.0, 1.0);
+                float2 v = p - (a + t * edge);
+                float d2 = dot(v, v);
+                if (d2 < best) {
+                    best = d2;
+                    delta = v;
+                    normal = mix(shapeNormals[i], shapeNormals[i == 63 ? 0 : i + 1], t);
+                    if (dot(normal, normal) < 0.0001) normal = shapeOrientation * float2(edge.y, -edge.x);
+                }
+            }
+            return float3((dot(delta, normal) < 0.0 ? -1.0 : 1.0) * sqrt(best), normalize(normal));
+        }
+    """
+
+    val buttonSource: String by lazy {
+        val shape = GlassHostLayout.ROUNDED_RECT_SDF
+        val helpers = shape.substring(shape.indexOf("float radiusAt("))
+        GlassHostLayout.ROUNDED_RECT_REFRACTION_SHADER.replace(shape, BUTTON_CONTOUR + helpers)
+    }
+
     // A nearest polygon edge/vertex gives discontinuous inward ray directions.
     // Interpolate the original curve tangents instead; adjacent spans share
     // identical endpoint normals, including the wrap-around span.

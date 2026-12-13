@@ -22,6 +22,7 @@ internal class JdCartLiquidButtons(context: Context, host: GlassHostLayout,
     private val binding: JdCheckoutBinding, private val sceneProvider: () -> View?) : View(context),
     io.github.offlineglass.hook.adapters.AdapterOwnedOverlay {
     private val host = WeakReference(host)
+    private val controls = io.github.offlineglass.hook.glasmio.GlasmioControls()
     private val rects = Array(2) { RectF() }
     private val paths = Array(2) { Path() }
     private val highlightPaths = Array(2) { Path() }
@@ -112,8 +113,8 @@ internal class JdCartLiquidButtons(context: Context, host: GlassHostLayout,
         if (translationY != wantedY) translationY = wantedY
         getLocationInWindow(location)
         val bottom = hostLocation[1] - location[1] - globalGlassBottomGapPx(glass) / 2f
-        val left = (hostLocation[0] - location[0]).toFloat()
-        val right = left + glass.width
+        val left = (hostLocation[0] - location[0] + glass.bottomBarReferenceLeftOffset).toFloat()
+        val right = left + glass.bottomBarReferenceWidth
         val button = resources.displayMetrics.widthPixels * .28f
         val gap = resources.displayMetrics.widthPixels * .0213333f
         val blur = glass.config.blurRadius
@@ -152,14 +153,17 @@ internal class JdCartLiquidButtons(context: Context, host: GlassHostLayout,
         if (rects.any { it.width() <= 0 || it.height() <= 0 }) return
         val density = resources.displayMetrics.density
         val dark = glass.adapterContentOrSystemDark()
-        val postureEnabled = glass.config.postureEffectsEnabled && glass.config.liquidGlassEnabled &&
+        val postureEnabled = !glass.config.glassmioEnabled && glass.config.postureEffectsEnabled && glass.config.liquidGlassEnabled &&
             !glass.config.solidBarEnabled
         // Register this independently-drawn control with the shared sensor so
         // it receives frame invalidations without moving its screen-space layers.
         io.github.offlineglass.rendering.PostureGlass.track(this, postureEnabled)
         val blur = glass.config.blurRadius * density
         getLocationInWindow(location)
-        for (i in rects.indices) {
+        if (glass.config.glassmioEnabled) scene?.getLocationInWindow(scenePosition)
+        if (!controls.draw(this, canvas, glass.config, dark, inputNode,
+                (scenePosition[0] - location[0]).toFloat(), (scenePosition[1] - location[1]).toFloat(),
+                width, height, rects, 0xffe2231a.toInt())) for (i in rects.indices) {
             val rect = rects[i]
             val path = paths[i]
             ambient.setShadowLayer(10f * density, 0f, 0f,

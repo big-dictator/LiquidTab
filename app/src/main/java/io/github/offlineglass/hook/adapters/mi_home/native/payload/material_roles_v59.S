@@ -1636,6 +1636,44 @@ bl mi_home_transition_begin
 menu_bool_route mi_home_opacity_route_hook, mi_home_opacity_route_original, mi_home_menu_opacity_route, 1
 menu_bool_route mi_home_foreground_route_hook, mi_home_foreground_route_original, mi_home_menu_foreground_route, 0
 
+#ifdef LIQUIDTAB_LSP_INPROCESS
+.macro menu_divider_alpha hook,original,slot
+.global \hook
+.hidden \hook
+.hidden \original
+.hidden mi_home_menu_divider_zero
+.hidden mi_home_menu_divider_pending
+.type \hook,%function
+\hook:
+ adrp x17,mi_home_menu_divider_zero
+ add x17,x17,:lo12:mi_home_menu_divider_zero
+ ldr w17,[x17,#\slot]
+ cbz w17,2f
+ ldr x17,[x27,x17]
+ tbz x17,#0,2f
+ cmp x17,x22
+ b.eq 2f
+ str x16,[sp,#-16]!
+ ldur x16,[x17,#7]
+ cbnz x16,1f
+ mov x16,x17
+ add sp,sp,#16
+ adrp x17,mi_home_menu_divider_pending
+ add x17,x17,:lo12:mi_home_menu_divider_pending
+ str wzr,[x17,#\slot]
+ b 2f
+1:
+ ldr x16,[sp],#16
+2:
+ adrp x17,\original
+ ldr x17,[x17,:lo12:\original]
+ br x17
+.size \hook,.-\hook
+.endm
+menu_divider_alpha mi_home_menu_mirror_divider_hook,mi_home_menu_mirror_divider_original,0
+menu_divider_alpha mi_home_menu_stacked_divider_hook,mi_home_menu_stacked_divider_original,4
+#endif
+
 .global mi_home_widget_alpha_hook
 .hidden mi_home_widget_alpha_hook
 .hidden mi_home_widget_alpha_original
@@ -2070,12 +2108,36 @@ mov x0,x2
 
 
 .text
-.macro observe_dart_value hook, original, observer, source, with_frame=0, replace_value=0, replace_luma=0, redirect_fill=0
+.macro observe_dart_value hook, original, observer, source, with_frame=0, replace_value=0, replace_luma=0, redirect_fill=0, new_widget_clip=0, replace_radius=0, replace_background=0
 .global \hook
 .hidden \hook
 .hidden \original
 .type \hook,%function
 \hook:
+.if \new_widget_clip
+ cmp w2,w22
+ b.eq 992f
+ str x16,[sp,#-16]!
+ ldur x16,[x1,#-1]
+ ubfx x16,x16,#12,#20
+ adrp x17,mi_home_widget_clip_types
+ add x17,x17,:lo12:mi_home_widget_clip_types
+ ldr w17,[x17]
+ cmp w16,w17
+ b.eq 990f
+ adrp x17,mi_home_widget_clip_types
+ add x17,x17,:lo12:mi_home_widget_clip_types
+ ldr w17,[x17,#4]
+ cmp w16,w17
+ b.ne 991f
+990:
+ adrp x17,mi_home_widget_clip_engine_field
+ ldr w17,[x17,:lo12:mi_home_widget_clip_engine_field]
+ ldr w16,[x1,x17]
+ cmp w16,w22
+ b.ne 991f
+ ldr x16,[sp],#16
+.endif
  sub sp,sp,#784
  stp x0,x1,[sp,#0]
  stp x2,x3,[sp,#16]
@@ -2121,6 +2183,13 @@ mov x0,x2
  mov x4,x27
  fmov d0,d3
  .endif
+ .if \replace_radius
+ mov x3,x30
+ mov x4,x27
+ .endif
+ .if \replace_background
+ ldr x3,[sp,#16]
+ .endif
  .if \redirect_fill
  mov x3,x30
  mov x4,x27
@@ -2133,6 +2202,12 @@ mov x0,x2
  .endif
  .if \replace_luma
  str d0,[sp,#304]
+ .endif
+ .if \replace_radius
+ str d0,[sp,#256]
+ .endif
+ .if \replace_background
+ str x0,[sp,#16]
  .endif
 .if \replace_value
  str x0,[sp,#24]
@@ -2177,6 +2252,14 @@ mov x0,x2
  ldr x17,[x17,:lo12:\original]
  .endif
  br x17
+.if \new_widget_clip
+991:
+ ldr x16,[sp],#16
+992:
+ adrp x17,\original
+ ldr x17,[x17,:lo12:\original]
+ br x17
+.endif
 .size \hook,.-\hook
 .endm
 observe_dart_value mi_home_widget_floating_seen_hook, mi_home_widget_floating_seen_original, mi_home_observe_floating_widget, x0
@@ -2185,6 +2268,49 @@ observe_dart_value mi_home_widget_return_direction_hook, mi_home_widget_return_d
 observe_dart_value mi_home_platform_night_hook, mi_home_platform_night_original, mi_home_observe_platform_night, x2
 observe_dart_value mi_home_calendar_tint_hook, mi_home_calendar_tint_original, mi_home_calendar_tint_luma, x0, 1, 0, 1
 observe_dart_value mi_home_widget_decoration_hook, mi_home_widget_decoration_original, mi_home_widget_decoration_resource, x3, 1, 1
+#ifdef LIQUIDTAB_LSP_INPROCESS
+observe_dart_value mi_home_widget_clip_mount_hook, mi_home_widget_clip_mount_original, mi_home_observe_widget_clip_mount, x1, 0, 0, 0, 0, 1
+observe_dart_value mi_home_maml_radius_hook, mi_home_maml_radius_original, mi_home_maml_radius, x2, 0, 0, 0, 0, 0, 1
+observe_dart_value mi_home_step_background_hook, mi_home_step_background_original, mi_home_step_background_resource, x1, 0, 0, 0, 0, 0, 0, 1
+
+.global mi_home_widget_stack_background_hook
+.hidden mi_home_widget_stack_background_hook
+.hidden mi_home_widget_stack_background_original
+.hidden mi_home_widget_stack_live_callers
+.hidden mi_home_widget_stack_background_enabled
+.hidden mi_home_widget_stack_background_hits
+.type mi_home_widget_stack_background_hook,%function
+mi_home_widget_stack_background_hook:
+ tbnz w5,#4,3f
+ adrp x16,mi_home_widget_stack_background_enabled
+ add x16,x16,:lo12:mi_home_widget_stack_background_enabled
+ ldar w16,[x16]
+ cbz w16,3f
+ adrp x16,mi_home_widget_stack_live_callers
+ add x16,x16,:lo12:mi_home_widget_stack_live_callers
+ .irp slot,0,8,16,24
+ ldr x17,[x16,#\slot]
+ cmp x17,x30
+ b.eq 1f
+ .endr
+ b 3f
+1:
+ // Return the same foreground the original no-background branch returns.
+ adrp x16,mi_home_widget_stack_background_hits
+ add x16,x16,:lo12:mi_home_widget_stack_background_hits
+2:
+ ldxr x17,[x16]
+ add x17,x17,#1
+ stxr w0,x17,[x16]
+ cbnz w0,2b
+ mov x0,x3
+ ret
+3:
+ adrp x16,mi_home_widget_stack_background_original
+ ldr x16,[x16,:lo12:mi_home_widget_stack_background_original]
+ br x16
+.size mi_home_widget_stack_background_hook,.-mi_home_widget_stack_background_hook
+#endif
 
 .text
 .global mi_home_widget_return_prepare_hook

@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.youtube
 
+import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
 import io.github.offlineglass.hook.compat.XposedBridge
@@ -11,6 +12,12 @@ import kotlin.math.roundToInt
 /** Removes Shorts' reserved footer space without lifting the decoder layer. */
 internal class YouTubeShortsLayout {
     private var page: ViewGroup? = null
+    var player: ViewGroup? = null
+        private set
+    private var pager: ViewGroup? = null
+    private var nextProbe = 0L
+    private val bottomScrims = LinkedHashMap<View, Drawable>()
+    private val pending = ArrayDeque<ViewGroup>()
     private var pageBaseMargin = 0
     private var extension = 0
     private var lastScan = 0L
@@ -20,26 +27,69 @@ internal class YouTubeShortsLayout {
     private val location = IntArray(2)
     private val parentLocation = IntArray(2)
 
-    fun update(host: GlassHostLayout, active: Boolean, recycler: View?) {
+    private fun ViewGroup.uniqueChild(name: String): ViewGroup? {
+        var found: ViewGroup? = null
+        for (index in 0 until childCount) {
+            val child = getChildAt(index) as? ViewGroup ?: continue
+            if (AdapterNavigationSearch.resourceEntryName(child) != name) continue
+            if (found != null) return null
+            found = child
+        }
+        return found
+    }
+
+    // The player and the swipe container are siblings. The recycler contains
+    // controls and thumbnails, not the decoder that supplies the glass.
+    private fun bind(root: ViewGroup): ViewGroup? {
+        val current = page
+        if (current != null && current.rootView === root && current.isShown &&
+            player?.parent === current && pager?.isShown == true &&
+            pager?.parent?.parent === current) return current
+        if (current != null) restore()
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now < nextProbe) return null
+        nextProbe = now + 200L
+        var candidate: ViewGroup? = null
+        var remaining = 1024
+        pending.add(root)
+        try {
+            while (pending.isNotEmpty()) {
+                val group = pending.removeFirst()
+                if (group.visibility != View.VISIBLE || group is GlassHostLayout || group.alpha <= 0f) continue
+                if (AdapterNavigationSearch.resourceEntryName(group) == "reel_watch_fragment_root") {
+                    if (candidate != null) return null
+                    candidate = group
+                    continue
+                }
+                for (index in 0 until group.childCount) {
+                    val child = group.getChildAt(index) as? ViewGroup ?: continue
+                    if (--remaining < 0) return null
+                    pending.add(child)
+                }
+            }
+        } finally {
+            pending.clear()
+        }
+        val found = candidate ?: return null
+        val recycler = found.uniqueChild("reel_watch_refresher")?.uniqueChild("reel_recycler") ?: return null
+        val decoderOwner = found.uniqueChild("reel_watch_player") ?: return null
+        if (!recycler.isShown || found.width <= 0 || found.height <= 0) return null
+        page = found
+        player = decoderOwner
+        pager = recycler
+        pageBaseMargin = (found.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+        XposedBridge.log("[OfflineGlass][YouTubeLayout] Shorts root=${found.width}x${found.height}")
+        return found
+    }
+
+    fun update(host: GlassHostLayout, active: Boolean) {
         if (!active) {
-            restore()
+            if (page != null) restore()
             return
         }
         val content = host.parent as? ViewGroup ?: return
-        val found = ancestors(recycler).firstOrNull {
-            AdapterNavigationSearch.resourceEntryName(it) == "reel_watch_fragment_root"
-        } ?: page?.takeIf { it.isAttachedToWindow && it.isShown }
-        if (found == null) return
-        if (page !== found) {
-            restore()
-            page = found
-            pageBaseMargin = (found.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
-            XposedBridge.log("[OfflineGlass][YouTubeLayout] Shorts root=${found.width}x${found.height}")
-        }
-        val shorts = found
-        // MainActivity's rjm.e(int, boolean) reserves the native PivotBar
-        // height as pane_fragment_container.paddingBottom (21.39.522).
-        // Remove that reservation only while this pane actually owns Shorts.
+        val shorts = bind(host.rootView as? ViewGroup ?: return) ?: return
+        // Only the active Shorts pane owns this native navigation reservation.
         var paddingChanged = false
         for (view in ancestors(shorts)) {
             if (view.id == android.R.id.content) break
@@ -126,13 +176,29 @@ internal class YouTubeShortsLayout {
         }
     }
 
+    // The vertical fade has a solid continuation. Both pieces belong to the
+    // overlay, including when it is nested under an already raised control.
     private fun scanControls(root: ViewGroup) {
-        val stack = ArrayDeque<Pair<View, Int>>()
-        stack += root to 0
-        while (stack.isNotEmpty()) {
-            val (view, depth) = stack.removeLast()
+        val iterator = bottomScrims.iterator()
+        while (iterator.hasNext()) {
+            val (view, original) = iterator.next()
+            if (!view.isAttachedToWindow || ancestors(view).none { it === root }) {
+                if (view.background == null) view.background = original
+                iterator.remove()
+            }
+        }
+        var remaining = 1536
+        fun visit(view: View, depth: Int, raised: Boolean, owner: String?) {
+            if (depth > 28 || --remaining < 0) return
             val id = AdapterNavigationSearch.resourceEntryName(view)
-            val mode = when (id) {
+            if (view !is ViewGroup && !view.isClickable && !view.isFocusable &&
+                view.background != null && isBottomScrim(owner, id)) {
+                bottomScrims[view] = view.background
+                view.background = null
+            }
+            // Nested controls already move with the raised interaction layer.
+            // Still visit their children for decorative backgrounds.
+            val mode = if (raised) null else when (id) {
                 "reel_video_interactions", "reel_player_page_content" -> Mode.CONTROL_LAYER
                 "reel_progress_bar", "reel_player_footer_container", "time_bar_reference_view",
                 "reel_clear_mode_exit_button", "reel_speedmaster_edu_container" -> Mode.BOTTOM_CONTROL
@@ -143,13 +209,24 @@ internal class YouTubeShortsLayout {
                 if (lp != null) controls.getOrPut(view) {
                     ControlBaseline(lp.bottomMargin, view.translationY, mode)
                 }
-                // Descendants already move with their full-page control layer.
-                if (mode == Mode.CONTROL_LAYER) continue
             }
-            if (view is ViewGroup && depth < 28) {
-                for (index in 0 until view.childCount) stack += view.getChildAt(index) to depth + 1
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) {
+                    if (remaining <= 0) break
+                    visit(view.getChildAt(index), depth + 1, raised || mode == Mode.CONTROL_LAYER, id)
+                }
             }
         }
+        visit(root, 0, false, null)
+    }
+
+    private fun isBottomScrim(owner: String?, id: String?): Boolean = when (owner) {
+        "reel_player_overlay_v2_scrims" -> id == "reel_scrim_bottom"
+        "reel_player_overlay_v2_scrims_vertical" ->
+            id == "reel_scrim_vertical_bottom_gradient" || id == "reel_scrim_vertical_bottom_static" ||
+                id == "reel_scrim_shorts_while_bottom_gradient"
+        "reel_player_overlay_container" -> id == "reel_scrim_shorts_while_bottom_gradient"
+        else -> false
     }
 
     fun restore() {
@@ -175,7 +252,14 @@ internal class YouTubeShortsLayout {
         for ((view, bottom) in paddings) {
             if (view.paddingBottom == 0) view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, bottom)
         }
+        for ((view, original) in bottomScrims) {
+            if (view.background == null) view.background = original
+        }
+        bottomScrims.clear()
         page = null
+        player = null
+        pager = null
+        nextProbe = 0L
         extension = 0
         lastScan = 0L
         controls.clear()

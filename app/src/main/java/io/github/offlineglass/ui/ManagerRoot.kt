@@ -1,11 +1,17 @@
 package io.github.offlineglass.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.isSystemInDarkTheme
 import io.github.offlineglass.config.ColorMode
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import io.github.offlineglass.config.ManagerSettings
@@ -45,14 +51,30 @@ fun ManagerRoot(settings: ManagerSettings, actions: UiActions) {
         ColorMode.LIGHT -> false
         ColorMode.DARK -> true
     }
+    val controlAccent = if (settings.dynamicColor && settings.liquidGlassEnabled && !settings.solidBarEnabled) {
+        when (settings.uiMode) {
+            UiMode.MATERIAL -> androidx.compose.material3.MaterialTheme.colorScheme.primary
+            UiMode.MIUIX -> top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primary
+        }
+    } else null
     val sliderGestures = androidx.compose.runtime.remember { ManagerSliderGesture() }
+    val outlineToolbar = remember { mutableStateOf<OutlineToolbar?>(null) }
+    val controlCenterStackPage = remember { mutableStateOf<String?>(null) }
     CompositionLocalProvider(LocalManagerSliderGesture provides sliderGestures,
+        LocalControlCenterStackPage provides controlCenterStackPage,
+        LocalOutlineToolbar provides outlineToolbar,
+        LocalDialogSettings provides settings,
+        LocalManagerControlPrimary provides (if (settings.uiMode == UiMode.MATERIAL) androidx.compose.material3.MaterialTheme.colorScheme.primary
+            else top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primary),
         LocalManagerLanguage provides settings.language,
         LocalIosStyle provides settings.iosStyle,
+        LocalIosAccentColor provides controlAccent,
         LocalIosDark provides dark, LocalIosSmoothing provides settings.glass.cornerSmoothing) {
     val rootBackdrop = rememberLayerBackdrop()
     var rootNoticeVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
-    var materialMenuAnchor by androidx.compose.runtime.remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var popupMenu by androidx.compose.runtime.remember { mutableStateOf<ManagerPopupMenu?>(null) }
+    var confirmation by remember { mutableStateOf<ManagerConfirmation?>(null) }
+    val confirmationTransition = androidx.compose.animation.core.updateTransition(confirmation, label = "managerConfirmation")
     var frostConfirmation by rememberSaveable { mutableStateOf(false) }
     val settingsActions = actions.copy(setFrostedGlassEnabled = { enabled ->
         if (enabled && settings.glass.blurRadius == 0f) frostConfirmation = true
@@ -60,26 +82,34 @@ fun ManagerRoot(settings: ManagerSettings, actions: UiActions) {
     })
     Box(Modifier.fillMaxSize()) {
     val needsBackdrop = rootNoticeVisible || frostConfirmation ||
-        (materialMenuAnchor != null && !settings.solidBarEnabled)
+        ((confirmation != null || confirmationTransition.currentState != null) && !settings.solidBarEnabled) ||
+        (popupMenu != null && !settings.solidBarEnabled)
     Box(Modifier.fillMaxSize().then(if (needsBackdrop) Modifier.layerBackdrop(rootBackdrop) else Modifier)) {
-        CompositionLocalProvider(LocalOpenManagerMaterialMenu provides { materialMenuAnchor = it }) {
+        CompositionLocalProvider(LocalOpenManagerPopupMenu provides { popupMenu = it }, LocalManagerConfirmation provides { confirmation = it }) {
             when (settings.uiMode) {
                 UiMode.MATERIAL -> MaterialManager(settings, selectedPage, onSelected, settingsActions)
                 UiMode.MIUIX -> MiuixManager(settings, selectedPage, onSelected, settingsActions)
             }
         }
     }
-    materialMenuAnchor?.let { anchor ->
-        ManagerMaterialMenu(settings, rootBackdrop, anchor, dark,
-            onDismiss = { materialMenuAnchor = null },
-            onSelect = { index ->
-                materialMenuAnchor = null
-                if (index != settings.managerMaterialIndex) settingsActions.selectManagerMaterial(index)
-            })
+    popupMenu?.let { menu ->
+        ManagerGlassPopupMenu(settings, rootBackdrop, menu, dark, onDismiss = { popupMenu = null })
     }
-    RootPermissionNotice(rootBackdrop, dark, settings.glass.blurRadius, suppressed = frostConfirmation || materialMenuAnchor != null,
+    RootPermissionNotice(rootBackdrop, dark, settings.glass.blurRadius, suppressed = frostConfirmation || popupMenu != null || confirmation != null,
         highlightStrength = settings.glass.darkBarHighlightStrength) {
         rootNoticeVisible = it
+    }
+    confirmationTransition.AnimatedContent(modifier = Modifier.fillMaxSize(), transitionSpec = {
+        (fadeIn(tween(180)) togetherWith fadeOut(tween(150))).using(null)
+    }) { request ->
+        if (request == null) return@AnimatedContent
+        ManagerGlassDialog(rootBackdrop, dark, settings.glass.blurRadius, request.title, request.body,
+            "取消", "确认", onDismiss = { confirmation = null }, onConfirm = {
+                if (confirmation === request) {
+                    confirmation = null
+                    request.confirm()
+                }
+            }, highlightStrength = settings.glass.darkBarHighlightStrength)
     }
     if (frostConfirmation) {
         ManagerGlassDialog(rootBackdrop, dark, settings.glass.blurRadius, "开启磨砂玻璃",

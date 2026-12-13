@@ -288,12 +288,13 @@ internal object AppleClassicalAdapter : TargetAdapter {
             return ownsBranch && compact.fraction < .65f && dispatch(current, index)
         }
 
+        override val glasmioTabLabels get() = source?.takeIf { ownsBranch }?.artwork?.map { it.label }
         override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
             val current = source?.takeIf { ownsBranch } ?: return
             paint.textSize = frame.textSize * frame.scaledDensity * frame.extraScale
             val textHeight = if (frame.iconOnly) 0f else paint.descent() - paint.ascent()
             val gap = if (frame.iconOnly) 0f else 2f * frame.density
-            val size = minOf(28.8f * frame.density * frame.iconScale * frame.extraScale,
+            val size = minOf(if (frame.glasmio) frame.glasmioIconPx else 28.8f * frame.density * frame.iconScale * frame.extraScale,
                 frame.slotWidth * 0.8f, frame.height - textHeight - gap - 4f * frame.density)
                 .coerceAtLeast(0f)
             val top = (frame.height - size - textHeight - gap) / 2f

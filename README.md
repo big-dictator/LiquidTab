@@ -1,51 +1,42 @@
 # LiquidTab
 
-LiquidTab 是适用于 LSPosed 的 Android 液态底栏模块。2.2.0 版本包含模块管理界面、统一玻璃渲染核心和按应用目录组织的适配代码。应用 ID 保持为 `io.github.offlineglass`，用于兼容既有安装和本地设置。
+LiquidTab 是一个通过 LSPosed 为 Android 应用添加液态玻璃导航栏的开源模块。你可以调整底栏的位置、尺寸和透明度，让它在浏览时自动收起，或在不同应用中单独设置喜欢的效果。部分应用还支持玻璃顶栏、搜索框、输入框和迷你播放器。
 
-## 特别致谢：kyant0 / AndroidLiquidGlass
+## 3.0.1 有什么新变化
 
-特别感谢 [kyant0 的 AndroidLiquidGlass（Backdrop）](https://github.com/Kyant0/AndroidLiquidGlass)。LiquidTab 的液态玻璃折射方案参考、借鉴并改编了该项目的开源实现；这些上游贡献不应被视为 LiquidTab 独创。该项目采用 Apache License 2.0。
+- 首次安装默认使用「液态玻璃（旧版）」。想体验 [Glasmio](https://github.com/NEORUAA/Glasmio)，可在「设置」的材质菜单选择「液态玻璃（glasmio）」。
+- 新增 Facebook、Telegram 和小米系统界面、智能助理、手机管家适配。小米桌面和系统界面保留独立材质设置。
+- 优化页面返回时的背景刷新与底栏折叠，调整按钮外描边、通知角标和连续圆角。
 
-LiquidTab 同时使用 Miuix、AndroidX 和 Android 原生渲染能力，并包含自身的原生 View 桥接、动态高光、生命周期管理和应用适配代码。具体许可见 [NOTICE.md](NOTICE.md)。
+## 使用方法
 
-## 运行条件
+1. 在 Android 15 及以上设备上安装 LiquidTab，并在支持现代模块 API 101 的 LSPosed 中启用。
+2. 按需选择作用域，重新打开目标应用。升级用户请检查新增的作用域。
+3. 在「设置」中切换材质，在「外观与布局」中调整底栏高度与边距。进入「应用」可分别设置各应用支持的功能。
 
-- Android 15（API 35）或更高版本
-- 已安装并启用 LSPosed；将 LiquidTab 的作用域限制在需要适配的应用
-- 建议每次设置应用适配后重启目标应用进程
+模块离线运行，无需账号或联网权限。应用版本、系统版本和服务端下发的布局会影响具体效果。
 
-模块离线运行，不需要账号、网络授权或在线更新。底栏设置通过本地配置接口传递给目标进程。
+## 适配范围
 
-## 本版更新
+高德地图、哔哩哔哩、系统界面、小米桌面、智能助理、手机管家、哔哩哔哩国际版、美团外卖、美团、米家、小米社区、小米运动健康、小米应用商店、网易云音乐、QQ 音乐、Spotify、Apple Music、Apple Music Classical、小红书、拼多多、淘宝、抖音、红果短剧、TikTok、菜鸟、闲鱼、京东、百度贴吧、YouTube、微博、微信、移动交通大学、知乎、ChatGPT、华为运动健康、X、Instagram、Facebook、Reddit、Quora、Telegram。
 
-- 小米桌面新增液态玻璃 Dock，让壁纸透过玻璃呈现折射与高光。
-- 在「设置 → 动画」中，可以通过「底栏自动折叠」统一控制已适配应用的折叠动画。
-- 超级小爱、小米系统界面、小米相册和智能助理不在本版发布范围内。正式作用域来自 `app/xposed-scope.list`，由构建生成 APK 中的作用域文件。
+本版未包含小米相册和超级小爱。应用列表按设备上的安装情况和系统能力显示。Android 系统框架与小米互联服务是部分系统功能的配套作用域，不单独计为应用。
 
-## 项目结构
+## 特别致谢
 
-- `app/src/main/java/io/github/offlineglass/hook/adapters/<应用键>/`：应用专属配置、适配器、Hook 信号与该应用的工作说明。
-- `app/src/main/java/io/github/offlineglass/targets/`：按稳定顺序汇总应用配置，并管理正式列表和查找。
-- `app/src/main/java/io/github/offlineglass/hook/`：模块入口、适配调度、通用导航发现和共享宿主/绘制生命周期。
-- `app/src/main/java/io/github/offlineglass/rendering/`：跨应用共享的液态玻璃、模糊和材质绘制实现。
-- `app/src/main/java/io/github/offlineglass/config/`：模块及目标应用共用的配置协议、默认值和本地存储。
-- `app/src/main/java/io/github/offlineglass/ui/`：模块主页、应用列表、设置页和说明二级页面。
+- 感谢[喵鲨](https://www.coolapk.com/u/27290696)开发并开源 [Glasmio](https://github.com/NEORUAA/Glasmio)。新版液态玻璃使用 Glasmio 0.1.6 的材质、控件和交互动画。LiquidTab 在此基础上适配原生应用的背景采样、底色透明度和外侧细描边。
+- 感谢 [kyant0 / AndroidLiquidGlass（Backdrop）](https://github.com/Kyant0/AndroidLiquidGlass)。LiquidTab 的折射和部分交互控件参考并改编了该项目的开源实现。
 
+## 从源码构建
 
-## 构建
-
-需要 JDK 21、Android SDK Platform 37、Build Tools 37 和网络可用的 Gradle 依赖源。Windows PowerShell：
+使用 Windows、JDK 21、Android SDK Platform 37.1、Build Tools 37、Python 3 和 Android NDK r30。在本地配置 Android SDK 路径，将 `ANDROID_NDK_HOME` 指向 NDK 目录，将 `FLUTTER_SHADER_TOOLS` 指向包含 `impellerc.exe` 和 `shader_lib` 的 Flutter 着色器工具目录。
 
 ```powershell
-./gradlew.bat :app:assembleRelease
+.\gradlew.bat :app:assembleRelease --max-workers=2
 ```
 
-小米桌面原生组件的 Windows 构建还需要 Python 和 Android NDK r30。原生构建脚本会从源码生成所需的桌面组件。
+适配代码位于 `app/src/main/java/io/github/offlineglass/hook/adapters/`，作用域由 `app/xposed-scope.list` 生成。构建会编译小米桌面原生组件，并检查智能助理相关组件。源码不包含签名密钥。
 
-## 开源与第三方材料
+## 许可
 
-LiquidTab 源码按 GNU GPL v3 发布，完整文本见 `LICENSE`。直接依赖及授权说明见 `NOTICE.md`。随 APK 使用的若干应用导航图标属于第三方应用素材，详见 `THIRD_PARTY_ASSETS.md`；本项目许可证不授予这些素材的额外权利。请在公开分发前确认相关素材的授权范围。
-
-本工程不包含第三方应用 APK、反编译输出、用户数据、签名密钥或设备调试记录。赞赏码由项目作者提供，仅用于模块说明页。
-
-
+LiquidTab 源码采用 [GNU GPL v3](LICENSE)。依赖及开源许可见 [NOTICE.md](NOTICE.md)，应用图标等素材的权利说明见 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)。

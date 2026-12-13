@@ -122,7 +122,7 @@ internal class HongguoTopBar(private val content: FrameLayout) {
             abs(main.x - owner.scrollX) > dp(2f)
         } == true
 
-        if (!config.enabled || !config.hongguoTopBar) {
+        if (!config.enabled) {
             restoreNative()
             removeOverlay()
             return

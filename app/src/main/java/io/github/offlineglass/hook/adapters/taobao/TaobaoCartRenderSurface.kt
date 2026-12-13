@@ -15,6 +15,17 @@ internal object TaobaoCartRenderSurface {
     private val targets = java.util.WeakHashMap<Any, FrameTarget>()
     private val hooked = java.util.WeakHashMap<Class<*>, Boolean>()
 
+    private var pendingRoot = WeakReference<View>(null)
+    private var observed = WeakReference<TextureView>(null)
+    private var retryAt = 0L
+
+    fun bound(root: View): Boolean {
+        val texture = observed.get()
+        if (texture != null && texture.isAttachedToWindow &&
+            texture.surfaceTextureListener?.let { targets[it]?.root?.get() } === root) return true
+        return pendingRoot.get() === root && android.os.SystemClock.uptimeMillis() < retryAt
+    }
+
     private fun observe(texture: TextureView, root: View, onFrame: () -> Unit) {
         val listener = texture.surfaceTextureListener ?: return
         val type = listener.javaClass
@@ -30,11 +41,16 @@ internal object TaobaoCartRenderSurface {
             hooked[type] = true
         }
         targets[listener] = FrameTarget(WeakReference(root), onFrame)
+        observed = WeakReference(texture)
+        retryAt = 0L
     }
 
     fun attach(root: View, onFrame: () -> Unit) {
         val reference = WeakReference(root)
+        pendingRoot = reference
+        retryAt = android.os.SystemClock.uptimeMillis() + 300L
         root.post {
+            if (pendingRoot !== reference) return@post
             val current = reference.get()?.takeIf { it.isAttachedToWindow } ?: return@post
             runCatching {
                 val candidates = ArrayList<ViewGroup>()

@@ -33,7 +33,14 @@ internal object TaobaoCartNativeBridge {
     private var activeCartId:String?=null
     private var persistentWidget=WeakReference<TaobaoCartNativeButtons>(null)
     @Volatile private var frameTarget = WeakReference<TaobaoCartNativeButtons>(null)
-    private var lastState:TaobaoCartNativeButtons.State?=null
+    private val settle = Runnable {
+        if (!suspended) bindings[activeCartId]?.action?.invoke("__settlement", "read")
+    }
+    fun refreshSettlement() {
+        if (suspended) return
+        main.removeCallbacks(settle)
+        main.postDelayed(settle, 240L)
+    }
     var installed = false
         private set
 
@@ -79,7 +86,7 @@ internal object TaobaoCartNativeBridge {
                                     accepted = binding.widget.get() != null
                                 } else if (snapshot != null && snapshot.available) {
                                     val widget = ensureWidget(binding,root,host)
-                                    lastState=snapshot
+                                    // A pending native total can arrive after the checked flag.
                                     widget.setInputEnabled(true)
                                     widget.update(snapshot)
                                     if (binding.ready || binding.owned) widget.visibility = View.VISIBLE
@@ -164,10 +171,7 @@ internal object TaobaoCartNativeBridge {
             runCatching{stale.value.action("__pause","retired")}
             bindings.remove(stale.key)
         }
-        if(binding.widget.get()==null&&lastState!=null){
-            val widget=ensureWidget(binding,root,host);widget.update(lastState!!);widget.setInputEnabled(false)
-            binding.owned=true;widget.visibility=View.VISIBLE
-        }
+
         binding.widget.get()?.let {
             frameTarget=WeakReference(it)
             if (binding.ready || binding.owned) it.visibility = View.VISIBLE
@@ -202,7 +206,7 @@ internal object TaobaoCartNativeBridge {
         frameTarget.get()?.onBackdropFramePublished()
     }
 
-    fun suspend() { if(suspended)return; frameTarget=WeakReference(null); suspended=true; bindings[activeCartId]?.let {
+    fun suspend() { if(suspended)return; main.removeCallbacks(settle); frameTarget=WeakReference(null); suspended=true; bindings[activeCartId]?.let {
         it.activation++
         runCatching { it.action("__pause","page") }
         it.widget.get()?.visibility = View.GONE
@@ -216,6 +220,6 @@ internal object TaobaoCartNativeBridge {
         val widgets=(bindings.values.mapNotNull{it.widget.get()}+listOfNotNull(persistentWidget.get())).distinct()
         widgets.forEach{widget->(widget.parent as? ViewGroup)?.removeView(widget);widget.release()}
         bindings.clear()
-        persistentWidget.clear();lastState=null;activeCartId=null
+        persistentWidget.clear();main.removeCallbacks(settle);activeCartId=null
     }
 }

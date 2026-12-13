@@ -9,6 +9,7 @@ import io.github.offlineglass.hook.GlassHostLayout
 /** Xianyu owns its chrome, projection and click policy in this workspace. */
 internal object XianyuAdapter : TargetAdapter {
     override val key = "xianyu"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override fun installHooks(
         lpparam: io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage.LoadPackageParam,
         spec: io.github.offlineglass.targets.TargetSpec,
@@ -30,7 +31,7 @@ internal object XianyuAdapter : TargetAdapter {
         val actionLeft = width - height.toFloat()
         // The glass owns the yellow material, so opacity follows the same
         // bottom-bar setting instead of being baked into the native artwork.
-        val alpha = android.graphics.Color.alpha(config.surfaceTintColor(false))
+        val alpha = if (config.glassmioEnabled) 255 else android.graphics.Color.alpha(config.surfaceTintColor(false))
         return io.github.offlineglass.hook.adapters.AdapterBarLayout(
             mainWidth = actionLeft - 12f * density, actionLeft = actionLeft,
             actionSize = height.toFloat(), actionIndex = 2, navigationIndices = navigation,

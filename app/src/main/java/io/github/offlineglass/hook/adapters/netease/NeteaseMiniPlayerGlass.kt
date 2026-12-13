@@ -267,7 +267,23 @@ internal class NeteaseMiniPlayerGlassDrawable(
 
     /** Re-arms the backdrop scene after NetEase rebinds the mini player. */
 
+    private val glass = io.github.offlineglass.hook.glasmio.GlasmioPlayer { canvas ->
+        val source = scene
+        val target = blurTarget
+        val input = source?.let { renderNodeField?.get(it) as? RenderNode }
+        if (source != null && target != null && input?.hasDisplayList() == true) {
+            canvas.drawColor(neteaseSceneBaseColor(source, fillColor))
+            source.getLocationInWindow(sourceLocation)
+            target.getLocationInWindow(targetLocation)
+            canvas.translate((sourceLocation[0] - targetLocation[0]).toFloat(),
+                (sourceLocation[1] - targetLocation[1]).toFloat())
+            canvas.drawRenderNode(input)
+        }
+    }
+    fun releaseGlass() = glass.release()
+
     fun prepareScene(
+        dark: Boolean,
 
         scene: View?,
 
@@ -293,6 +309,7 @@ internal class NeteaseMiniPlayerGlassDrawable(
 
         this.blurTarget = target
         val opticalConfig = io.github.offlineglass.hook.HookConfigReader.read(target.context, target.context.packageName)
+        glass.update(target, scene, opticalConfig, dark)
         postureEnabled = opticalConfig.postureEffectsEnabled
         liquidViscosity = opticalConfig.liquidViscosity
         refractionScale = opticalConfig.refractionScale
@@ -541,6 +558,7 @@ internal class NeteaseMiniPlayerGlassDrawable(
 
         if (bounds.isEmpty) return
 
+        if (glass.paint(canvas)) return
         diagDraws++
 
         val diagStart = System.nanoTime()

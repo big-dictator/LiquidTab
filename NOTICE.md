@@ -16,6 +16,10 @@ headers wherever upstream source is adapted.
 
 
 LiquidTab's own source code is distributed under GNU GPL v3; see `LICENSE`.
+The Smart Assistant widget contour uses the octant fit from Flutter Impeller's
+`RoundSuperellipseParam`. The Flutter engine license accompanies the APK at
+`assets/flutter_engine_license.txt`.
+
 The following direct dependencies are distributed under Apache License 2.0:
 
 | Component | Use | License |
@@ -63,3 +67,11 @@ The original notice is retained in
 `app/src/main/java/io/github/offlineglass/hook/adapters/mi_home/native/inprocess/xz/COPYING`.
 The decoder performs bounded, local initialization only; it has no online or
 external-command dependency.
+
+## Glasmio
+
+LiquidTab uses [Glasmio 0.1.6](https://github.com/NEORUAA/Glasmio),
+Copyright 2026 NEORUAA, under [Apache-2.0](licenses/Apache-2.0.txt).
+Thanks to 喵鲨 (NEORUAA) for Glasmio. LiquidTab modifies the bundled navigation material and exterior hairline shaders at build time. See [upstream third-party notices](https://github.com/NEORUAA/Glasmio/blob/6a9b62003084610da966e41abafc511a29021710/THIRD_PARTY_NOTICES.md)
+for its dependencies and separate symbol asset terms. Demo fonts and wallpapers are not included.
+

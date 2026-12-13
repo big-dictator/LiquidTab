@@ -10,29 +10,69 @@ import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage
 import io.github.offlineglass.targets.AppCatalog
 import io.github.offlineglass.hook.adapters.TargetAdapterRegistry
+import io.github.offlineglass.hook.adapters.personalassistant.AssistantGlass
+import io.github.offlineglass.hook.adapters.personalassistant.AssistantReload
+import io.github.offlineglass.hook.adapters.systemui.FusionProcessReload
 
 class HookEntry {
     fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (!io.github.offlineglass.targets.XiaomiSystemTargets.isAvailable(lpparam.packageName)) return
+        if (io.github.offlineglass.BuildConfig.INCLUDE_SYSTEM_UI &&
+            io.github.offlineglass.targets.XiaomiSystemTargets.isAvailable("com.android.systemui")) {
+            val miHome = lpparam.packageName == FusionProcessReload.MI_HOME && lpparam.processName == lpparam.packageName
+            val fusionService = lpparam.packageName == FusionProcessReload.MI_LINK && lpparam.processName == FusionProcessReload.MI_LINK_UI
+            if (miHome || fusionService) runCatching {
+                FusionProcessReload.install(lpparam.packageName, lpparam.processName)
+            }.onFailure { XposedBridge.log("LiquidTab fusion reload contract unavailable: $it") }
+            // Archived: leave the Device Center page and hosted cards entirely native.
+            // if (fusionService) runCatching {
+            //     io.github.offlineglass.hook.adapters.systemui.SystemUiFusionDetailMaterial(lpparam.classLoader, false).install()
+            // }.onFailure { XposedBridge.log("LiquidTab fusion detail contract unavailable: $it") }
+            // if (miHome) runCatching {
+            //     io.github.offlineglass.hook.adapters.systemui.SystemUiFusionDetailMaterial(lpparam.classLoader, true).install()
+            // }.onFailure { XposedBridge.log("LiquidTab fusion detail contract unavailable: $it") }
+            if (fusionService) return
+        }
+        if (lpparam.packageName == "com.miui.securitycenter") {
+            if (lpparam.processName == "com.miui.securitycenter:ui") runCatching {
+                io.github.offlineglass.hook.adapters.securitycenter.SidebarGlass.install(lpparam.classLoader)
+            }.onFailure { XposedBridge.log("LiquidTab sidebar material unavailable: $it") }
+            return
+        }
         if (lpparam.packageName == "com.miui.home" && lpparam.processName == "com.miui.home") {
             io.github.offlineglass.hook.adapters.mi_home.HomeLspBootstrap.install(lpparam)
+            return
+        }
+        if (io.github.offlineglass.BuildConfig.INCLUDE_SYSTEM_UI && lpparam.packageName == "com.android.systemui" && lpparam.processName == lpparam.packageName) {
+            io.github.offlineglass.hook.adapters.systemui.SystemUiBootstrap.install(lpparam.classLoader)
             return
         }
         val spec = AppCatalog.forPackage(lpparam.packageName) ?: return
         if (!spec.hooksAllProcesses && lpparam.processName != lpparam.packageName &&
             spec.uiProcessSuffixes.none { lpparam.processName == "${lpparam.packageName}:$it" }
         ) return
+        if (io.github.offlineglass.BuildConfig.INCLUDE_ASSISTANT &&
+            lpparam.packageName == io.github.offlineglass.hook.adapters.personalassistant.AssistantStepHandoff.HEALTH &&
+            io.github.offlineglass.targets.XiaomiSystemTargets.isAvailable(AssistantGlass.PACKAGE) &&
+            lpparam.processName == lpparam.packageName) {
+            runCatching {
+                io.github.offlineglass.hook.adapters.personalassistant.AssistantStepHandoff.installRouter(lpparam.classLoader)
+            }.onFailure { XposedBridge.log("Assistant step router handoff unavailable: $it") }
+        }
         android.util.Log.i(
             "LiquidTabInject",
             "HOOK-ENTRY pkg=${lpparam.packageName} key=${spec.key}",
         )
 
         val gate = StartupConfigGate()
-        val syncNativeLocale = lpparam.processName == spec.packageName &&
-            TargetAdapterRegistry.forSpec(spec)?.supportsNativeEnglishLocale == true
+        val syncNativeLocale = lpparam.processName == spec.packageName && spec.installUiHooks &&
+            spec.packageName != AssistantGlass.PACKAGE
+        val supportsEnglish = TargetAdapterRegistry.forSpec(spec)?.supportsNativeEnglishLocale == true
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         var foreground: java.lang.ref.WeakReference<Activity>? = null
         var retryScheduled = false
+        val assistantOverlay = spec.packageName == AssistantGlass.PACKAGE
+        var overlayRetries = 0
         var startupReceiver: android.content.BroadcastReceiver? = null
         var startupReceiverContext: Context? = null
 
@@ -42,7 +82,7 @@ class HookEntry {
             if (syncNativeLocale) {
                 runCatching {
                     TargetAppLanguageSync.apply(context, spec.packageName,
-                        config.enabled && config.managerEnglishNavigationLabels)
+                        config, supportsEnglish)
                 }.onFailure { android.util.Log.w("LiquidTabLanguage", "App locale sync failed for ${spec.packageName}", it) }
             }
             // Continue applying locale changes from configuration pushes even
@@ -87,11 +127,19 @@ class HookEntry {
             HookConfigReader.requestConfigSync(context, spec.packageName) {
                 applyVerified(context)
             }
-            if (!retryScheduled && foreground?.get() != null) {
+            if (!retryScheduled && (foreground?.get() != null || (assistantOverlay && overlayRetries < 3))) {
                 retryScheduled = true
+                val app = context.applicationContext ?: context
                 handler.postDelayed({
                     retryScheduled = false
-                    foreground?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }?.let(resolveStartup)
+                    if (!gate.isResolved) {
+                        val resumed = foreground?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+                        if (resumed != null) resolveStartup(resumed)
+                        else if (assistantOverlay && overlayRetries < 3) {
+                            overlayRetries++
+                            resolveStartup(app)
+                        }
+                    }
                 }, 5_000L)
             }
         }
@@ -128,6 +176,11 @@ class HookEntry {
                 val context = param.args.firstOrNull() as? Context ?: return
                 attached = true
                 ModernHookDiagnostics.report(context)
+                // The assistant overlay can run without opening an Activity.
+                if (spec.packageName == AssistantGlass.PACKAGE) {
+                    AppMasterSwitchReceiver.ensureRegistered(context, spec.packageName)
+                    AssistantReload.register(context)
+                }
                 // Receive a normal module push even before a GlassHost exists.
                 // Otherwise a failed initial request leaves no listener at all.
                 val receiver = object : android.content.BroadcastReceiver() {
@@ -136,8 +189,7 @@ class HookEntry {
                         val contract = io.github.offlineglass.config.ConfigContract
                         val sourcePackage = extras.getString(contract.KEY_PACKAGE)
                         if (sourcePackage != spec.packageName && sourcePackage != context.packageName) return
-                        if (!extras.containsKey(contract.KEY_REVISION) ||
-                            extras.getBoolean(contract.KEY_TRANSIENT_PREVIEW, false)) return
+                        if (!extras.containsKey(contract.KEY_REVISION)) return
                         HookConfigReader.acceptPushedConfig(spec.packageName,
                             io.github.offlineglass.config.GlassConfig.fromBundle(extras),
                             revision = extras.getLong(contract.KEY_REVISION, -1L))

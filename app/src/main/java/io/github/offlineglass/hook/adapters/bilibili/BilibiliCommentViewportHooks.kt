@@ -18,11 +18,11 @@ internal object BilibiliCommentViewportHooks {
                 if (depth <= 0) listDepth.remove() else listDepth.set(depth)
             }
         })
-        installLazyList(loader)
+        installLazyList(loader, binding.lazyColumn)
     }
 
     /** 9.15 replaced the pull-to-refresh wrapper with a directly composed LazyColumn. */
-    private fun installLazyList(loader: ClassLoader) {
+    private fun installLazyList(loader: ClassLoader, lazyColumn: java.lang.reflect.Method) {
         runCatching {
             val size = loader.loadClass("androidx.compose.foundation.layout.SizeKt")
             val requiredHeight = size.declaredMethods.single {
@@ -34,13 +34,14 @@ internal object BilibiliCommentViewportHooks {
             val localView = loader.loadClass("androidx.compose.ui.platform.AndroidCompositionLocals_androidKt")
                 .getDeclaredMethod("getLocalView").invoke(null)
             val paddingType = loader.loadClass("androidx.compose.foundation.layout.PaddingValues")
-            val lazy = loader.loadClass("androidx.compose.foundation.lazy.LazyDslKt")
-            XposedBridge.hookAllMethods(lazy, "LazyColumn", object : XC_MethodHook() {
+            val composerIndex = lazyColumn.parameterTypes.indexOfFirst { it.name == "androidx.compose.runtime.Composer" }
+            check(composerIndex > 3 && lazyColumn.parameterTypes[2] == paddingType)
+            XposedBridge.hookMethod(lazyColumn, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (param.args.size != 13) return
+                    val defaultsIndex = param.args.lastIndex
                     if ((listDepth.get() ?: 0) <= 0) return
                     runCatching {
-                        val view = XposedHelpers.callMethod(param.args[10], "consume", localView) as? View ?: return
+                        val view = XposedHelpers.callMethod(param.args[composerIndex], "consume", localView) as? View ?: return
                         var ancestor: View? = view
                         var container: View? = null
                         while (ancestor != null) {
@@ -52,7 +53,7 @@ internal object BilibiliCommentViewportHooks {
                         }
                         val density = view.resources.displayMetrics.density
                         val modifier = param.args[0] ?: return
-                        val listKey = param.args[1] ?: param.args[9]
+                        val listKey = param.args[1] ?: param.args[composerIndex - 1]
                         if (container != null) {
                             val height = BilibiliCommentGlass.viewportHeight(view, container)
                             if (height <= 0) return
@@ -80,7 +81,7 @@ internal object BilibiliCommentViewportHooks {
                                 else -> 0f
                             }
                         }
-                        param.args[12] = (param.args[12] as Int) and 4.inv()
+                        param.args[defaultsIndex] = (param.args[defaultsIndex] as Int) and 4.inv()
                     }.onFailure { XposedBridge.log("LiquidTab detail comment viewport: $it") }
                 }
             })

@@ -153,6 +153,28 @@ internal object XBottomBarHooks {
                     }
                 }
             })
+            installBottomRenderer(bottom)
+            bindings.methods["glassBottom"]?.let { renderer -> optional("native glass bottom") {
+                val tabs = bindings.methods.getValue("glassBottomTabs")
+                val renderDepth = ThreadLocal.withInitial { 0 }
+                hook(renderer, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) { renderDepth.set((renderDepth.get() ?: 0) + 1) }
+                    override fun afterHookedMethod(p: MethodHookParam) {
+                        val depth = renderDepth.get() ?: 0
+                        if (depth <= 1) renderDepth.remove() else renderDepth.set(depth - 1)
+                    }
+                })
+                hook(tabs, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(p: MethodHookParam) {
+                        // The dock publishes independently of this tab composable.
+                        if ((renderDepth.get() ?: 0) > 0 && portrait() && replacesCurrentPage) p.setResult(null)
+                    }
+                })
+            } }
+            ready = true
+    }
+
+    private fun installBottomRenderer(bottom: Method) {
             val booleans=bottom.parameterTypes.indices.filter { bottom.parameterTypes[it]==Boolean::class.javaPrimitiveType }
             require(booleans.size==3) { "bottom:hidden flag group absent/ambiguous" }
             val hiddenIndex=booleans[1]
@@ -162,12 +184,11 @@ internal object XBottomBarHooks {
                 override fun beforeHookedMethod(p: MethodHookParam) {
                     if (!portrait() || !replacesCurrentPage) return
                     p.args[hiddenIndex] = true
-                    // The anchored, fully checked prototype's z2 flag excludes bottom chrome.
+                    // The verified legacy renderer uses its second Boolean for hidden chrome.
                     val shift=hiddenIndex*3+1
                     p.args[dirtyIndex] = ((p.args[dirtyIndex] as Int) and (3 shl shift).inv()) or (2 shl shift)
                 }
             })
-            ready = true
     }
 
     private fun installAction(method: Method?, chat: Boolean): Boolean {

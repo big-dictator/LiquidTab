@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.douyin
 
+import io.github.offlineglass.hook.glasmio.GlasmioMenuMotion
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -135,6 +136,8 @@ internal object DouyinTopBar {
         private val originalAccessibility = row.importantForAccessibility
         private val tabs = ArrayList<Tab>()
         private var shown = emptyList<Tab>()
+        private var projectedTab: Tab? = null
+        private var channelTitles = emptyList<String?>()
         private val motion = DouyinTopTabMotion()
         private var visual = motion.frame(0L)
         private val captions = HashMap<String, String>()
@@ -239,7 +242,7 @@ internal object DouyinTopBar {
                 return
             }
             selectTabs(now)
-            suppress()
+            if (!suppressed) suppress()
             bindingReady = true
             if (hosts.isEmpty()) {
                 for (role in 0..2) {
@@ -256,6 +259,7 @@ internal object DouyinTopBar {
                     if (role == 1) panel.setOnTouchListener { _, event ->
                         touchX = event.x; touchAt = SystemClock.uptimeMillis()
                         touching = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
+                        panel.postInvalidateOnAnimation()
                         false
                     }
                 }
@@ -271,8 +275,8 @@ internal object DouyinTopBar {
             val h = (row.height * .9f).roundToInt().coerceIn((32*d).roundToInt(), (48*d).roundToInt())
             val size = (h * .92f).roundToInt()
             val gap = (12*d).roundToInt()
-            visual = motion.frame(now)
-            channelSizing = channelMeasure.update(listOf<String?>(null) + shown.map { captions[it.id] ?: it.text.text.toString() },
+            if (visual.moving()) visual = motion.frame(now)
+            channelSizing = channelMeasure.update(channelTitles,
                 d, 14f * row.resources.displayMetrics.scaledDensity)
             val pill = minOf((channelSizing?.desiredWidth ?: visual.slots()*42*d).roundToInt(),
                 content.width - 2*size - 4*gap).coerceAtLeast(h)
@@ -335,8 +339,14 @@ internal object DouyinTopBar {
         }
 
         private fun selectTabs(now: Long) {
-            val changed = motion.target(tabs.map { it.id }, requireNotNull(selected).id, now)
+            // Discovery replaces Tab objects even when IDs survive a rebind.
+            val current = requireNotNull(selected)
+            if (projectedTab === current) return
+            val changed = motion.target(tabs.map { it.id }, current.id, now)
+            if (changed) visual = motion.frame(now)
             shown = motion.visible().map { id -> tabs.single { it.id == id } }
+            channelTitles = listOf<String?>(null) + shown.map { captions[it.id] ?: it.text.text.toString() }
+            projectedTab = current
             if (changed) reportBinding("ready native=${tabs.map { it.id to it.nativePosition }} current=${selected?.id} shown=${shown.map { it.id }}")
             hosts.getOrNull(1)?.let { host ->
                 val description = "频道：更多、${shown.joinToString("、") { it.text.text }}"
@@ -455,9 +465,37 @@ internal object DouyinTopBar {
                 topMargin = menuTop
             })
             menu = root; overlay.addView(root, FrameLayout.LayoutParams(-1, -1)); root.requestFocus()
+            if (GlasmioMenuMotion.enabled(material.config)) {
+                menuCard = card
+                card.pivotX = 4*d + (hosts[1].width - 8*d) * visual.menuCenter()
+                card.pivotY = -hosts[1].height / 2f - 10*d
+                card.scaleX = .08f; card.scaleY = .08f; card.alpha = 0f
+                GlasmioMenuMotion.applyTo(card.animate(), material.config)
+                    .scaleX(1f).scaleY(1f).alpha(1f)
+                    .setUpdateListener { material.invalidate() }
+                    .withEndAction { card.animate().setUpdateListener(null) }.start()
+            }
         }
 
-        private fun closeMenu() { menu?.let { overlay.removeView(it) }; menu = null }
+        private var menuCard: View? = null
+        private var closingMenu = false
+        private fun closeMenu() {
+            val root = menu ?: return
+            val card = menuCard
+            fun remove() {
+                if (menu !== root) return
+                card?.animate()?.setUpdateListener(null)?.withEndAction(null)?.cancel()
+                overlay.removeView(root)
+                menu = null; menuCard = null; closingMenu = false
+            }
+            if (card == null || !active || !root.isAttachedToWindow) { remove(); return }
+            if (closingMenu) return
+            closingMenu = true
+            card.animate().withEndAction(null).cancel()
+            card.animate().scaleX(.08f).scaleY(.08f).alpha(0f)
+                .setDuration(GlasmioMenuMotion.durationMs).setInterpolator(GlasmioMenuMotion)
+                .withEndAction { remove() }.start()
+        }
 
         private fun place(v: View, x: Int, y: Int, w: Int, h: Int) {
             val p = v.layoutParams as FrameLayout.LayoutParams
@@ -484,8 +522,13 @@ internal object DouyinTopBar {
             val right = fraction + .5f / visual.slots()
             val width = channelSizing?.let { available * (it.fraction(right) - it.fraction(left)) }
                 ?.takeIf { it > 0f } ?: slot
-            val center = if (touching && touchX.isFinite()) touchX.coerceIn(pad+width/2,host.width-pad-width/2)
-                else pad+available*proportion
+            // Slot zero opens the menu. It never owns the lens, even during a drag.
+            val menuEnd = visual.menuCenter() + .5f / visual.slots()
+            val firstEdge = pad + available * (channelSizing?.fraction(menuEnd) ?: menuEnd)
+            val low = firstEdge + width / 2f
+            val high = (host.width - pad - width / 2f).coerceAtLeast(low)
+            val followTouch = touching && touchX.isFinite() && touchX > firstEdge
+            val center = (if (followTouch) touchX else pad + available * proportion).coerceIn(low, high)
             return center to width
         }
 
@@ -577,7 +620,8 @@ internal object DouyinTopBar {
             // restores the old inset every pre-draw and fights that bar's
             // immersive policy, visibly lifting the system gesture handle.
             override fun forceNavigationBarImmersed(host: GlassHostLayout) =
-                !DouyinCommentLayoutHooks.requiresNativeNavigationFit(host.rootView)
+                !DouyinChatInsets.active(host.rootView) &&
+                    !DouyinCommentLayoutHooks.requiresNativeNavigationFit(host.rootView)
             override fun setNativeBarTouchable(view: View?, touchable: Boolean) = true
             override fun suppressRedrawnSource() = false
             override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int) = if (role == 1) session.selectedIndex() else 0
@@ -603,6 +647,7 @@ internal object DouyinTopBar {
         }
 
         private class PanelAdapter(val state: PanelState) : TargetAdapter {
+            override val usesShortVideoTint = true
             override fun surfaceOpacityScale(config: GlassConfig) = config.shortVideoBarOpacity
             override fun glassSurfaceFillColor(dark: Boolean, selectedIndex: Int, defaultColor: Int) =
                 DouyinAdapter.glassSurfaceFillColor(dark, 0, defaultColor)
@@ -633,6 +678,7 @@ internal object DouyinTopBar {
                 selectedAccent = if (state.role == 1) true else null,
                 accentColor = if (state.role == 1) 0xFFFE2C55.toInt() else null,
             )
+            override val menuCornerPercent get() = material.menuCornerPercent
             override fun normalizeConfig(config: GlassConfig) = material.apply(config)
             override val indicatorInteractionPolicy get() = material.indicatorInteractionPolicy
         }

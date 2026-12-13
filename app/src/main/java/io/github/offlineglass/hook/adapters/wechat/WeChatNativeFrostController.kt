@@ -10,7 +10,13 @@ internal class WeChatNativeFrostController {
     private var loggedRepair = false
     private var cachedPager = java.lang.ref.WeakReference<ViewGroup>(null)
 
-    private fun isItemContainer(view: View): Boolean {
+    private val containerTypes = HashMap<Class<*>, Boolean>()
+
+    private fun isItemContainer(view: View): Boolean = containerTypes.getOrPut(view.javaClass) {
+        isListType(view)
+    }
+
+    private fun isListType(view: View): Boolean {
         if (view is android.widget.AbsListView) return true
         var type: Class<*>? = view.javaClass
         while (type != null) {
@@ -84,23 +90,18 @@ internal class WeChatNativeFrostController {
         runCatching { XposedHelpers.callMethod(page, "setTopBlurAreaHeight", 0) }
     }
 
-    private fun removeWeChatNativeTabInset(pager: ViewGroup, nativeTabHeight: Int) {
+    private fun removeWeChatNativeTabInset(candidate: View, nativeTabHeight: Int, depth: Int = 0) {
         if (nativeTabHeight <= 0) return
-        val stack = ArrayDeque<Pair<View, Int>>()
-        stack += pager to 0
-        while (stack.isNotEmpty()) {
-            val (candidate, depth) = stack.removeLast()
-            if (candidate.javaClass.name == BOUNCE_VIEW_CLASS) {
-                val margins = candidate.layoutParams as? ViewGroup.MarginLayoutParams
-                if (margins != null && margins.bottomMargin in 1..(nativeTabHeight + 8)) {
-                    margins.bottomMargin = 0
-                    candidate.layoutParams = margins
-                    candidate.requestLayout()
-                }
+        if (candidate.javaClass.name == BOUNCE_VIEW_CLASS) {
+            val margins = candidate.layoutParams as? ViewGroup.MarginLayoutParams
+            if (margins != null && margins.bottomMargin in 1..(nativeTabHeight + 8)) {
+                margins.bottomMargin = 0
+                candidate.layoutParams = margins
             }
-            if (!isItemContainer(candidate) && candidate is ViewGroup && depth < 6) {
-                for (i in 0 until candidate.childCount) stack += candidate.getChildAt(i) to (depth + 1)
-            }
+        }
+        if (candidate !is ViewGroup || depth >= 6 || isItemContainer(candidate)) return
+        for (index in candidate.childCount - 1 downTo 0) {
+            removeWeChatNativeTabInset(candidate.getChildAt(index), nativeTabHeight, depth + 1)
         }
     }
 }

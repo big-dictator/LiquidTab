@@ -1,16 +1,22 @@
 """Compile the active desktop shader for the two Impeller backends."""
+import argparse
 import hashlib
 import re
 import subprocess
 from pathlib import Path
 
 native = Path(__file__).resolve().parent
-workspace = next(parent for parent in native.parents if (parent / "work/LiquidTab/AGENTS.md").is_file())
-tools = workspace / "analysis/mi-gallery-20261018/flutter-tools"
-output = workspace / "work/LiquidTab/app/build/home-native"
+import os
+tools = Path(os.environ['FLUTTER_SHADER_TOOLS'])
+output = Path.cwd() / 'app/build/home-native'
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--output", type=Path, default=output)
+parser.add_argument("--header", type=Path)
+args = parser.parse_args()
+output = args.output
 output.mkdir(parents=True, exist_ok=True)
 source = native / "payload/kyant_folder_scene.frag"
-destination = source.with_name("kyant_shader_folder_scene.generated.h")
+destination = args.header or source.with_name("kyant_shader_folder_scene.generated.h")
 text = source.read_text(encoding="utf-8")
 stage = output / "kyant-folder-scene.iplr"
 prefix = "home_" + hashlib.sha256(text.encode()).hexdigest()[:16] + "_"
@@ -25,7 +31,7 @@ fields = []
 for kind, name, count in re.findall(r"uniform\s+(float|vec[234])\s+(\w+)\s*(?:\[(\d+)\])?\s*;", text):
     fields.append(f"static constexpr unsigned kHome_{name}={offset};")
     offset += (1 if kind == "float" else int(kind[-1])) * int(count or 1)
-assert fields[-8:] == [
+assert fields[-10:] == [
     "static constexpr unsigned kHome_sceneFlags=141;",
     "static constexpr unsigned kHome_edgeAppearance=143;",
     "static constexpr unsigned kHome_tiltedTextureToLocal=144;",
@@ -34,8 +40,10 @@ assert fields[-8:] == [
     "static constexpr unsigned kHome_desktopBlur=156;",
     "static constexpr unsigned kHome_linearBackdrop=157;",
     "static constexpr unsigned kHome_desktopGlassRole=158;",
+    "static constexpr unsigned kHome_projectionSlope=159;",
+    "static constexpr unsigned kHome_projectionIntercept=163;",
 ]
-assert offset == 159
+assert offset == 165
 blob = stage.read_bytes()
 assert blob[4:8] == b"IPLR"
 lines = ["#pragma once", "static const unsigned char kHomeKyantShader[]={" + ",".join(map(str, blob)) + "};",

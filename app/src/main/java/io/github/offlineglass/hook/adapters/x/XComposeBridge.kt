@@ -104,14 +104,14 @@ internal class XComposeBridge(val bindings: XBindingResolver.Bindings) {
     fun shape(node: Any,scope: Any,frame: Frame): Shape {
         val outline=outlineMethod ?: return Shape(Path(),0f)
         val start=coordinator(node) ?: return Shape(Path(),0f)
+        val key=start to frame.size
+        if(cornerKey==key) return Shape(Path(),cornerRadius)
         val ownerField=fields(start.javaClass).singleOrNull { field ->
             field.type.name.startsWith("androidx.compose.ui.node.") && field.type.declaredMethods.any {
                 it.parameterCount==0 && it.returnType.name.startsWith("androidx.compose.runtime.collection.")
             }
         } ?: return Shape(Path(),0f)
         val owner=ownerField.get(start)
-        val key=start to frame.size
-        if(cornerKey==key) return Shape(Path(),cornerRadius)
         val queue=ArrayDeque<Pair<Any,Int>>();queue.add(start to 0)
         val seen=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any,Boolean>())
         while(queue.isNotEmpty() && seen.size<24) {

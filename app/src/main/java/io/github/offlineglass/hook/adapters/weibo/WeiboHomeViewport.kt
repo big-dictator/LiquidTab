@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.weibo
 
+import io.github.offlineglass.hook.isWindowClipBoundary
 import android.app.Activity
 import android.graphics.Color
 import android.view.View
@@ -100,7 +101,7 @@ internal class WeiboHomeViewport(private val activity: Activity, private val roo
         if (view.paddingTop != 0) view.setPadding(view.paddingLeft, 0, view.paddingRight, view.paddingBottom)
         pager?.let { if (it.paddingTop != 0) it.setPadding(it.paddingLeft, 0, it.paddingRight, it.paddingBottom) }
         var parent = list
-        while (parent != null) {
+        while (parent != null && !parent.isWindowClipBoundary()) {
             val container = parent
             if (container !== root && container !== list) container.background?.let { backgrounds[container] = it; container.background = null }
             clipping.getOrPut(container) { Clip(container.clipChildren, container.clipToPadding, container.clipToOutline, container.clipBounds) }

@@ -77,13 +77,41 @@ internal object WeChatFoldPresentation {
 
     fun release(root: View) { roots.remove(root); root.invalidate() }
 
-    fun nativeBanner(root: View): ViewGroup? = owners.entries.mapNotNull { (owner, reference) ->
-        reference.get()?.takeIf { owner.rootView === root && it.rootView === root && it.isAttachedToWindow }
-    }.distinct().singleOrNull() as? ViewGroup
+    fun nativeBanner(root: View): ViewGroup? {
+        var banner: View? = null
+        for ((owner, reference) in owners) {
+            val candidate = reference.get() ?: continue
+            if (owner.rootView !== root || candidate.rootView !== root || !candidate.isAttachedToWindow) continue
+            if (banner != null && banner !== candidate) return null
+            banner = candidate
+        }
+        return banner as? ViewGroup
+    }
 
-    fun nativeAction(root: View): WeChatNativeFoldAction? = actions.entries.mapNotNull { (owner, action) ->
-        action.takeIf { owner.isAttachedToWindow && owner.rootView === root && owner.isShown }
-    }.singleOrNull()
+    fun nativeAction(root: View): WeChatNativeFoldAction? {
+        var result: WeChatNativeFoldAction? = null
+        for ((owner, action) in actions) {
+            if (!owner.isAttachedToWindow || owner.rootView !== root || !owner.isShown) continue
+            if (result != null) return null
+            result = action
+        }
+        return result
+    }
+
+    fun nativeFeed(root: View): View? {
+        var feed: View? = null
+        for (owner in actions.keys) {
+            if (!owner.isAttachedToWindow || owner.rootView !== root || !owner.isShown) continue
+            if (feed != null) return null
+            feed = owner
+        }
+        for (owner in owners.keys) {
+            if (owner === feed || !owner.isAttachedToWindow || owner.rootView !== root || !owner.isShown) continue
+            if (feed != null) return null
+            feed = owner
+        }
+        return feed
+    }
 
     fun isFloating(view: View): Boolean {
         var current: View? = view

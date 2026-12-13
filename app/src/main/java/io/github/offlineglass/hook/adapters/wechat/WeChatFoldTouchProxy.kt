@@ -14,6 +14,8 @@ import java.lang.ref.WeakReference
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewTreeObserver
+import io.github.offlineglass.config.GlassConfig
 import kotlin.math.abs
 
 internal class WeChatFoldTouchProxy(context: Context) : View(context) {
@@ -21,16 +23,21 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
     private var glass = WeakReference<GlassHostLayout>(null)
     private var scene = WeakReference<View>(null)
     private var title = "折叠置顶聊天"
+    private val titleBuffer = StringBuilder()
+    private val arrow = Path()
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private val shape = Path()
     private val node = RenderNode("WeChatFoldButton")
     private val lens = PostureGlass.shader(KYANT_LENS_SHADER, flowing = false)
-    private val nodeField = View::class.java.getDeclaredField("mRenderNode").apply { isAccessible = true }
     private val backdropPosition = IntArray(2)
     private val backdropOrigin = IntArray(2)
     private val backdropInputs = io.github.offlineglass.rendering.ExactRenderInputs(5)
-    private var effectKey = ""
+    private var backdropConfig: GlassConfig? = null
+    private var sourceObserver: ViewTreeObserver? = null
+    private val sourceScroll = ViewTreeObserver.OnScrollChangedListener { invalidateBackdrop() }
+    private val sourceLayout = OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> invalidateBackdrop() }
+    private val effectInputs = io.github.offlineglass.rendering.ExactRenderInputs(6)
     private var arrowRotation = 0f
     private var arrowTarget = 0f
     private var collapsed: Boolean? = null
@@ -79,7 +86,8 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
         scaleX = 1f
         scaleY = 1f
         visibility = INVISIBLE
-        effectKey = ""
+        stopWatchingBackdrop()
+        effectInputs.clear()
         invalidate()
     }
 
@@ -96,8 +104,11 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
             }
         }
         visibility = VISIBLE
+        watchBackdrop()
+        invalidateBackdrop()
         animate().alpha(1f).scaleX(1f).scaleY(1f)
-            .setInterpolator(if (planB) planBInterpolator else android.view.animation.AccelerateDecelerateInterpolator()).setDuration(if (planB) 240L else 180L).withEndAction(null).start()
+            .setInterpolator(if (planB) detachedInterpolator else android.view.animation.AccelerateDecelerateInterpolator())
+            .setDuration(if (planB) DETACHED_DURATION_MS else 180L).withEndAction(null).start()
     }
 
     fun hideAnimated() {
@@ -106,13 +117,15 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
         visibilityTarget = false
         animate().cancel()
         // View alpha includes the shadow padding and highlight, not just fill.
-        val exit = animate().alpha(0f).setDuration(if (planB) 240L else 160L)
+        val exit = animate().alpha(0f).setDuration(if (planB) DETACHED_DURATION_MS else 160L)
         if (planB) {
-            exit.scaleX(0f).scaleY(0f).setInterpolator(planBInterpolator)
+            exit.scaleX(0f).scaleY(0f).setInterpolator(detachedInterpolator)
         }
         exit.withEndAction {
             if (!visibilityTarget) {
                 visibility = GONE
+                stopWatchingBackdrop()
+                node.discardDisplayList()
                 PostureGlass.track(this, false)
             }
         }.start()
@@ -121,6 +134,7 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         animate().cancel()
         arrowAnimation?.cancel()
+        stopWatchingBackdrop()
         backdropInputs.clear()
         node.discardDisplayList()
         visibilityTarget = false
@@ -130,45 +144,95 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
         super.onDetachedFromWindow()
     }
 
-    fun configure(host: GlassHostLayout, bar: ViewGroup?) {
-        val changedSource = glass.get() !== host || scene.get() !== host.parent
+    fun configure(host: GlassHostLayout, bar: ViewGroup?, source: View?) {
+        val changedSource = glass.get() !== host || scene.get() !== source
         if (changedSource) {
+            stopWatchingBackdrop()
             glass = WeakReference(host)
-            scene = WeakReference(host.parent as? View)
-            invalidate()
+            scene = WeakReference(source)
+            node.discardDisplayList()
+            if (visibility == VISIBLE) watchBackdrop()
+        }
+        if (changedSource || backdropConfig != host.config) {
+            backdropConfig = host.config
+            invalidateBackdrop()
         }
         if (bar == null) return
-        val labels = ArrayList<String>()
-        fun collect(view: View) {
-            if (view.visibility != VISIBLE) return
-            if (view is TextView && !view.text.isNullOrBlank()) labels += view.text.toString()
-            if (view is ViewGroup) for (i in 0 until view.childCount) collect(view.getChildAt(i))
-        }
-        collect(bar)
-        val nextTitle = labels.joinToString(" ").ifBlank { "折叠置顶聊天" }
-        val changedTitle = nextTitle != title
-        title = nextTitle
-        contentDescription = title
+        titleBuffer.setLength(0)
+        collectTitle(bar)
+        if (titleBuffer.isBlank()) titleBuffer.append("折叠置顶聊天")
+        val changedTitle = !title.contentEquals(titleBuffer)
+        if (changedTitle) title = titleBuffer.toString()
+        if (contentDescription != title) contentDescription = title
         ink.textSize = 14f * resources.displayMetrics.scaledDensity
         if (changedTitle || changedSource) invalidate()
     }
 
+    private fun collectTitle(view: View) {
+        if (view.visibility != VISIBLE) return
+        if (view is TextView && !view.text.isNullOrBlank()) {
+            if (titleBuffer.isNotEmpty()) titleBuffer.append(' ')
+            titleBuffer.append(view.text)
+        }
+        if (view is ViewGroup) for (index in 0 until view.childCount) collectTitle(view.getChildAt(index))
+    }
+
+    private var backdropRevision = 0L
+    fun invalidateBackdrop() {
+        backdropRevision++
+        backdropInputs.clear()
+        invalidate()
+    }
+
+    private fun watchBackdrop() {
+        val source = scene.get()?.takeIf { it.isAttachedToWindow } ?: return
+        if (sourceObserver?.isAlive == true) return
+        sourceObserver = source.viewTreeObserver.also { it.addOnScrollChangedListener(sourceScroll) }
+        source.addOnLayoutChangeListener(sourceLayout)
+    }
+
+    private fun stopWatchingBackdrop() {
+        sourceObserver?.takeIf { it.isAlive }?.removeOnScrollChangedListener(sourceScroll)
+        sourceObserver = null
+        scene.get()?.removeOnLayoutChangeListener(sourceLayout)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && visibility == VISIBLE) {
+            watchBackdrop()
+            invalidateBackdrop()
+        } else stopWatchingBackdrop()
+    }
+
+    private val control = io.github.offlineglass.hook.glasmio.GlasmioControls()
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val host = glass.get() ?: return
-        val source = scene.get() ?: return
-        val frameSave = canvas.save()
+        val source = scene.get()?.takeIf { it.isAttachedToWindow && it.isShown }
         val inset = shadowInset
-        canvas.translate(inset.toFloat(), inset.toFloat())
         val width = this.width - inset * 2
         val height = this.height - inset * 2
+        if (width <= 0 || height <= 0) return
+        val frameSave = canvas.save()
+        canvas.translate(inset.toFloat(), inset.toFloat())
         val d = resources.displayMetrics.density
         val cfg = host.config
         val dark = host.adapterContentOrSystemDark()
-        val posture = cfg.postureEffectsEnabled && cfg.liquidGlassEnabled && !cfg.solidBarEnabled
+        val posture = !cfg.glassmioEnabled && cfg.postureEffectsEnabled && cfg.liquidGlassEnabled && !cfg.solidBarEnabled
         PostureGlass.track(this, posture)
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         shape.setBottomBarSquircle(rect, height / 2f, cfg.cornerSmoothing)
+        val input = if (cfg.glassmioEnabled && source != null) host.retainedBackdropNodeForAdapter(source) else null
+        if (input != null) {
+            getLocationInWindow(backdropPosition)
+            source?.getLocationInWindow(backdropOrigin)
+        }
+        if (!control.draw(this, canvas, cfg, dark, input,
+                (backdropOrigin[0] - backdropPosition[0] - inset - (source?.left ?: 0)).toFloat(),
+                (backdropOrigin[1] - backdropPosition[1] - inset - (source?.top ?: 0)).toFloat(),
+                width, height, tint = if (planB) 0xff07c160.toInt() else null, signature = backdropRevision)) {
         ink.style = Paint.Style.FILL
         ink.color = Color.TRANSPARENT
         ink.setShadowLayer(8f * d, 0f, 2f * d, Color.argb(if (dark) 40 else 48, 0, 0, 0))
@@ -180,9 +244,11 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
         ink.clearShadowLayer()
         val save = canvas.save()
         canvas.clipPath(shape)
-        if (canvas.isHardwareAccelerated && cfg.backdropCapture && !cfg.solidBarEnabled) {
-            val sourceNode = nodeField.get(source) as? RenderNode
-            if (source !== parent && sourceNode?.hasDisplayList() == true) {
+        if (source != null && canvas.isHardwareAccelerated && cfg.backdropCapture && !cfg.solidBarEnabled) {
+            // Only the native conversations feed is sampled. An ancestor of
+            // this overlay can put the button inside its own input display list.
+            val sourceNode = host.retainedBackdropNodeForAdapter(source)
+            if (sourceNode != null) {
                 val blur = cfg.blurRadius * d
                 val pad = NativeBackdropBlur.padding(blur, 24f * d * cfg.refractionPaddingScale)
                 val w = (width + pad * 2).toInt()
@@ -206,8 +272,13 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
                     } finally { node.endRecording() }
                     backdropInputs.commit(sourceNode)
                 }
-                val key = "$width:$height:$blur:${cfg.liquidGlassEnabled}:${cfg.refractionStrength}"
-                if (effectKey != key) {
+                effectInputs.set(0, width.toFloat())
+                effectInputs.set(1, height.toFloat())
+                effectInputs.set(2, blur)
+                effectInputs.set(3, if (cfg.liquidGlassEnabled) 1f else 0f)
+                effectInputs.set(4, cfg.refractionStrength)
+                effectInputs.set(5, d)
+                if (!effectInputs.matches(node)) {
                     lens.setFloatUniform("size", width.toFloat(), height.toFloat())
                     lens.setFloatUniform("offset", -pad, -pad)
                     lens.setFloatUniform("cornerRadii", FloatArray(4) { height / 2f })
@@ -217,7 +288,7 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
                     val blurEffect = NativeBackdropBlur.effect(blur)
                     node.setRenderEffect(if (cfg.liquidGlassEnabled) RenderEffect.createChainEffect(
                         RenderEffect.createRuntimeShaderEffect(lens, "content"), blurEffect) else blurEffect)
-                    effectKey = key
+                    effectInputs.commit(node)
                 }
                 PostureGlass.sync(lens, this, posture, cfg.liquidViscosity,
                     cfg.flowHorizontalStrength, cfg.flowVerticalStrength)
@@ -228,13 +299,14 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
             }
         }
         ink.style = Paint.Style.FILL
-        ink.color = if (planB) Color.argb(if (cfg.solidBarEnabled) 255 else 210, 7, 193, 96)
-            else if (dark) Color.argb(if (cfg.solidBarEnabled) 255 else 100, 28, 28, 30)
-            else Color.argb(if (cfg.solidBarEnabled) 255 else 100, 255, 255, 255)
+        val tint = if (planB) 0xff07c160.toInt() else if (dark) 0xff1c1c1e.toInt() else Color.WHITE
+        ink.color = cfg.withSurfaceOpacity(tint)
+        if (planB) ink.alpha = ink.alpha.coerceAtLeast(DETACHED_MIN_TINT_ALPHA)
         canvas.drawPath(shape, ink)
         if (isPressed) { ink.color = Color.argb(24, 127, 127, 127); canvas.drawPath(shape, ink) }
         canvas.restoreToCount(save)
         if (cfg.outlineEnabled) host.drawAccessoryPanelHighlight(canvas, rect, height / 2f, shape)
+        }
         if (planB) {
             ink.style = Paint.Style.STROKE
             ink.color = Color.WHITE
@@ -243,7 +315,8 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
             ink.strokeJoin = Paint.Join.ROUND
             val cx = width / 2f
             val cy = height / 2f
-            val arrow = Path().apply {
+            arrow.apply {
+                rewind()
                 moveTo(cx - 7f * d, cy + 3f * d)
                 lineTo(cx, cy - 4f * d)
                 lineTo(cx + 7f * d, cy + 3f * d)
@@ -268,7 +341,10 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
         val x = textLeft + textWidth + 12f * d
         val y = height / 2f
         val direction = if (title.contains("折叠")) 1f else -1f
-        val arrow = Path().apply { moveTo(x - 3f * d, y + 2f * d * direction); lineTo(x, y - d * direction); lineTo(x + 3f * d, y + 2f * d * direction) }
+        arrow.rewind()
+        arrow.moveTo(x - 3f * d, y + 2f * d * direction)
+        arrow.lineTo(x, y - d * direction)
+        arrow.lineTo(x + 3f * d, y + 2f * d * direction)
         canvas.drawPath(arrow, ink)
         ink.style = Paint.Style.FILL
         canvas.restoreToCount(frameSave)
@@ -293,7 +369,10 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
     }
 
     companion object {
-        val planBInterpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.6f, 1f)
+        // Round up to the first 8-bit alpha that keeps transparency at or below 50%.
+        private const val DETACHED_MIN_TINT_ALPHA = 128
+        const val DETACHED_DURATION_MS = 240L
+        val detachedInterpolator = android.view.animation.PathInterpolator(0.4f, 0f, 0.6f, 1f)
 
     fun findClickTarget(bar: View): View? {
 

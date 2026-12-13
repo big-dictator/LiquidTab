@@ -69,9 +69,10 @@ internal fun ManagerMaterialCard(
     val cardContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         CompositionLocalProvider(LocalCardFeedbackPolicies provides policies) { content() }
     }
+    val outline = if (LocalDemoScene.current != null) demoCardShape else shape
     if (onClick == null) {
-        androidx.compose.material3.Card(modifier = feedbackModifier, shape = shape, colors = colors, content = cardContent)
+        androidx.compose.material3.Card(modifier = feedbackModifier, shape = outline, colors = colors, content = cardContent)
     } else {
-        androidx.compose.material3.Card(onClick = onClick, modifier = feedbackModifier, shape = shape, colors = colors, content = cardContent)
+        androidx.compose.material3.Card(onClick = onClick, modifier = feedbackModifier, shape = outline, colors = colors, content = cardContent)
     }
 }

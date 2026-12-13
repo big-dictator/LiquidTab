@@ -13,6 +13,7 @@ import io.github.offlineglass.targets.TargetSpec
 /** WeChat LauncherUI native frost only; chat surfaces remain native. */
 internal object WeChatAdapter : TargetAdapter {
     override val key = "wechat"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override val supportsNativeEnglishLocale = true
     override val allowRenderNodeRefresh = true
     override val skipBackdropStableDelay = true
@@ -27,8 +28,8 @@ internal object WeChatAdapter : TargetAdapter {
     override val contentAncestorMaxDepth = 2
     override val sourceParentVisibilityOnly = true
     override val sourceSwapGraceMs = 1_200L
-    override val synchronousConfigPolling = true
     override val nativeNavigationDrawsInSourceSpace = true
+    override val glasmioHostArtwork = true
     override val foregroundNavigationOverSelection = true
     // Inset tap geometry is not compatible with this artwork pipeline yet.
     override val foregroundUsesRenderedSelectionOutline = true
@@ -93,11 +94,28 @@ internal object WeChatAdapter : TargetAdapter {
         // Auxiliary native repairs must never prevent the navigation host from loading.
         listOf<Pair<String, () -> Unit>>(
             "chat insets" to { WeChatChatInsets.install(lpparam.classLoader) },
+            "chat exit trace" to { WeChatChatExitTrace.install() },
+            "chat composer glass" to { WeChatChatComposerGlass.install(lpparam.classLoader) },
+            "chat attachment card" to { WeChatChatAttachmentCard.install(lpparam.classLoader) },
+            "chat header touch feedback" to { WeChatChatConversationHeader.installTouchObserver() },
+            "chat message menu glass" to { WeChatMessageMenuGlass.install() },
+            "chat text bubble corners" to { WeChatMessageBubbleCorners.install(lpparam.classLoader) },
+            "chat voice bubble corners" to { WeChatMessageBubbleCorners.installVoice(lpparam.classLoader) },
+            "chat file bubble corners" to { WeChatMessageBubbleCorners.installFile(lpparam.classLoader, preview = false) },
+            "chat file preview bubble corners" to { WeChatMessageBubbleCorners.installFile(lpparam.classLoader, preview = true) },
+            "chat record bubble corners" to { WeChatMessageBubbleCorners.installRecord(lpparam.classLoader) },
+            "chat mini program bubble corners" to { WeChatMessageBubbleCorners.installMiniProgram() },
+            "chat payment bubble corners" to { WeChatMessageBubbleCorners.installPayments(lpparam.classLoader) },
+            "chat tailed bubble corners" to { WeChatMessageBubbleCorners.installTailed(lpparam.classLoader) },
             "chat toolbar gradient" to { WeChatChatToolbarGradient.install(lpparam.classLoader) },
             "moments top gradient" to { WeChatMomentsTopGradient.install(lpparam.classLoader) },
             "header divider" to { WeChatHeaderDivider.install(lpparam.classLoader) },
             "status masks" to { WeChatStatusMaskBinding.install(lpparam.classLoader) },
             "main page top content" to { WeChatMainPageTopContent.install(lpparam.classLoader) },
+            "preference cards" to { WeChatPreferenceCards.install(lpparam.classLoader) },
+            "friend profile" to { WeChatFriendProfile.install(lpparam.classLoader) },
+            "group details" to { WeChatFriendProfile.installGroup(lpparam.classLoader) },
+            "contacts cards" to { WeChatContactsCards.install(lpparam.classLoader) },
             "contacts layout" to { WeChatContactsLayoutRepair.install(lpparam.classLoader) },
             "launcher pager transition" to { WeChatLauncherPages.installPagerTransition(lpparam.classLoader) },
             "fold banner" to { WeChatFoldPresentation.install(lpparam.classLoader) },

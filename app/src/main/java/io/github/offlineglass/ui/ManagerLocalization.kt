@@ -15,7 +15,7 @@ internal val LocalManagerLanguage = staticCompositionLocalOf { ManagerLanguage.C
 
 @Composable
 internal fun managerText(text: String): String =
-    if (LocalManagerLanguage.current == ManagerLanguage.ENGLISH) ManagerTranslations.english(text) else text
+    ManagerTranslations.translate(text, LocalManagerLanguage.current)
 
 /** Localize at the display boundary, including dynamic labels and remembered messages. */
 @Composable

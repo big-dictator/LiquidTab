@@ -19,6 +19,12 @@ internal fun TopBarLayoutContributorCard(miuix: Boolean = false) = ProfileInfoCa
 )
 
 @Composable
+internal fun GlasmioContributorCard(miuix: Boolean = false) = ProfileInfoCard(
+    "喵鲨", "感谢开发并开源 Glasmio。", R.drawable.glasmio_contributor,
+    "https://www.coolapk.com/u/27290696", miuix,
+)
+
+@Composable
 internal fun ProfileInfoCard(title: String, summary: String, avatar: Int, url: String, miuix: Boolean = false) {
     val uriHandler = LocalUriHandler.current
     val avatarShape = BottomBarSquircleShape(CornerSize(10.dp), LocalIosSmoothing.current)

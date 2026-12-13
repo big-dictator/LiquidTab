@@ -14,7 +14,8 @@ internal object XReplyBackdropMask {
         val factory=requireNotNull(bindings.methods["replyMaskFactory"])
         val stateType=factory.parameterTypes[1]
         val stateIndex=scope.parameterTypes.indices.single { it.let { index -> scope.parameterTypes[index]==stateType } }
-        require(factory.parameterCount==12 && factory.returnType==factory.parameterTypes[0])
+        require(factory.parameterCount in 11..12 && factory.returnType==factory.parameterTypes[0])
+        val effectIndex=factory.parameterCount-4
         data class Frame(val parameter: XC_MethodHook.MethodHookParam,val state: Any?)
         val owner=bindings.methods["replyMaskOwner"]
         val ownerStates=ThreadLocal.withInitial { ArrayDeque<Frame>() }
@@ -48,7 +49,7 @@ internal object XReplyBackdropMask {
                 if(frame.state==null || p.args[1]!==frame.state) return
                 // Exact outer-mask call shape. Nested capsule/autocomplete calls
                 // use explicit blur/noise values and must keep their Haze sources.
-                if(p.args[4]!=0f || p.args[5]!=false || p.args[6]!=0f || p.args[8]==null) return
+                if(p.args[4]!=0f || p.args[5]!=false || p.args[6]!=0f || p.args[effectIndex]==null) return
                 val config=HookConfigReader.read(context,XAdapter.PACKAGE_NAME)
                 if(!config.enabled || !config.backdropCapture) return
                 p.setResult(p.args[0])

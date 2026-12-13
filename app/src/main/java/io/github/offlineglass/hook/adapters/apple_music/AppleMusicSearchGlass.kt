@@ -259,6 +259,11 @@ internal class AppleMusicSearchGlass(private val context: Context) {
                 override val allowsSoftwareBackdropCapture = false
                 override fun requiresSampledBackdrop() = target != null
                 override fun resolveBackdropScene(host: View): View? = target
+                override fun emptyGlasmioSceneColor(dark: Boolean): Int =
+                    appleMusicBackdropBase(target ?: container,
+                        if (dark) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+                override fun backdropSceneBaseColor(scene: View, fallback: Int): Int =
+                    appleMusicBackdropBase(scene, emptyGlasmioSceneColor(bottom.isDarkGlass()))
             }
             val adapter = object : TargetAdapter {
                 override val key = "apple_music_search"

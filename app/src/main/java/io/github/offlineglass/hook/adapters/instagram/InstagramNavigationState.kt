@@ -29,27 +29,55 @@ import io.github.offlineglass.hook.adapters.NavigationLabelLocalization
  * 翻转引发的 invalidate 不会形成录制循环。
  */
 internal class InstagramNavigationState : AppNavigationState {
+    private val media = InstagramMedia()
     private val feedTopInset = InstagramFeedTopInset()
     private var sourceRef: java.lang.ref.WeakReference<ViewGroup>? = null
     private val idleArtwork = RenderNode("ig-nav-idle")
     private val activeArtwork = RenderNode("ig-nav-active")
-    private var artworkKey = ""
+    private var recordedTabs = emptyList<View>()
+    private var bounds = emptyList<android.graphics.Rect>()
+    private var recordedEnglish = false
+    private var recordedLanguage = NavigationLabelLocalization.language
     private var artworkRecordedAt = 0L
 
     override fun prepare(source: ViewGroup?, schedule: (Long, () -> Unit) -> Unit) {
-        if (source != null) sourceRef = java.lang.ref.WeakReference(source)
+        if (source !== sourceRef?.get()) {
+            recordedTabs = emptyList()
+            sourceRef = source?.let { java.lang.ref.WeakReference(it) }
+        }
         feedTopInset.prepare(source)
     }
 
     override fun onHostFrame(host: View) {
         feedTopInset.prepare(sourceRef?.get())
         feedTopInset.update()
+        media.update(host, sourceRef?.get())
     }
 
-    override fun onHostDetached() = feedTopInset.clear()
+    override fun requestVideoBackdrop(host: View, pageAllowed: Boolean) = media.request(host, pageAllowed)
+    override fun videoBackdrop() = media.frame
+    override fun forceLiveBackdropFrame(selectedIndex: Int) = media.dynamic
+    override fun needsContinuousHomeFrames(selectedIndex: Int) = media.dynamic
+    override fun skipLiveBackdrop(selectedIndex: Int) = media.reels && media.frame != null
+    private var recordedVideo: android.graphics.Bitmap? = null
+    override fun outerBackdropNeedsRecord(
+        backdrop: android.graphics.Bitmap?, width: Int, height: Int, hasDisplayList: Boolean,
+    ): Boolean? = if (recordedVideo !== media.frame?.bitmap) true else null
+
+    override fun onOuterBackdropRecorded(backdrop: android.graphics.Bitmap?, width: Int, height: Int) {
+        recordedVideo = media.frame?.bitmap
+    }
+
+    override fun onHostFocusLost() = media.pause()
+    override fun onHostDetached() {
+        feedTopInset.clear()
+        media.close()
+        recordedVideo = null
+    }
 
     override fun dispose() {
-        feedTopInset.clear()
+        onHostDetached()
+        recordedTabs = emptyList()
         sourceRef = null
     }
 
@@ -84,13 +112,10 @@ internal class InstagramNavigationState : AppNavigationState {
     override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
         val source = sourceRef?.get() ?: return
         if (!canvas.isHardwareAccelerated || source.width <= 0 || source.height <= 0) return
-        recordArtworkIfNeeded(source, frame.managerEnglishLabels)
+        if (source.childCount != frame.slotCount || frame.slotCount < 2) return
+        if (!recordArtworkIfNeeded(source, frame.managerEnglishLabels)) return
         val active = frame.hideSelectedForOptics
         val artwork = (if (active) activeArtwork else idleArtwork).takeIf { it.hasDisplayList() } ?: return
-        val slots = frame.slotCount.coerceAtLeast(1)
-        val w = source.width.toFloat()
-        val h = source.height.toFloat()
-        val srcSlotW = w / slots
         data class LocalizedLabel(val slot: Int, val x: Float, val baseline: Float, val text: String,
                                   val paint: android.text.TextPaint)
         val localizedLabels = if (frame.managerEnglishLabels) buildList {
@@ -100,7 +125,8 @@ internal class InstagramNavigationState : AppNavigationState {
                 val native = label.text?.toString().orEmpty()
                 val labelPosition = IntArray(2).also(label::getLocationInWindow)
                 val x = labelPosition[0] - sourcePosition[0] + label.width / 2f
-                val slot = (x / srcSlotW).toInt().coerceIn(0, slots - 1)
+                val slot = bounds.indexOfFirst { x >= it.left && x < it.right }
+                if (slot < 0) return@walkBounded
                 val english = englishLabel(native, slot)
                 if (native.isEmpty() || english == native) return@walkBounded
                 val paint = android.text.TextPaint(label.paint).apply {
@@ -109,7 +135,7 @@ internal class InstagramNavigationState : AppNavigationState {
                         label.textColors.defaultColor,
                     )
                     textAlign = android.graphics.Paint.Align.CENTER
-                    val available = (srcSlotW - 8f * frame.density).coerceAtLeast(1f)
+                    val available = (bounds[slot].width() - 8f * frame.density).coerceAtLeast(1f)
                     val measured = measureText(english)
                     if (measured > available) textScaleX *= available / measured
                 }
@@ -117,46 +143,52 @@ internal class InstagramNavigationState : AppNavigationState {
                     (labelPosition[1] - sourcePosition[1] + label.baseline).toFloat(), english, paint))
             }
         } else emptyList()
-        // 1.3× 放大（受行高 0.85 上限约束），绕槽位中心缩放后垂直居中。
-        // 不做任何 tint：实心/轮廓 glyph 直接以原生色彩呈现原本的选中态
-        // 与非选中态，滑块几何只决定"哪份状态可见"。
-        val baseScale = minOf(frame.slotWidth / srcSlotW, frame.height / h)
-        val iconScale = minOf(baseScale * 1.3f, frame.height * 0.85f / h) * frame.extraScale
-        val top = (frame.height - h * iconScale) / 2f
+        // Native margins belong to the container. Project each button in native click order.
         frame.enabledIndices.forEachIndexed { visualIndex, index ->
-            if (index < 0 || index >= slots) return@forEachIndexed
-            val cx = 4f * frame.density + (visualIndex + 0.5f) * frame.slotWidth
-            val srcCx = (index + 0.5f) * srcSlotW
+            val tab = bounds.getOrNull(index) ?: return@forEachIndexed
+            val scale = minOf(frame.slotWidth / tab.width() * 1.3f,
+                frame.height * 0.85f / tab.height()) * frame.extraScale
             val saved = canvas.save()
-            canvas.translate(cx, top)
-            canvas.scale(iconScale, iconScale)
-            canvas.translate(-srcCx, 0f)
-            canvas.clipRect(index * srcSlotW, 0f, (index + 1) * srcSlotW, h)
+            canvas.translate(frame.channelCenter(visualIndex), frame.height / 2f)
+            canvas.scale(scale, scale)
+            canvas.translate(-tab.exactCenterX(), -tab.exactCenterY())
+            canvas.clipRect(tab)
             canvas.drawRenderNode(artwork)
             localizedLabels.filter { it.slot == index }.forEach { canvas.drawText(it.text, it.x, it.baseline, it.paint) }
             canvas.restoreToCount(saved)
         }
     }
 
-    private fun recordArtworkIfNeeded(source: ViewGroup, managerEnglishLabels: Boolean) {
-        val key = "${source.childCount}/${source.width}x${source.height}/en=$managerEnglishLabels"
+    private fun recordArtworkIfNeeded(source: ViewGroup, managerEnglishLabels: Boolean): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
-        if (key == artworkKey && idleArtwork.hasDisplayList() && activeArtwork.hasDisplayList() &&
-            now - artworkRecordedAt < 5_000L) return
-        artworkKey = key
-        artworkRecordedAt = now
-        runCatching {
+        val sameLayout = recordedTabs.size == source.childCount && recordedEnglish == managerEnglishLabels && recordedLanguage == NavigationLabelLocalization.language &&
+            idleArtwork.width == source.width && idleArtwork.height == source.height &&
+            recordedTabs.indices.all { i ->
+                val tab = recordedTabs[i]
+                val rect = bounds[i]
+                tab === source.getChildAt(i) && tab.visibility == View.VISIBLE &&
+                    tab.left == rect.left && tab.top == rect.top &&
+                    tab.right == rect.right && tab.bottom == rect.bottom
+            }
+        if (sameLayout && idleArtwork.hasDisplayList() && activeArtwork.hasDisplayList() &&
+            now - artworkRecordedAt < 5_000L) return true
+        if (!InstagramAdapter.isTabRow(source)) return false
+        recordedTabs = List(source.childCount, source::getChildAt)
+        bounds = recordedTabs.map { android.graphics.Rect(it.left, it.top, it.right, it.bottom) }
+        recordedEnglish = managerEnglishLabels
+        recordedLanguage = NavigationLabelLocalization.language
+        return runCatching {
             val original = ArrayList<Pair<View, Boolean>>()
             walkBounded(source) { original += it to it.isSelected }
             val localizedLabels = if (managerEnglishLabels) buildList {
                 val sourcePosition = IntArray(2).also(source::getLocationInWindow)
-                val slotWidth = source.width.toFloat() / 5f
                 walkBounded(source) { view ->
                     val label = view as? TextView ?: return@walkBounded
                     val native = label.text?.toString().orEmpty()
                     val position = IntArray(2).also(label::getLocationInWindow)
                     val centerX = position[0] - sourcePosition[0] + label.width / 2f
-                    val slot = (centerX / slotWidth.coerceAtLeast(1f)).toInt().coerceIn(0, 4)
+                    val slot = bounds.indexOfFirst { centerX >= it.left && centerX < it.right }
+                    if (slot < 0) return@walkBounded
                     if (native.isNotEmpty() && englishLabel(native, slot) != native)
                         add(label to label.visibility)
                 }
@@ -171,14 +203,15 @@ internal class InstagramNavigationState : AppNavigationState {
                 localizedLabels.forEach { (view, visibility) -> view.visibility = visibility }
                 original.forEach { (view, selected) -> if (view.isSelected != selected) view.isSelected = selected }
             }
-        }
+            artworkRecordedAt = now
+        }.onFailure { recordedTabs = emptyList() }.isSuccess
     }
 
     private fun englishLabel(label: String, slot: Int): String = when (label.trim()) {
         // Instagram's Chinese "主页" can mean Home or the profile tab.
         // Its native slot order is feed, Reels, messages, search, profile.
-        "主页" -> if (slot == 4) "Profile" else "Home"
-        else -> NavigationLabelLocalization.toEnglish("instagram", label)
+        "主页" -> NavigationLabelLocalization.localize("instagram", if (slot == 4) "Profile" else "Home")
+        else -> NavigationLabelLocalization.localize("instagram", label)
     }
 
     /** 有界遍历（深度≤6），不做全树递归。 */

@@ -13,6 +13,30 @@ object ModernSettingsBridge {
     private var publishedRevision = Long.MIN_VALUE
     private val mirrorLock = Any()
 
+    internal fun healthScopeStatus(): String = runCatching {
+        service?.scope?.let { if ("com.mi.health" in it) "granted" else "absent" }
+    }.getOrNull() ?: "unavailable"
+
+    internal fun systemUiScopeStatus(): String = runCatching {
+        service?.scope?.let { if ("com.android.systemui" in it) "granted" else "absent" }
+    }.getOrNull() ?: "unavailable"
+
+    internal fun deviceCenterScopeStatus(): String = runCatching {
+        service?.scope?.let { scope ->
+            listOf("com.milink.service", "com.xiaomi.smarthome").joinToString { owner ->
+                "$owner=${if (owner in scope) "granted" else "absent"}"
+            }
+        }
+    }.getOrNull() ?: "unavailable"
+
+    internal fun sidebarScopeStatus(): String = runCatching {
+        service?.scope?.let { if ("com.miui.securitycenter" in it) "granted" else "absent" }
+    }.getOrNull() ?: "unavailable"
+
+    internal fun facebookScopeStatus(): String = runCatching {
+        service?.scope?.let { if ("com.facebook.katana" in it) "granted" else "absent" }
+    }.getOrNull() ?: "unavailable"
+
     @Synchronized fun initialize(context: Context) {
         if (started) return
         started = true

@@ -16,16 +16,18 @@ import android.view.View
 import android.view.ViewGroup
 import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.GlassHostLayout
-import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
 import io.github.offlineglass.hook.adapters.AppVideoBackdrop
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import java.util.function.ObjIntConsumer
 
 /** Copies the decoder layer by value; never draws/reparents the native video View. */
 internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, private val onFrame: (() -> Unit)? = null) {
+    val scene = TikTokBackdropScene()
+    private var scannedRevision = -1L
+    private var requestedFrame = -1L
+    private val overlapBounds = Rect()
+    private val hostOrigin = IntArray(2)
     var snapshot: AppVideoBackdrop? = null
-        private set
-    var hasVideo = false
         private set
     private val main = Handler(Looper.getMainLooper())
     private var currentHost: GlassHostLayout? = null
@@ -38,7 +40,7 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
     private var source: View? = null
     private var lastScan = 0L
     private var lastCopy = 0L
-    private var transitionStarted = 0L
+    private var retryAt = 0L
     private var producerFrame = Long.MIN_VALUE
     private var frameChanges = 0
     private var frameClockFailed = false
@@ -49,7 +51,6 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
     private var epoch = 0
     private var captureApi: CaptureApi? = null
     private var captureListener: Any? = null
-    private var layerCaptureFailed = false
     private var loggedFailure = false
     private val retired = ArrayDeque<Bitmap>()
     private companion object {
@@ -60,70 +61,57 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
     }
 
     fun snapshot() = snapshot
-    fun awaitingFirstFrame(now: Long): Boolean = source is SurfaceView && snapshot == null &&
-        transitionStarted != 0L && now-transitionStarted < COPY_TIMEOUT_MS
     fun request(view: View, allowed: Boolean) {
         val host = view as? GlassHostLayout ?: return
         if (!allowed || !host.isAttachedToWindow) {
             clear()
             return
         }
+        // All three top controls use one full-width capture per traversal.
+        val frameTime = host.drawingTime
+        if (fullWidthBand && frameTime > 0 && frameTime == requestedFrame &&
+            scannedRevision == scene.revision && currentHost?.isShown == true) return
+        requestedFrame = frameTime
         currentHost = host
         val now = SystemClock.uptimeMillis()
         val previous = source
-        val sourceStillOverlaps = previous == null || Rect().let { bounds ->
-            val xy = IntArray(2).also(host::getLocationOnScreen)
-            previous.isShown && previous.getGlobalVisibleRect(bounds) &&
-                bounds.intersect(xy[0], xy[1], xy[0]+host.width, xy[1]+host.height)
+        val sourceStillOverlaps = previous == null || overlapBounds.let { bounds ->
+            val xy = hostOrigin.also(host::getLocationOnScreen)
+            previous.isAttachedToWindow && previous.isShown && previous.getGlobalVisibleRect(bounds) &&
+                bounds.intersect(if (fullWidthBand) 0 else xy[0], xy[1], if (fullWidthBand) host.rootView.width else xy[0]+host.width, xy[1]+host.height)
         }
-        if (now - lastScan >= 250L || !sourceStillOverlaps) {
+        if (scannedRevision != scene.revision || now - lastScan >= 250L || !sourceStillOverlaps) {
+            scannedRevision = scene.revision
             lastScan = now
             val next = findVideo(host.rootView, host)
             if (next !== source) {
-                // Invalidate the old asynchronous ticket, but retain the last
-                // valid backdrop until the new decoder supplies a frame.
+                // A decoder frame belongs exclusively to its source.
                 generation++
                 inFlight = false
                 captureListener = null
-                transitionStarted = now
+                retryAt = 0L
+                if (snapshot != null) {
+                    retireSnapshot()
+                    onFrame?.invoke()
+                    host.postInvalidateOnAnimation()
+                }
                 lastCopy = 0L
                 source = next
                 producerFrame = Long.MIN_VALUE
                 capturedProducerFrame = Long.MIN_VALUE
                 frameChanges = 0
                 frameClockFailed = false
-                layerCaptureFailed = false
             }
         }
-        val video = source ?: run {
-            hasVideo = false
-            if (snapshot != null && now-transitionStarted < 800L) {
-                main.removeCallbacks(wakeup)
-                main.postDelayed(wakeup, 32L)
-            } else if (snapshot != null) {
-                // A prior Surface snapshot is a temporary bridge, never the
-                // owner of a photo page. Otherwise needsSurfaceBackdrop stays
-                // true forever and prevents native image RenderNodes drawing.
-                retireSnapshot()
-                host.clearLiveBackdropForAdapter()
-                host.postInvalidateOnAnimation()
-            }
-            return
-        }
+        val video = source ?: return
         if (video is TextureView) {
-            hasVideo = false
-            if (snapshot != null) {
-                retireSnapshot()
-                host.clearLiveBackdropForAdapter()
-                host.postInvalidateOnAnimation()
-            }
             val firstObservation = !TikTokTextureHooks.registered(video)
             TikTokTextureHooks.observe(video)
             if (firstObservation) host.postInvalidateOnAnimation()
             return
         }
-        hasVideo = true
-        if (inFlight && now - copyStarted > COPY_TIMEOUT_MS) {
+        if (now < retryAt) return
+        if (inFlight && now - copyStarted >= COPY_TIMEOUT_MS) {
             generation++
             inFlight = false
         }
@@ -131,13 +119,7 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
             main.removeCallbacks(wakeup)
             return
         }
-        if (inFlight) {
-            main.removeCallbacks(wakeup)
-            // A successful/failed copy invalidates the host on completion.
-            // Poll only at the timeout boundary if a vendor callback is lost.
-            main.postDelayed(wakeup, (COPY_TIMEOUT_MS - (now - copyStarted)).coerceAtLeast(1L))
-            return
-        }
+        if (inFlight) return
         if (video is SurfaceView && !frameClockFailed) {
             val number = runCatching {
                 (HiddenApiBypass.invoke(android.view.Surface::class.java, video.holder.surface,
@@ -189,10 +171,17 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
         }
         val ticket = ++generation
         val surface = video as? SurfaceView ?: return
-        if (!surface.holder.surface.isValid) return
+        if (!surface.holder.surface.isValid) {
+            retryAt = now + 64L
+            main.removeCallbacks(wakeup)
+            main.postDelayed(wakeup, 64L)
+            return
+        }
         inFlight = true
         copyStarted = now
-        if (!layerCaptureFailed && Build.VERSION.SDK_INT >= 29) {
+        main.removeCallbacks(wakeup)
+        main.postDelayed(wakeup, COPY_TIMEOUT_MS)
+        if (Build.VERSION.SDK_INT >= 29) {
             captureLayer(host, surface, ticket, location, width, height)
         } else {
             complete(host, surface, ticket, null, location[0], location[1], width, height)
@@ -253,10 +242,7 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
                         }
                     }.getOrNull() else null
                     main.post {
-                        if (frame == null && ticket == generation) {
-                            layerCaptureFailed = true
-                            complete(host, video, ticket, null, location[0], location[1], width, height)
-                        } else complete(host, video, ticket, frame,
+                        complete(host, video, ticket, frame,
                             location[0] + crop.left, location[1] + crop.top, crop.width(), crop.height())
                     }
                 }
@@ -267,7 +253,6 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
             }.onFailure {
                 main.post {
                     if (ticket == generation) {
-                        layerCaptureFailed = true
                         complete(host, video, ticket, null, location[0], location[1], width, height)
                     }
                 }
@@ -277,13 +262,23 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
 
     private fun complete(host: GlassHostLayout, video: View, ticket: Int, frame: Bitmap?,
                          left: Int, top: Int, width: Int, height: Int) {
-        if (ticket != generation || source !== video || !host.isAttachedToWindow || !video.isShown) {
+        if (ticket != generation || source !== video) {
             frame?.recycle()
             return
         }
         inFlight = false
         captureListener = null
+        main.removeCallbacks(wakeup)
+        if (!host.isAttachedToWindow || !video.isShown) {
+            frame?.recycle()
+            currentHost?.postInvalidateOnAnimation()
+            return
+        }
         if (frame == null) {
+            // A pending buffer can fail transiently. Bound retries even if
+            // several top panels request the same source in one traversal.
+            retryAt = SystemClock.uptimeMillis() + 250L
+            capturedProducerFrame = Long.MIN_VALUE
             if (!loggedFailure) {
                 loggedFailure = true
                 XposedBridge.log("[OfflineGlass][TikTokVideo] decoder layer unavailable")
@@ -303,21 +298,21 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
         val hostBounds = Rect(hostPosition[0], hostPosition[1], hostPosition[0]+host.width, hostPosition[1]+host.height)
         var best: View? = null
         var area = 0L
-        val stack = ArrayDeque<Pair<View, Int>>()
-        stack += root to 0
-        while (stack.isNotEmpty()) {
-            val (view, depth) = stack.removeLast()
-            if (view === host || view is GlassHostLayout || view is AdapterOwnedOverlay || !view.isShown) continue
-            val bounds = Rect()
-            if ((view is SurfaceView || view is TextureView) && feedMedia(view) && view.width >= root.width * 0.5f &&
-                view.height >= root.height * 0.2f &&
-                view.getGlobalVisibleRect(bounds) && bounds.intersect(hostBounds)) {
+        if (fullWidthBand) {
+            hostBounds.left = 0
+            hostBounds.right = root.width
+        }
+        val bounds = Rect()
+        for (view in scene.candidates) {
+            if (!view.isAttachedToWindow || view.rootView !== root || !view.isShown) continue
+            if ((view is SurfaceView || (view is TextureView && view.isAvailable &&
+                    (view.surfaceTexture?.timestamp ?: 0L) > 0L)) &&
+                view.width >= root.width * 0.5f && view.height >= root.height * 0.2f &&
+                view.getGlobalVisibleRect(bounds) && bounds.intersect(hostBounds) && feedMedia(view)) {
                 val overlap = bounds.width().toLong() * bounds.height()
                 if (overlap > area) { best = view; area = overlap }
             }
-            if (view is ViewGroup && depth < 40) {
-                for (index in 0 until view.childCount) stack += view.getChildAt(index) to depth + 1
-            }
+
         }
         return best
     }
@@ -352,19 +347,26 @@ internal class TikTokVideoSampler(private val fullWidthBand: Boolean = false, pr
         while (retired.size > 3) retired.removeFirst()
     }
 
+    fun suspendCapture() {
+        if (currentHost != null) clear()
+    }
+
     private fun clear() {
+        requestedFrame = -1L
+        lastScan = 0L
+        retryAt = 0L
         main.removeCallbacks(wakeup)
         currentHost = null
         generation++
         inFlight = false
         source = null
-        hasVideo = false
         captureListener = null
         retireSnapshot()
     }
 
     fun dispose() {
         clear()
+        scene.detach()
         lastScan = 0L
         worker?.quitSafely()
         worker = null

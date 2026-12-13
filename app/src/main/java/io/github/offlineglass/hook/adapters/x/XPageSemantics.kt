@@ -37,8 +37,8 @@ internal object XPageSemantics {
         XReplyComposerGlass.onHostReady(activity)
     }
     fun request(anchor: View) { sessions.values.filter { it.root.get()===anchor.rootView }.forEach { it.request() } }
-    private fun syncGallery() {
-        XAdapter.onMediaGalleryChanged(sessions.values.any { it.resumed && it.gallery })
+    private fun syncChromeVisibility() {
+        XAdapter.onFullScreenMediaChanged(sessions.values.any { it.resumed && (it.gallery || it.immersiveVideo) })
         XAdapter.onSemanticReplyChanged(sessions.values.any { it.resumed && it.reply })
         XAdapter.onComposerPageChanged(sessions.values.any { it.resumed && it.composer })
     }
@@ -48,13 +48,15 @@ internal object XPageSemantics {
         private val activityRef=WeakReference(activity)
         var resumed=false;private set
         var gallery=false;private set
+        var immersiveVideo=false;private set
         var reply=false;private set
         var composer=false;private set
         private var queued=false
         private var lastScan=0L
         private var lastReport=""
         private data class TargetHandle(val editorId: Int,val parentId: Int,var bounds: RectF)
-        private data class Snapshot(val target: RectF?,val gallery: Boolean,val handle: TargetHandle?,val composer: Boolean=false)
+        private data class Snapshot(val target: RectF?,val gallery: Boolean,val handle: TargetHandle?,
+                                    val composer: Boolean=false,val immersiveVideo: Boolean=false)
         private val targets=WeakHashMap<View,TargetHandle>()
         private val hosts=java.util.Collections.newSetFromMap(WeakHashMap<View,Boolean>())
         private val scanTask=Runnable { queued=false;if(resumed) scan() }
@@ -102,11 +104,11 @@ internal object XPageSemantics {
             view.postDelayed(scanTask,(180L-(SystemClock.uptimeMillis()-lastScan)).coerceAtLeast(0L))
         }
         fun stop() {
-            resumed=false;gallery=false;reply=false;composer=false
+            resumed=false;gallery=false;immersiveVideo=false;reply=false;composer=false
             root.get()?.let { it.removeCallbacks(scanTask);it.removeCallbacks(settleTask) }
             queued=false
             hosts.toList().forEach { XReplyComposerGlass.onSemantics(it,null) }
-            syncGallery()
+            syncChromeVisibility()
         }
         private fun detach() { observer?.takeIf { it.isAlive }?.let { it.removeOnGlobalLayoutListener(layout);it.removeOnPreDrawListener(preDraw) };observer=null }
         fun close() { stop();detach();hosts.clear();targets.clear() }
@@ -115,6 +117,7 @@ internal object XPageSemantics {
             val view=root.get() ?: return
             val seen=mutableSetOf<View>()
             var anyGallery=false
+            var anyImmersiveVideo=false
             var anyReply=false
             var anyComposer=false
             fun walk(v: View,depth: Int) {
@@ -123,6 +126,7 @@ internal object XPageSemantics {
                     seen+=v
                     val result=read(v)
                     anyGallery=anyGallery || result.gallery
+                    anyImmersiveVideo=anyImmersiveVideo || result.immersiveVideo
                     anyReply=anyReply || result.target!=null
                     anyComposer=anyComposer || result.composer
                     if(result.handle!=null) targets[v]=result.handle else targets.remove(v)
@@ -137,8 +141,9 @@ internal object XPageSemantics {
             }
             (hosts.toSet()-seen).forEach { targets.remove(it);XReplyComposerGlass.onSemantics(it,null) }
             hosts.clear();hosts.addAll(seen)
-            gallery=anyGallery;reply=anyReply;composer=anyComposer;syncGallery()
-            val report="gallery=$gallery; reply=$reply; composer=$composer; hosts=${hosts.size}; resumed=$resumed"
+            gallery=anyGallery;immersiveVideo=anyImmersiveVideo;reply=anyReply;composer=anyComposer
+            syncChromeVisibility()
+            val report="gallery=$gallery; immersiveVideo=$immersiveVideo; reply=$reply; composer=$composer; hosts=${hosts.size}; resumed=$resumed"
             if(report!=lastReport) {
                 lastReport=report
                 activityRef.get()?.let { a -> runCatching {
@@ -146,8 +151,13 @@ internal object XPageSemantics {
                 } }
             }
         }
+        private fun isReplyField(node: AccessibilityNodeInfo): Boolean =
+            node.isVisibleToUser && node.viewIdResourceName?.substringAfterLast('/')=="post-detail-reply-text-field" &&
+                (node.isEditable || (node.isClickable && node.isEnabled))
+
         private fun replyBounds(host: View,editor: AccessibilityNodeInfo,parent: AccessibilityNodeInfo): RectF? {
-            if(!editor.isEditable || !editor.isVisibleToUser || editor.viewIdResourceName?.substringAfterLast('/')!="post-detail-reply-text-field") return null
+            // A collapsed preview can be clickable before Compose creates its editable text field.
+            if(!isReplyField(editor)) return null
             val e=Rect().also(editor::getBoundsInScreen)
             val r=Rect().also(parent::getBoundsInScreen)
             if(e.isEmpty || parent.childCount<2 || !r.contains(e) || r.width()<=host.width*.7f || r.height()>=host.height*.5f) return null
@@ -157,16 +167,26 @@ internal object XPageSemantics {
         }
         private fun read(host: View): Snapshot {
             val provider=host.accessibilityNodeProvider ?: return Snapshot(null,false,null)
-            data class Entry(val id: Int,val node: AccessibilityNodeInfo,val parent: Entry?)
+            data class Entry(val id: Int,val node: AccessibilityNodeInfo,val parent: Entry?,val videoPage: Rect?=null)
             val queue=ArrayDeque<Entry>();val all=mutableListOf<Entry>();val ids=mutableSetOf<Int>()
             val found=mutableListOf<TargetHandle>()
             var media=false
+            var fullScreenVideo=false
             var fullComposer=false
             try {
                 provider.createAccessibilityNodeInfo(View.NO_ID)?.let { queue.add(Entry(View.NO_ID,it,null)) }
                 while(queue.isNotEmpty() && all.size<1200) {
                     val e=queue.removeFirst();all+=e
                     val n=e.node
+                    val tag=n.viewIdResourceName?.substringAfterLast('/')
+                    val videoPage=if(n.isVisibleToUser && tag=="VideoTab" && n.childCount>0) {
+                        Rect().also(n::getBoundsInScreen).takeIf { it.width()>=host.width*.85f && it.height()>=host.height*.7f }
+                    } else e.videoPage
+                    if(videoPage!=null && n.isVisibleToUser && tag=="ImmersiveVideo" && n.childCount>0) {
+                        val bounds=Rect().also(n::getBoundsInScreen)
+                        fullScreenVideo=fullScreenVideo || (!bounds.isEmpty && videoPage.contains(bounds) &&
+                            bounds.width()>=videoPage.width()*.85f && bounds.height()>=videoPage.height()*.7f)
+                    }
                     if(n.isEditable && n.isVisibleToUser) {
                         // Stable native page tag plus an actual editable descendant; independent
                         // of IME visibility, text/locale, obfuscated owners and navigation binding.
@@ -183,11 +203,11 @@ internal object XPageSemantics {
                             ancestor=ancestor.parent
                         }
                     }
-                    if(n.isVisibleToUser && n.viewIdResourceName?.substringAfterLast('/')=="MediaGallery" && n.childCount>0) {
+                    if(n.isVisibleToUser && tag=="MediaGallery" && n.childCount>0) {
                         val r=Rect().also(n::getBoundsInScreen)
                         if(r.width()>=host.width*.85f && r.height()>=host.height*.7f) media=true
                     }
-                    if(n.isEditable && n.isVisibleToUser && n.viewIdResourceName?.substringAfterLast('/')=="post-detail-reply-text-field") {
+                    if(isReplyField(n)) {
                         var parent=e.parent
                         while(parent!=null) {
                             val bounds=replyBounds(host,n,parent.node)
@@ -201,11 +221,11 @@ internal object XPageSemantics {
                     for(i in 0 until n.childCount) {
                         val packed=runCatching { XposedHelpers.callMethod(n,"getChildId",i) as Long }.getOrNull() ?: continue
                         val id=(packed ushr 32).toInt()
-                        if(ids.add(id)) provider.createAccessibilityNodeInfo(id)?.let { queue.add(Entry(id,it,e)) }
+                        if(ids.add(id)) provider.createAccessibilityNodeInfo(id)?.let { queue.add(Entry(id,it,e,videoPage)) }
                     }
                 }
                 val handle=found.singleOrNull()
-                return Snapshot(handle?.bounds,media,handle,fullComposer)
+                return Snapshot(handle?.bounds,media,handle,fullComposer,fullScreenVideo)
             } finally {
                 @Suppress("DEPRECATION")
                 (all+queue).forEach { it.node.recycle() }

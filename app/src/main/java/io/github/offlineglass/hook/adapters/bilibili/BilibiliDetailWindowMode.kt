@@ -12,9 +12,14 @@ internal object BilibiliDetailWindowMode {
     fun windowed(activity: Activity): Boolean {
         val config = activity.resources.configuration
         val root = activity.window.decorView
+        val multi = activity.isInMultiWindowMode
+        val pip = activity.isInPictureInPictureMode
+        cached[activity]?.let { (key, value) ->
+            if (key.w == config.screenWidthDp && key.h == config.screenHeightDp && key.orientation == config.orientation &&
+                key.rootW == root.width && key.rootH == root.height && key.multi == multi && key.pip == pip) return value
+        }
         val key = Key(config.screenWidthDp, config.screenHeightDp, config.orientation,
-            root.width, root.height, activity.isInMultiWindowMode, activity.isInPictureInPictureMode)
-        cached[activity]?.takeIf { it.first == key }?.let { return it.second }
+            root.width, root.height, multi, pip)
         val value = key.multi || key.pip || runCatching {
             activity.windowManager.currentWindowMetrics.bounds != activity.windowManager.maximumWindowMetrics.bounds
         }.getOrDefault(false)

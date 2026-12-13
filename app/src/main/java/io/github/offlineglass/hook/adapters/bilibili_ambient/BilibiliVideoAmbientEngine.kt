@@ -62,20 +62,34 @@ internal class BilibiliVideoAmbientEngine(private val targetPackage: String, pri
         private var originalContrast = false
         private var diagnostic = ""
         private val visible = Rect()
+        private val bounds = Rect()
+        private val videoContainerId = activity.resources.getIdentifier("video_container", "id", activity.packageName)
         private val renderBounds = layer.getMethod("getBounds")
         private val surfaceAmbient = BilibiliAmbientSurface { onGlobalLayout() }
-        private var thumbnailTickScheduled = false
+        private var wakeAt = Long.MAX_VALUE
         private val thumbnailTick = Runnable {
-            thumbnailTickScheduled = false
+            wakeAt = Long.MAX_VALUE
             onGlobalLayout()
         }
+        private fun schedule(at: Long) {
+            if (at == wakeAt) return
+            // Keep an earlier wake during continuous resizing. It will check the
+            // latest deadline without resubmitting or churning the message queue.
+            if (at != Long.MAX_VALUE && at > wakeAt) return
+            if (wakeAt != Long.MAX_VALUE) decor.removeCallbacks(thumbnailTick)
+            wakeAt = if (at != Long.MAX_VALUE && decor.postDelayed(thumbnailTick,
+                (at - SystemClock.uptimeMillis()).coerceAtLeast(1L))) at else Long.MAX_VALUE
+        }
         private val surfaceCallback = object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) { decor.post { onGlobalLayout() } }
+            override fun surfaceCreated(holder: SurfaceHolder) { schedule(SystemClock.uptimeMillis()) }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                decor.post { onGlobalLayout() }
+                schedule(SystemClock.uptimeMillis())
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 surfaceAmbient.close()
+                schedule(Long.MAX_VALUE)
+                strip.release()
+                strip.visibility = View.GONE
                 releaseColor()
             }
         }
@@ -177,8 +191,12 @@ internal class BilibiliVideoAmbientEngine(private val targetPackage: String, pri
             if (!layer.isInstance(texture) || !texture.isAvailable || !texture.isShown) return null
             val parent = texture.parent as? ViewGroup ?: return null
             if (parent.childCount != 1 || parent.getChildAt(0) !== texture) return null
-            return runCatching { (renderBounds.invoke(texture) as? Rect)?.let(::Rect) }.getOrNull()
-                ?.takeIf { it.intersect(0, 0, texture.width, texture.height) && !it.isEmpty }
+            return fittedVideoBounds(texture)
+        }
+        private fun fittedVideoBounds(view: View): Rect? {
+            val raw = runCatching { renderBounds.invoke(view) as? Rect }.getOrNull() ?: return null
+            bounds.set(raw)
+            return bounds.takeIf { it.intersect(0, 0, view.width, view.height) && !it.isEmpty }
         }
         fun resume() {
             if (disposed || active) return
@@ -195,7 +213,7 @@ internal class BilibiliVideoAmbientEngine(private val targetPackage: String, pri
                 activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE == 0
 
             if (!normal) {
-                cancelThumbnailTick()
+                schedule(Long.MAX_VALUE)
                 surfaceAmbient.close()
                 strip.release()
                 strip.visibility = View.GONE
@@ -206,21 +224,15 @@ internal class BilibiliVideoAmbientEngine(private val targetPackage: String, pri
             val texture = source as? TextureView
             val textureReady = texture != null && fittedBounds(texture) != null
             val surface = source as? SurfaceView
-            val crop = surface?.let { view ->
-                runCatching { (renderBounds.invoke(view) as? Rect)?.let(::Rect) }.getOrNull()
-                    ?.takeIf { it.intersect(0, 0, view.width, view.height) }
-            }
-            val validSurface = surface != null && crop != null && surface.holder.surface.isValid
-            val surfaceReady = if (validSurface) {
-                surfaceAmbient.update(surface!!, crop!!, decor.width, top)
+            val surfaceReady = if (surface != null) {
+                surfaceAmbient.update(surface, fittedVideoBounds(surface), decor.width, top)
             } else {
                 surfaceAmbient.close()
                 false
             }
-            if (validSurface && surfaceAmbient.canRetry && !thumbnailTickScheduled) {
-                thumbnailTickScheduled = decor.postDelayed(thumbnailTick, AMBIENT_UPDATE_MS)
-            } else if (!validSurface || !surfaceAmbient.canRetry) cancelThumbnailTick()
-            if (surface != null) report(when {
+            schedule(surfaceAmbient.wakeAt)
+            if (surface != null && (strip.visibility != View.VISIBLE || !surfaceReady ||
+                    strip.width != decor.width || strip.height != top)) report(when {
                 surfaceReady -> "Surface GPU thumbnail: ${surfaceAmbient.bitmap!!.width}x${surfaceAmbient.bitmap!!.height}, ${AMBIENT_UPDATE_MS}ms"
                 surfaceAmbient.failure != null -> "Surface compositor unavailable: ${surfaceAmbient.failure}"
                 else -> "Surface compositor awaiting valid source or blur capability"
@@ -247,14 +259,21 @@ internal class BilibiliVideoAmbientEngine(private val targetPackage: String, pri
             val now = SystemClock.uptimeMillis()
             if (now - lastBind < 500L) return
             lastBind = now
-            val container = decor.findViewById<View>(activity.resources.getIdentifier("video_container", "id", activity.packageName)) ?: return
+            if (videoContainerId == 0) return
+            val container = decor.findViewById<View>(videoContainerId) ?: return
             val candidates = ArrayList<View>()
+            var remaining = 512
             fun walk(view: View) {
+                if (--remaining < 0 || view.visibility != View.VISIBLE) return
                 if ((view is SurfaceView || view is TextureView) && view.isShown && view.getGlobalVisibleRect(visible)) candidates += view
-                else if (view is ViewGroup) for (i in 0 until view.childCount) walk(view.getChildAt(i))
+                else if (view is ViewGroup) for (i in 0 until view.childCount) {
+                    walk(view.getChildAt(i))
+                    if (remaining < 0) break
+                }
             }
             walk(container)
-            val next = BilibiliAmbientSources.unique(candidates, layer)
+            val next = if (remaining < 0) null else BilibiliAmbientSources.unique(candidates, layer)
+            if (next == null && diagnostic.isEmpty()) report("source unavailable or ambiguous: candidates=${candidates.size}, budget=$remaining")
             if (source === next) return
             (source as? SurfaceView)?.holder?.removeCallback(surfaceCallback)
             surfaceAmbient.close()
@@ -277,13 +296,9 @@ internal class BilibiliVideoAmbientEngine(private val targetPackage: String, pri
             activity.window.isStatusBarContrastEnforced = originalContrast
             colorOwned = false
         }
-        private fun cancelThumbnailTick() {
-            decor.removeCallbacks(thumbnailTick)
-            thumbnailTickScheduled = false
-        }
         fun pause() {
             active = false
-            cancelThumbnailTick()
+            schedule(Long.MAX_VALUE)
             if (listening && decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnGlobalLayoutListener(this)
             listening = false
             decor.overlay.remove(strip)

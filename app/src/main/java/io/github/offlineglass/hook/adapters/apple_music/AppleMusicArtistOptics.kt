@@ -195,7 +195,7 @@ internal object AppleMusicArtistOptics {
                     return
                 }
                 if (!target.updateGeometry(width, height)) return
-                if (target.highlightOnly && !target.drawsFlatFace) {
+                if (target.highlightOnly && !target.drawsFlatFace && !target.useGlasmio) {
                     val save = target.scaleForPress(canvas)
                     try {
                         target.drawAlbumFace(canvas)
@@ -562,7 +562,7 @@ internal object AppleMusicArtistOptics {
 
         private fun refreshShadow(dark: Boolean) {
             val shadow = ambient ?: return
-            val face = if (enabled && faceWidth > 0f && !groupBackgroundOwned) faceBounds()?.let {
+            val face = if (!config.glassmioEnabled && enabled && faceWidth > 0f && !groupBackgroundOwned) faceBounds()?.let {
                 ambientFace.set(it.left + groupLeft, it.top, it.left + groupLeft + width, it.top + height)
                 ambientFace
             } else null
@@ -610,7 +610,11 @@ internal object AppleMusicArtistOptics {
         val enabled get() = owner.isAttachedToWindow && owner.isShown &&
             config.enabled
         val drawsFlatFace get() = !config.liquidGlassEnabled || config.solidBarEnabled
-        val drawsOwnFace get() = native.solid || drawsFlatFace
+        private val glass = io.github.offlineglass.hook.glasmio.GlasmioControls()
+        private var glassRevision = 0L
+        private var lastPageTint = Float.NaN
+        val useGlasmio get() = config.glassmioEnabled && config.backdropCapture && !drawsFlatFace
+        val drawsOwnFace get() = native.solid || drawsFlatFace || useGlasmio
 
         private data class EffectKey(
             val width: Int, val height: Int, val blur: Float,
@@ -622,6 +626,11 @@ internal object AppleMusicArtistOptics {
             refreshShadow(dark)
             native.frameClip?.update(enabled)
             native.artwork?.clip?.update(enabled)
+            if (useGlasmio) {
+                val fraction = tintFraction()
+                if (glass.prepareEmbeddedFrame(owner) || lastPageTint != fraction) invalidate()
+                lastPageTint = fraction
+            } else glass.release()
             val appearanceChanged = lastConfig !== config || lastDark != dark || lastLight != light
             val poseChanged = poseRevision != revision
             lastConfig = config
@@ -646,8 +655,8 @@ internal object AppleMusicArtistOptics {
             }
             if (!role.top || width == 0f || bottom.width <= 0 || !bottom.isShown) return
             bottom.getLocationOnScreen(location)
-            val left = location[0]
-            val right = left + bottom.width
+            val left = location[0] + bottom.bottomBarReferenceLeftOffset
+            val right = left + bottom.bottomBarReferenceWidth
             if (grouped || standaloneToolbar) {
                 val frame = faceBounds() ?: return
                 val partner = groupPartner
@@ -690,6 +699,7 @@ internal object AppleMusicArtistOptics {
         }
 
         fun releaseResources() {
+            glass.release()
             ambient?.close()
             ambient = null
             if (rimRecording.isInitialized()) rimRecording.value.discardDisplayList()
@@ -853,6 +863,49 @@ internal object AppleMusicArtistOptics {
                     area.x + area.node.width > bounds.left - pad && area.y < bounds.top + height + pad &&
                     area.y + area.node.height > bounds.top - pad
             }.distinctBy { it.node }.toList()
+            if (useGlasmio && canvas.isHardwareAccelerated) {
+                val source = if (bounds != null && layers.isNotEmpty()) {
+                    val next = layers.map { area -> RecordedSource(area.node,
+                        area.x - bounds.left - area.node.left, area.y - bounds.top - area.node.top,
+                        area.node.width, area.node.height) }
+                    if (next != recordedSources || recordingScale != 1f || !solidLayer.hasDisplayList() ||
+                        solidLayer.width != width.toInt() || solidLayer.height != height.toInt()) {
+                        solidLayer.setPosition(0, 0, width.toInt(), height.toInt())
+                        val recording = solidLayer.beginRecording()
+                        try {
+                            if (standaloneToolbar) recording.drawColor(toolbarPageColor())
+                            for (area in next) {
+                                val save = recording.save()
+                                recording.translate(area.x, area.y)
+                                recording.drawRenderNode(area.node)
+                                recording.restoreToCount(save)
+                            }
+                        } finally { solidLayer.endRecording() }
+                        recordedSources = next
+                        recordingScale = 1f
+                        glassRevision++
+                    }
+                    solidLayer.setRenderEffect(null)
+                    lastSolidEffect = null
+                    solidLayer
+                } else null
+                val fraction = if (role == Role.PLAY) 1f else tintFraction().coerceIn(0f, 1f)
+                val shape = io.github.offlineglass.ui.BottomBarSquircleShape(
+                    androidx.compose.foundation.shape.CornerSize(radius), -1f)
+                if (glass.draw(owner, canvas, config, bottom.isDarkGlass(), source, 0f, 0f,
+                        width.roundToInt(), height.roundToInt(), signature = glassRevision,
+                        contour = shape, pageTint = fraction)) {
+                    if (role.fixed || role.albumAction) native.color()?.let { color ->
+                        val opacity = if (role == Role.PLAY) .86f else
+                            1f - io.github.offlineglass.hook.adapters.xhs.XhsGlassFace.transparency / 100f
+                        tintPaint.color = ColorUtils.setAlphaComponent(color,
+                            (Color.alpha(color) * opacity * fraction).roundToInt().coerceIn(0, 255))
+                        canvas.drawPath(contour, tintPaint)
+                    }
+                    onRendered()
+                    return true
+                }
+            }
             if (bounds != null && layers.isNotEmpty()) {
                 drawSolidBackdrop(canvas, bounds, layers)
                 hasDrawnBackdrop = true

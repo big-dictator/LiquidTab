@@ -93,7 +93,7 @@ internal class ClassicalMiniPlayer(private val bottom: GlassHostLayout) {
             foreground?.invalidate()
         }
         latestRow = row
-        val compactWidth = bottom.width - 2 * (face.height() + (10f * density).roundToInt())
+        val compactWidth = bottom.bottomBarReferenceWidth - 2 * (face.height() + (10f * density).roundToInt())
         val enoughRoom = compactWidth >= (face.width() * .45f).roundToInt()
         val raw = if (enoughRoom) motion.progress else 0f
         val progress = raw.coerceIn(0f, 1f)

@@ -646,6 +646,18 @@ layout_drag_placeholder_y_hook:
  cbz x9,.Lx_done\@
 .Lx_apply\@:
  ldur x10,[x29,#-16]
+ cmp x10,#1
+ b.ne .Lx_multiple\@
+ ldr x12,[x29,#8]
+ adrp x9,layout_drag_placeholder_x_return
+ ldr x9,[x9,:lo12:layout_drag_placeholder_x_return]
+ cmp x12,x9
+ b.eq .Lx_done\@
+ adrp x9,layout_data
+ add x9,x9,:lo12:layout_data
+ str x10,[x9,#120]
+ b .Lx_done\@
+.Lx_multiple\@:
  cmp x10,#2
  b.lt .Lx_done\@
  ldur x11,[x29,#-24]
@@ -678,8 +690,11 @@ layout_drag_placeholder_y_hook:
  str x12,[x9,#112]
  cmp x11,#16
  b.ge .Lx_done\@
- add x9,x9,x11,lsl #3
- str d0,[x9,#128]
+ add x12,x9,x11,lsl #3
+ str d0,[x12,#128]
+ // Retain the actual Hotseat count, excluding the drag placeholder.
+ add x12,x10,#1
+ str x12,[x9,#120]
 .Lx_done\@:
  ldr x9,[sp,#112]
  msr nzcv,x9

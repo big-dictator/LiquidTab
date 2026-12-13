@@ -49,7 +49,7 @@ internal object XAdapter : TargetAdapter {
                 minOf(it.mainWidth, collapse.panelHeight.toFloat())
             }
             override fun interceptNavigationTouch(host: View, event: android.view.MotionEvent) = collapse.intercept(event)
-            override fun allowsHostTouch(): Boolean = !drawerActive
+            override fun allowsHostTouch(): Boolean = !detailActive
             override fun navigationBarGeometry(): android.graphics.RectF? {
                 if (!collapse.morphing) return null
                 // Indicator dimensions are endpoint-owned, independent of the shell's spring.
@@ -149,7 +149,7 @@ internal object XAdapter : TargetAdapter {
     /** 帖子详情页中（postdetail 组件存活）；详情页无原生底栏，全 chrome 隐藏。 */
     @Volatile private var detailActive = false
     private var detailComponentActive = false
-    private var mediaGalleryActive = false
+    private var fullScreenMediaActive = false
     private var semanticReplyActive = false
     private var composerPageActive = false
     private var drawerActive = false
@@ -241,9 +241,9 @@ internal object XAdapter : TargetAdapter {
         updatePageChromeBlocking()
     }
 
-    internal fun onMediaGalleryChanged(visible: Boolean) {
-        if(mediaGalleryActive==visible) return
-        mediaGalleryActive=visible
+    internal fun onFullScreenMediaChanged(visible: Boolean) {
+        if(fullScreenMediaActive==visible) return
+        fullScreenMediaActive=visible
         updatePageChromeBlocking()
     }
     internal fun onSemanticReplyChanged(visible: Boolean) {
@@ -258,7 +258,7 @@ internal object XAdapter : TargetAdapter {
     }
 
     private fun updatePageChromeBlocking() {
-        val blocked=detailComponentActive || mediaGalleryActive || semanticReplyActive || composerPageActive || drawerActive
+        val blocked=detailComponentActive || fullScreenMediaActive || semanticReplyActive || composerPageActive || drawerActive
         if(detailActive!=blocked) GlassInstaller.setAdapterBlockingOverlayVisible(PACKAGE_NAME,blocked)
     }
 

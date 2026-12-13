@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.tiktok
 
+import io.github.offlineglass.hook.glasmio.GlasmioMenuMotion
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -44,6 +45,14 @@ import kotlin.math.roundToInt
  * This controller never writes page height, video geometry or bottom-control margins.
  */
 internal object TikTokTopBar {
+    const val SEARCH_INDEX = 5
+    private val bottomHosts = WeakHashMap<View, WeakReference<GlassHostLayout>>()
+    fun observeBottomHost(host: GlassHostLayout) {
+        val root = host.rootView
+        if (bottomHosts[root]?.get() !== host) bottomHosts[root] = WeakReference(host)
+    }
+    fun openSearch(root: View): Boolean = sessions.values.asSequence().mapNotNull { it.get() }
+        .singleOrNull { it.row.rootView === root && it.canOpenSearch() }?.tap(2, 0) == true
     private val strips = WeakHashMap<ViewGroup, WeakReference<ViewGroup>>()
     private val main = Handler(Looper.getMainLooper())
     private val observed = WeakHashMap<View, Boolean>()
@@ -56,7 +65,7 @@ internal object TikTokTopBar {
 
     private fun redrawEnabled(row: View): Boolean {
         val config = HookConfigReader.read(row.context, row.context.packageName)
-        return config.enabled && config.tiktokTopBar
+        return config.enabled
     }
 
     private fun claimVisual(row: View) {
@@ -141,9 +150,6 @@ internal object TikTokTopBar {
         private var left: View? = null
         private var right: View? = null
         private val hosts = ArrayList<GlassHostLayout>()
-        private var sceneContent: ViewGroup? = null
-        private var sceneTime = 0L
-        private var sceneViews: List<View> = emptyList()
         private val sharedVideo = TikTokVideoSampler(true) {
             hosts.forEach { if (it.isAttachedToWindow && it.isShown) it.postInvalidateOnAnimation() }
         }
@@ -153,6 +159,8 @@ internal object TikTokTopBar {
         private var suppressed = nativeVisuals.containsKey(row)
         private var stopped = false
         private var active = false
+        var hideTopSearch = false
+            private set
         private var lastPageState = ""
         private var framePulseScheduled = false
         private var lastDiscover = 0L
@@ -201,9 +209,9 @@ internal object TikTokTopBar {
 
         private fun update() {
             val config = HookConfigReader.read(row.context, row.context.packageName)
-            val requested = config.enabled && config.tiktokTopBar
+            val requested = config.enabled
             if (requested) suppress() else restore()
-            val compact = config.managerEnglishNavigationLabels
+            val compact = config.localizeNavigationLabels
             if (compact != compactEnglishTabs) {
                 compactEnglishTabs = compact
                 compactExtraSelected = false
@@ -227,9 +235,10 @@ internal object TikTokTopBar {
             }
             val feedVisible = TikTokFeedVisibility.isVisible(root)
             val commentsVisible = TikTokCommentVisibility.visible(root)
+            val hideImmediately = commentsVisible || assistantVisible || TikTokFeedVisibility.fastForward(root)
             active = requested && row.isAttachedToWindow && content.windowVisibility == View.VISIBLE &&
                 (nativeSelected == null || nativeSelected in 0..1) &&
-                feedVisible != false && !commentsVisible && !assistantVisible
+                feedVisible != false && !hideImmediately
             val pageState = "active=$active requested=$requested attached=${row.isAttachedToWindow} nativeTab=$nativeSelected feed=$feedVisible comments=$commentsVisible assistant=$assistantVisible"
             if (pageState != lastPageState) {
                 lastPageState = pageState
@@ -242,8 +251,8 @@ internal object TikTokTopBar {
             }
             if (!active) {
                 main.removeCallbacks(framePulse); framePulseScheduled = false
-                hosts.forEach { it.updateAnimatedVisibility(false, skipExitAnimation = assistantVisible) }
-                overlay.visibility = if (assistantVisible || hosts.isEmpty()) View.INVISIBLE else View.VISIBLE
+                hosts.forEach { it.updateAnimatedVisibility(false, skipExitAnimation = hideImmediately) }
+                overlay.visibility = if (hideImmediately || hosts.isEmpty()) View.INVISIBLE else View.VISIBLE
                 closeMenu(animated = false); return
             }
             if (tabs.size >= 2) selectTabs(now, config)
@@ -274,7 +283,12 @@ internal object TikTokTopBar {
             hosts.getOrNull(1)?.setAdapterSelectionVisible(selectedIndex() >= 1)
             suppress()
             overlay.visibility = View.VISIBLE
-            hosts.forEach { it.updateAnimatedVisibility(true) }
+            val action = bottomHosts[root]?.get()?.takeIf { it.isShown && it.alpha > .01f }
+                ?.animatedNavigationLayout()?.actionIndex
+            hideTopSearch = action == SEARCH_INDEX || action == 2
+            hosts.forEachIndexed { index, panel ->
+                panel.updateAnimatedVisibility(index != 2 || !hideTopSearch, skipExitAnimation = hideTopSearch)
+            }
             overlay.alpha = 1f
             if (!framePulseScheduled && (TikTokTextureHooks.gpuActive || now-shownChangedAt < 180L)) {
                 framePulseScheduled = true
@@ -294,7 +308,7 @@ internal object TikTokTopBar {
             val desiredWidth = if (englishSlotWidths.isEmpty()) (visibleCount+1)*42*d
                 else englishSlotWidths.sum() + 8*d
             val pill = minOf(kotlin.math.ceil(desiredWidth).toInt(), canvasWidth - 2*size - 4*gap).coerceAtLeast(h)
-            val total = pill + 2*gap + 2*size
+            val total = if (hideTopSearch) pill + gap + size else pill + 2*gap + 2*size
             val x = ((canvasWidth-total)/2).coerceAtLeast(0)
             val statusId = row.resources.getIdentifier("status_bar_height", "dimen", "android")
             val nativeTop = if (row.width > 0 && row.height > 0) rowPos[1]
@@ -342,7 +356,7 @@ internal object TikTokTopBar {
                 it !== strip && (it.isClickable || inputs[it]?.clickable == true) && it.width > 0 && it.height > 0
             }.sortedBy { it.left }
             left = actions.firstOrNull { it.left+it.width/2 < row.width/2 }
-            right = actions.lastOrNull { it.left+it.width/2 >= row.width/2 }
+            right = actions.singleOrNull { it.left+it.width/2 >= row.width/2 }
         }
         private fun text(v: View): TextView? {
             if (v is TextView && v.text.isNotBlank()) return v
@@ -401,8 +415,15 @@ internal object TikTokTopBar {
             inputs.clear(); suppressed = false
         }
 
+        fun canOpenSearch(): Boolean = active && !stopped && row.isAttachedToWindow &&
+            right?.let { it.parent === row && it.isAttachedToWindow && it.isShown } == true
+
         fun tap(role: Int, index: Int): Boolean {
             if (!active) return false
+            if (role == 2) {
+                discover()
+                return canOpenSearch() && right?.let(::click) == true
+            }
             if (tabs.size < 2 || left?.isAttachedToWindow != true || right?.isAttachedToWindow != true) return false
             if (role == 1 && index == 0) { toggleMenu(); return true }
             val target = when(role) { 0 -> left; 2 -> right; else -> shown.getOrNull(index-1)?.cell } ?: return false
@@ -487,6 +508,7 @@ internal object TikTokTopBar {
             root.requestFocus()
             card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240L)
                 .setInterpolator(android.view.animation.PathInterpolator(.2f, 0f, 0f, 1f))
+                .also { GlasmioMenuMotion.applyTo(it, material.config) }
                 .setUpdateListener { material.invalidate() }
                 .withEndAction { card.animate().setUpdateListener(null) }
                 .start()
@@ -512,6 +534,9 @@ internal object TikTokTopBar {
             card.animate().withEndAction(null).cancel()
             card.animate().scaleX(.08f).scaleY(.08f).alpha(0f).setDuration(180L)
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.3f))
+                .also { animator -> ((card as? FrameLayout)?.getChildAt(0) as? GlassHostLayout)?.let {
+                    GlasmioMenuMotion.applyTo(animator, it.config)
+                } }
                 .withEndAction { remove() }.start()
         }
 
@@ -540,14 +565,14 @@ internal object TikTokTopBar {
         fun selectedIndex(): Int = shown.indexOfFirst { it.cell === selected?.cell }.let { if (it >= 0) it+1 else -1 }
 
         private fun englishTitle(tab: Tab): String =
-            NavigationLabelLocalization.toEnglish("tiktok", tab.text.text.toString())
+            NavigationLabelLocalization.localize("tiktok", tab.text.text.toString())
 
         private val channelMeasure = io.github.offlineglass.hook.topbar.TopBarTabMeasure()
         private val previousChannelMeasure = io.github.offlineglass.hook.topbar.TopBarTabMeasure()
         private fun measureChannelSlots(tabs: List<Tab>, density: Float, scaledDensity: Float,
             english: Boolean, previous: Boolean = false): List<Float> {
             val titles = if (tabs.isEmpty()) {
-                if (english) listOf("Following", "For You") else listOf("关注", "推荐")
+                if (english) listOf("Following", "For You").map { NavigationLabelLocalization.localize("tiktok", it) } else listOf("关注", "推荐")
             } else tabs.map { if (english) englishTitle(it) else it.text.text.toString() }
             val measure = if (previous) previousChannelMeasure else channelMeasure
             val sizing = measure.update(listOf<String?>(null) + titles, density, 14f * scaledDensity)
@@ -595,7 +620,7 @@ internal object TikTokTopBar {
                 labelPaint.color = color; labelPaint.alpha = 255
                 labelPaint.typeface = android.graphics.Typeface.DEFAULT
                 labelPaint.textSize = 14f*frame.scaledDensity*fontScale
-                val labels = if (frame.managerEnglishLabels) listOf("Following", "For You") else listOf("关注", "推荐")
+                val labels = if (frame.managerEnglishLabels) listOf("Following", "For You").map { NavigationLabelLocalization.localize("tiktok", it) } else listOf("关注", "推荐")
                 val fm = labelPaint.fontMetrics
                 labels.forEachIndexed { i, value ->
                     canvas.drawText(value, center(i+1, widths, scale), cy-(fm.ascent+fm.descent)/2, labelPaint)
@@ -672,30 +697,8 @@ internal object TikTokTopBar {
             override val allowsSoftwareBackdropCapture = false
             override val backdropSceneViewsAreDescendants = true
             override fun resolveBackdropScene(host: View): View = session.content
-            override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> {
-                media?.let {
-                    val now = SystemClock.uptimeMillis()
-                    if (session.sceneContent === content && now-session.sceneTime < 16L) return session.sceneViews
-                    return it.backdropSceneViews(content, hostIndex).also { views ->
-                        session.sceneContent = content; session.sceneTime = now; session.sceneViews = views
-                    }
-                }
-                val result = ArrayList<View>()
-                fun walk(v: View, depth: Int) {
-                    if (depth > 32 || v is GlassHostLayout || v is AdapterOwnedOverlay || v === session.row ||
-                        v.visibility != View.VISIBLE || v.alpha <= .001f) return
-                    // Keep ordinary native branches intact, descending only along overlay paths.
-                    fun containsExcluded(node: View): Boolean {
-                        var p: View? = session.row
-                        while (p != null) { if (p === node) return true; p = p.parent as? View }
-                        return node === session.content
-                    }
-                    if (v is ViewGroup && containsExcluded(v)) for (i in 0 until v.childCount) walk(v.getChildAt(i), depth+1)
-                    else if (v.width > 0 && v.height > 0) result += v
-                }
-                walk(session.content, 0)
-                return result
-            }
+            override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> =
+                media?.backdropSceneViews(content, hostIndex) ?: emptyList()
             override fun forceDarkMode(selectedIndex: Int) = session.dark()
             // Shares the homepage window with the bottom bar. Returning false
             // restores the old inset every pre-draw and fights that bar's
@@ -704,8 +707,9 @@ internal object TikTokTopBar {
             override fun setNativeBarTouchable(view: View?, touchable: Boolean) = true
             override fun suppressRedrawnSource() = false
             override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int) = if (role == 1) session.selectedIndex() else 0
-            override fun hostPageAllowsNavigation(host: GlassHostLayout, root: View?) = session.active
-            override fun pauseBackdropWork(host: View) = !session.active
+            override fun hostPageAllowsNavigation(host: GlassHostLayout, root: View?) =
+                session.active && (role != 2 || !session.hideTopSearch)
+            override fun pauseBackdropWork(host: View) = !session.active || (role == 2 && session.hideTopSearch)
             override fun drawsNavigationContent() = role != 3
             override fun allowsHostTouch() = role != 3
             override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int) = session.tap(role, index)
@@ -727,6 +731,7 @@ internal object TikTokTopBar {
             override val allowsSystemBackgroundBlur = false
             override val reuseOpticalBlur = true
             override val reuseSurfaceBlurDuringBarAnimation = true
+            override val usesShortVideoTint = true
             override fun surfaceOpacityScale(config: GlassConfig) = config.shortVideoBarOpacity
             override fun glassSurfaceFillColor(dark: Boolean, selectedIndex: Int, defaultColor: Int) =
                 TikTokAdapter.glassSurfaceFillColor(dark, 0, defaultColor)
@@ -756,6 +761,7 @@ internal object TikTokTopBar {
                 selectedAccent = if (state.role == 1) true else null,
                 accentColor = if (state.role == 1) 0xFFFE2C55.toInt() else null,
             )
+            override val menuCornerPercent get() = material.menuCornerPercent
             override fun normalizeConfig(config: GlassConfig) = material.apply(config)
             override val indicatorInteractionPolicy get() = material.indicatorInteractionPolicy
         }

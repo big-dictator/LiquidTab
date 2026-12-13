@@ -12,9 +12,9 @@ import java.util.zip.ZipFile
  * Reflection revalidates cached descriptors before any interception is installed.
  */
 internal object XBindingResolver {
-    private const val SCHEMA = "semantic-contract-v12"
-    private val roles = listOf("landing", "bottom", "postFab", "chatFab", "toggle", "drawerContainer", "drawerRenderer", "drawerOpen", "detailConstructor", "detailDestroy",
-        "gestureDrawerContainer", "gestureDrawerRenderer", "gestureDrawerOpen", "replyComposer", "replySurface", "backgroundFactory", "coordinateBounds", "coordinateRoot", "coordinateSize", "drawContent", "backgroundNodeConstructor", "backgroundInvalidation", "hazeDraw", "hazeAreas", "hazeAreaRecording", "hazeAreaLayer", "replyBorderFactory", "replyBorderScope", "replyMaskOwner", "replyMaskScope", "replyMaskFactory")
+    private const val SCHEMA = "semantic-contract-v13"
+    private val roles = listOf("landing", "bottom", "glassBottom", "glassBottomTabs", "postFab", "chatFab", "toggle", "drawerContainer", "drawerRenderer", "drawerOpen", "detailConstructor", "detailDestroy",
+        "gestureDrawerContainer", "gestureDrawerRenderer", "gestureDrawerOpen", "replyComposer", "replySurface", "backgroundFactory", "coordinateBounds", "coordinateRoot", "coordinateSize", "drawContent", "backgroundNodeConstructor", "backgroundInvalidation", "hazeDraw", "hazeAreas", "hazeAreaRecording", "hazeAreaLayer", "hazeAreaCoordinate", "replyBorderFactory", "replyBorderScope", "replyBorderShape", "replyMaskOwner", "replyMaskScope", "replyMaskFactory")
     data class Bindings(val methods: Map<String, Method>, val detailClass: Class<*>?, val report: String,
                         val backgroundNode: Class<*>? = null, val fields: Map<String,java.lang.reflect.Field> = emptyMap())
 
@@ -64,9 +64,9 @@ internal object XBindingResolver {
                 require(arrow > 0 && open > arrow && close > open)
                 val owner = type(key.substring(0, arrow), loader)
                 val params = descriptors(key.substring(open + 1, close)).map { type(it, loader) }.toTypedArray()
-                if(role=="hazeAreas" || role=="hazeAreaRecording") {
+                if(role in setOf("hazeAreas", "hazeAreaRecording", "hazeAreaCoordinate", "replyBorderShape")) {
                     fields[role]=owner.getDeclaredField(key.substring(arrow+2,open)).apply {
-                        require(type==type(key.substring(close+1),loader) && !Modifier.isStatic(modifiers))
+                        require(type==type(key.substring(close+1),loader) && Modifier.isStatic(modifiers)==(role=="replyBorderShape"))
                         isAccessible=true
                     }
                     null

@@ -19,35 +19,43 @@ public final class BilibiliCommentIndex {
             return new Ref(p[0],p[1],p[2],p[3].isEmpty()?List.of():List.of(p[3].split(",")));
         }
     }
-    public record Binding(Ref input,Ref colors,Ref capsule,Ref emoji,Ref list) {}
+    public record Binding(Ref input,Ref colors,Ref capsule,Ref emoji,Ref list,Ref lazyColumn,
+                          Ref viewportMeasure, int viewportCount) {}
 
     public static Binding resolve(String apk,String cachePath) throws IOException {
         File source=new File(apk),cache=new File(cachePath);
-        String fingerprint="3:"+source.getAbsolutePath()+":"+source.length()+":"+source.lastModified();
+        String fingerprint="5:"+source.getAbsolutePath()+":"+source.length()+":"+source.lastModified();
         if(cache.isFile()) try(InputStream in=new FileInputStream(cache)) {
             Properties p=new Properties();p.load(in);
             if(fingerprint.equals(p.getProperty("fingerprint"))) return new Binding(
                 Ref.decode(p.getProperty("input")),Ref.decode(p.getProperty("colors")),
-                Ref.decode(p.getProperty("capsule")),Ref.decode(p.getProperty("emoji")),Ref.decode(p.getProperty("list")));
+                Ref.decode(p.getProperty("capsule")),Ref.decode(p.getProperty("emoji")),Ref.decode(p.getProperty("list")),Ref.decode(p.getProperty("lazyColumn")),
+                p.containsKey("measure") ? Ref.decode(p.getProperty("measure")) : null, Integer.parseInt(p.getProperty("viewportCount")));
         } catch(Exception ignored) { }
         List<Binding> found=new ArrayList<>();
+        List<Ref> viewports=new ArrayList<>();
         try(ZipFile zip=new ZipFile(source)) {
             var entries=zip.entries();
             while(entries.hasMoreElements()) {
                 ZipEntry e=entries.nextElement();
                 if(!e.getName().matches("classes[0-9]*\\.dex") || e.getSize()<112 || e.getSize()>64*1024*1024) continue;
-                byte[] data;
-                try(InputStream in=zip.getInputStream(e)) { data=in.readAllBytes(); }
+                byte[] data=new byte[(int)e.getSize()];
+                try(DataInputStream in=new DataInputStream(zip.getInputStream(e))) { in.readFully(data); }
                 Dex dex=new Dex(data);
+                if(dex.hasStringPrefix("TheseusCommentViewport")) dex.findViewports(viewports);
                 if(dex.hasPageTypes() || dex.hasInputTrace()) found.addAll(dex.find());
             }
         }
         if(found.size()!=1) throw new IOException("Comment semantic binding count="+found.size());
-        Binding result=found.get(0);
+        Binding base=found.get(0);
+        Binding result=new Binding(base.input,base.colors,base.capsule,base.emoji,base.list,base.lazyColumn,
+            viewports.size()==1 ? viewports.get(0) : null,viewports.size());
         Properties p=new Properties();p.setProperty("fingerprint",fingerprint);
+        if(result.viewportMeasure!=null) p.setProperty("measure",result.viewportMeasure.encoded());
+        p.setProperty("viewportCount",Integer.toString(result.viewportCount));
         p.setProperty("input",result.input.encoded());p.setProperty("colors",result.colors.encoded());
         p.setProperty("capsule",result.capsule.encoded());p.setProperty("emoji",result.emoji.encoded());
-        p.setProperty("list",result.list.encoded());
+        p.setProperty("list",result.list.encoded()); p.setProperty("lazyColumn",result.lazyColumn.encoded());
         File parent=cache.getParentFile();
         if(parent.isDirectory() || parent.mkdirs()) try(OutputStream out=new FileOutputStream(cache)) {
             p.store(out,"Verified comment semantics and call edges; APK identity invalidates this cache");
@@ -84,7 +92,9 @@ public final class BilibiliCommentIndex {
             return low<u4(64) && type(low).startsWith(PREFIX);
         }
         boolean hasInputTrace() {
-            String prefix="kntr.common.comment.page.ui.CommentInputBar (";
+            return hasStringPrefix("kntr.common.comment.page.ui.CommentInputBar (");
+        }
+        boolean hasStringPrefix(String prefix) {
             int low=0,high=u4(56);
             while(low<high) {
                 int mid=(low+high)>>>1;
@@ -92,6 +102,37 @@ public final class BilibiliCommentIndex {
                 else high=mid;
             }
             return low<u4(56) && str(low).startsWith(prefix);
+        }
+        // The clipping host sits ABOVE comment_container. Identify the class that
+        // actually computes the IME-aware clip, not its nested measuring child.
+        void findViewports(List<Ref> found) throws IOException {
+            for(int i=0;i<u4(96);i++) {
+                int def=u4(100)+i*32, parent=b.getInt(def+8);
+                if(parent<0 || !type(parent).equals("Landroid/widget/FrameLayout;")) continue;
+                String owner=type(u4(def));
+                Map<Ref,Integer> methods=methodBodies(def);
+                Ref layout=new Ref(owner,"onLayout","V",List.of("Z","I","I","I","I"));
+                if(!methods.containsKey(layout)) continue;
+                Body entry=new Body(layout);
+                inspect(entry,methods.get(layout));
+                for(Ref call:entry.calls) {
+                    if(!call.owner.equals(owner) || !call.args.isEmpty() || !call.result.equals("V") || !methods.containsKey(call)) continue;
+                    Body measure=new Body(call);
+                    inspect(measure,methods.get(call));
+                    if(!measure.calls.contains(new Ref("Landroidx/core/view/ViewCompat;","getRootWindowInsets",
+                            "Landroidx/core/view/WindowInsetsCompat;",List.of("Landroid/view/View;"))) ||
+                       !measure.calls.contains(new Ref("Landroidx/core/view/WindowInsetsCompat;","getInsetsIgnoringVisibility",
+                            "Landroidx/core/graphics/Insets;",List.of("I"))) ||
+                       !measure.calls.contains(new Ref("Landroidx/core/view/WindowInsetsCompat$Type;","navigationBars","I",List.of())) ||
+                       measure.calls.stream().noneMatch(r->r.name.equals("getLocationOnScreen") && r.args.equals(List.of("[I"))) ||
+                       measure.calls.stream().noneMatch(r->r.name.equals("getRootView") && r.result.equals("Landroid/view/View;"))) continue;
+                    for(var method:methods.entrySet()) {
+                        Body body=new Body(method.getKey());
+                        inspect(body,method.getValue());
+                        if(body.anchors.contains("TheseusCommentViewport")) { found.add(call); break; }
+                    }
+                }
+            }
         }
         Ref ref(int id) {
             int m=methods+id*8,p=protos+u2(m+2)*12,a=u4(p+8);
@@ -105,17 +146,20 @@ public final class BilibiliCommentIndex {
         }
         /** Exact public contract -> its actual field accesses, never a guessed field name. */
         Map<Ref,Integer> contractBodies(String owner) {
-            Map<Ref,Integer> result=new LinkedHashMap<>();
             for(int i=0;i<u4(96);i++) {
                 int def=u4(100)+i*32;
-                if(!type(u4(def)).equals(owner))continue;
-                int start=u4(def+24);if(start==0)continue;
-                Cursor c=new Cursor(start);int s=c.leb(),f=c.leb(),d=c.leb(),v=c.leb();
-                for(int n:new int[]{s,f})for(int j=0;j<n;j++){c.leb();c.leb();}
-                for(int n:new int[]{d,v}) {int id=0;for(int j=0;j<n;j++) {
-                    id+=c.leb();c.leb();int code=c.leb();if(code!=0)result.put(ref(id),code);
-                }}
+                if(type(u4(def)).equals(owner)) return methodBodies(def);
             }
+            return Map.of();
+        }
+        Map<Ref,Integer> methodBodies(int def) {
+            Map<Ref,Integer> result=new LinkedHashMap<>();
+            int start=u4(def+24);if(start==0)return result;
+            Cursor c=new Cursor(start);int s=c.leb(),f=c.leb(),d=c.leb(),v=c.leb();
+            for(int n:new int[]{s,f})for(int j=0;j<n;j++){c.leb();c.leb();}
+            for(int n:new int[]{d,v}) {int id=0;for(int j=0;j<n;j++) {
+                id+=c.leb();c.leb();int code=c.leb();if(code!=0)result.put(ref(id),code);
+            }}
             return result;
         }
         Set<String> booleanFields(int code,boolean write) throws IOException {
@@ -196,7 +240,17 @@ public final class BilibiliCommentIndex {
                 r.args.subList(0,3).equals(List.of("F","I",COM)) &&
                 (r.args.get(3).equals(MOD) || r.args.get(3).equals("Landroidx/compose/ui/Modifier$Companion;"))).toList());
             if(colors==null || capsule==null || emoji==null)throw new IOException("Comment call contracts: colors="+colors+", capsule="+capsule+", emoji="+emoji);
-            return List.of(new Binding(input.ref,colors,capsule,emoji,lists.get(0).ref));
+            Body list=lists.get(0);
+            Ref lazyColumn=unique(list.calls.stream().filter(r ->
+                r.owner.equals("Landroidx/compose/foundation/lazy/LazyDslKt;") &&
+                r.name.equals("LazyColumn") && r.result.equals("V") && r.args.size()>3 &&
+                r.args.subList(0,3).equals(List.of(MOD,"Landroidx/compose/foundation/lazy/LazyListState;",
+                    "Landroidx/compose/foundation/layout/PaddingValues;")) &&
+                Collections.frequency(r.args,COM)==1 && r.args.indexOf(COM)<r.args.size()-2 &&
+                r.args.subList(r.args.indexOf(COM)+1,r.args.size()).stream().allMatch("I"::equals) &&
+                r.args.get(r.args.indexOf(COM)-1).equals("Lkotlin/jvm/functions/Function1;")).toList());
+            if(lazyColumn==null) throw new IOException("Missing or ambiguous native comment LazyColumn call");
+            return List.of(new Binding(input.ref,colors,capsule,emoji,list.ref,lazyColumn,null,0));
         }
         Ref unique(List<Ref> refs) { return refs.size()==1?refs.get(0):null; }
         void inspect(Body body,int code) throws IOException {
@@ -213,7 +267,7 @@ public final class BilibiliCommentIndex {
                 if(width<1 || pos+width>count)throw new IOException("DEX instruction width");
                 if(op==0x1a || op==0x1b) {
                     int id=op==0x1a?u2(start+(pos+1)*2):u4(start+(pos+1)*2);
-                    String s=str(id);if(s.contains("CommentInputBar") || s.contains("CommentListContent"))body.anchors.add(s);
+                    String s=str(id);if(s.equals("TheseusCommentViewport") || s.contains("CommentInputBar") || s.contains("CommentListContent"))body.anchors.add(s);
                 }
                 if(op>=0x60 && op<=0x66) {
                     int f=fields+u2(start+(pos+1)*2)*8;

@@ -272,7 +272,7 @@ internal object SpotifyLibraryTopBar {
                         else { canvas.drawLine(x-r,y,x+r,y,paint);canvas.drawLine(x,y-r,x,y+r,paint) }
                         paint.style=Paint.Style.FILL
                     } else {
-                        paint.color=blend(Color.WHITE,Color.BLACK,selection)
+                        paint.color=blend(Color.WHITE,if (config.glassmioEnabled) 0xFF1ED760.toInt() else Color.BLACK,selection)
                         paint.typeface=Typeface.DEFAULT;paint.textSize=14f*frame.scaledDensity;paint.textAlign=Paint.Align.CENTER
                         canvas.drawText(label.orEmpty(),frame.width/2f,frame.height/2f-(paint.ascent()+paint.descent())/2,paint)
                     }

@@ -21,6 +21,7 @@ import androidx.core.graphics.ColorUtils
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.setBottomBarSquircle
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.TargetAdapter
 import io.github.offlineglass.hook.compat.XC_MethodHook
@@ -61,6 +62,7 @@ internal class AppleMusicMiniPlayerGlass(
     private var compactInput: CompactInput? = null
     private val rootPosition = IntArray(2)
     private var panelConfig: GlassConfig? = null
+    private var panelLayout: AdapterBarLayout? = null
     private var sourceConfig: GlassConfig? = null
     private var visible = false
     private var lastTintFraction = Float.NaN
@@ -72,7 +74,7 @@ internal class AppleMusicMiniPlayerGlass(
     }
 
     val compactHeight: Int
-        get() = binding?.takeIf { visible && it.isCurrent() && it.atRest }?.card?.height ?: 0
+        get() = binding?.takeIf { visible && it.atRest }?.card?.height ?: 0
 
     fun update(content: ViewGroup?, navigationPresented: Boolean, compact: Float = 0f, sideGap: Int = 0) {
         if (this.content !== content || binding?.isCurrent() == false) {
@@ -115,15 +117,19 @@ internal class AppleMusicMiniPlayerGlass(
         val config = checkNotNull(panelConfig)
         val glass = panel ?: createPanel(current, config).also { panel = it }
         val dark = bottom.isDarkGlass()
-        val halo = shadow ?: PlayerShadow(current.card.context).also {
-            current.root.addView(it, current.root.indexOfChild(current.coordinator),
-                ViewGroup.LayoutParams(1, 1))
-            shadow = it
-        }
         card.getLocationInWindow(position)
         current.root.getLocationInWindow(rootPosition)
-        halo.place(position[0] - rootPosition[0], position[1] - rootPosition[1],
-            card.width, card.height, config.cornerSmoothing, dark, card.alpha * current.touch.alpha)
+        if (config.glassmioEnabled) {
+            shadow?.visibility = View.GONE
+        } else {
+            val halo = shadow ?: PlayerShadow(current.card.context).also {
+                current.root.addView(it, current.root.indexOfChild(current.coordinator),
+                    ViewGroup.LayoutParams(1, 1))
+                shadow = it
+            }
+            halo.place(position[0] - rootPosition[0], position[1] - rootPosition[1],
+                card.width, card.height, config.cornerSmoothing, dark, card.alpha * current.touch.alpha)
+        }
         if (compact > 0f && current.atRest && navigationPresented) {
             val input = compactInput ?: CompactInput(current.touch).also {
                 current.root.addView(it, ViewGroup.LayoutParams(1, 1))
@@ -133,16 +139,28 @@ internal class AppleMusicMiniPlayerGlass(
         } else {
             compactInput?.visibility = View.GONE
         }
-        if (glass.width != card.width || glass.height != card.height) {
-            val params = glass.layoutParams
-            params.width = card.width
-            params.height = card.height
-            glass.layoutParams = params
-            glass.measure(View.MeasureSpec.makeMeasureSpec(card.width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(card.height, View.MeasureSpec.EXACTLY))
-            glass.layout(0, 0, card.width, card.height)
+        val surfaceWidth = maxOf(card.width, current.expandedCardWidth)
+        val panelLeft = (surfaceWidth - card.width) / 2
+        // Keep the GlassHost at its expanded width so narrowing the card does
+        // not rebuild its entire blur/effect chain or its source capture.
+        val nextLayout = if (surfaceWidth > card.width) {
+            panelLayout?.takeIf { it.actionLeft == surfaceWidth.toFloat() &&
+                it.mainWidth == card.width.toFloat() && it.mainHeight == card.height.toFloat() }
+                ?: AdapterBarLayout(
+                    mainWidth = card.width.toFloat(), actionLeft = surfaceWidth.toFloat(), actionSize = 0f,
+                    actionIndex = -1, navigationIndices = emptyList(), localMainOptics = true,
+                    collapseProgress = (surfaceWidth - card.width).toFloat() / surfaceWidth,
+                    mainHeight = card.height.toFloat(), mainLeft = panelLeft.toFloat(),
+                )
+        } else null
+        val geometryChanged = panelLayout !== nextLayout
+        panelLayout = nextLayout
+        if (glass.width != surfaceWidth || glass.height != card.height) {
+            glass.resizeAppleMusicOverlay(surfaceWidth, card.height)
+        } else if (geometryChanged) {
+            glass.refreshAnimatedBarGeometry()
         }
-        glass.translationX = card.x - glass.left
+        glass.translationX = card.x - glass.left - panelLeft
         glass.translationY = card.y - glass.top
         glass.alpha = card.alpha
         glass.visibility = View.VISIBLE
@@ -189,6 +207,9 @@ internal class AppleMusicMiniPlayerGlass(
             override fun pauseBackdropWork(host: View) = !visible
             override fun allowsHostTouch() = false
             override fun drawsNavigationContent() = false
+            override fun drawsPanelAmbientShadow() = false
+            override fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int) = panelLayout ?: base
+            override fun animatedPanelCornerExtent() = panelLayout?.mainHeight
             override fun surfaceTintFraction() = tintFraction()
             override val allowsSoftwareBackdropCapture = false
             override fun resolveAutoDarkMode(host: View) =
@@ -207,7 +228,6 @@ internal class AppleMusicMiniPlayerGlass(
             override val skipNavigationSnapshot = true
             override val skipBackdropStableDelay = true
             override val allowsSystemBackgroundBlur = false
-            override val panelShadowAlphaScale = 0f
             override fun normalizeConfig(config: GlassConfig) = panelConfig ?: config
             override fun pushedConfig() = panelConfig
             override fun createNavigationState(context: Context) = state
@@ -233,6 +253,7 @@ internal class AppleMusicMiniPlayerGlass(
         compactInput = null
         panel?.let { (it.parent as? ViewGroup)?.removeView(it) }
         panel = null
+        panelLayout = null
         panelConfig = null
         sourceConfig = null
         binding?.restore()
@@ -263,6 +284,9 @@ internal class AppleMusicMiniPlayerGlass(
         private val next = (card.uniqueChild(controlsId) as ViewGroup).uniqueChild(nextId)!!
         private val expandedWidth = card.layoutParams.width
         private var fullWidth = card.width
+        var expandedCardWidth = fullWidth
+            private set
+        private var fullParentWidth = touch.width
         private val nextAlpha = next.alpha
         private val nextVisibility = next.visibility
         var atRest = false
@@ -303,18 +327,29 @@ internal class AppleMusicMiniPlayerGlass(
             moveSheet((restingCorrection + drop * collapse) * progress)
         }
 
-        fun resize(progress: Float, gap: Int) {
+        fun resize(progress: Float, gap: Int, sidePercent: Float = bottom.config.fullBarSideMarginPercent) {
             val fraction = if (atRest) progress else 0f
             val params = card.layoutParams
-            if (params.width == expandedWidth) fullWidth = card.width
-            val middle = bottom.width - 2 * (card.height + gap)
-            val width = if (fraction > 0f && middle > card.height * 2 && fullWidth > 0)
-                (fullWidth + (middle - fullWidth) * fraction).roundToInt() else expandedWidth
-            if (params.width != width) {
-                params.width = width
-                card.layoutParams = params
+            if (params.width == expandedWidth && !card.isLayoutRequested) {
+                fullWidth = card.width
+                fullParentWidth = touch.width
             }
-            if (width != expandedWidth) {
+            val middle = bottom.bottomBarReferenceWidth - 2 * (card.height + gap)
+            expandedCardWidth = if (atRest && fullWidth > 0 && touch.width >= fullWidth)
+                io.github.offlineglass.hook.fullBottomBarAdjustedWidthPx(
+                    fullWidth, touch.width, card.resources.displayMetrics.density, sidePercent,
+                )
+            else fullWidth
+            val width = if (fraction > 0f && middle > card.height * 2 && fullWidth > 0) {
+                (expandedCardWidth + (middle - expandedCardWidth) * fraction).roundToInt()
+            } else if (expandedCardWidth != fullWidth) expandedCardWidth else expandedWidth
+            if (params.width != width) {
+                if (!resizeInTouchFrame(params, width)) {
+                    params.width = width
+                    card.layoutParams = params
+                }
+            }
+            if (fraction > 0f && width != expandedCardWidth) {
                 next.alpha = nextAlpha * (1f - fraction).coerceIn(0f, 1f)
                 if (nextVisibility == View.VISIBLE) {
                     val visibility = if (fraction >= 1f) View.GONE else View.VISIBLE
@@ -324,6 +359,25 @@ internal class AppleMusicMiniPlayerGlass(
                 next.alpha = nextAlpha
                 next.visibility = nextVisibility
             }
+        }
+
+        private fun resizeInTouchFrame(params: ViewGroup.LayoutParams, requestedWidth: Int): Boolean {
+            val frame = params as? FrameLayout.LayoutParams ?: return false
+            // This is the native mini_player.xml arrangement. Let the parent
+            // measure any pending native geometry changes or other variants.
+            if (touch.javaClass != FrameLayout::class.java || touch.foreground != null ||
+                touch.isLayoutRequested || card.isLayoutRequested || touch.width != fullParentWidth ||
+                card.width <= 0 || card.height <= 0 || frame.gravity != (Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            ) return false
+            val available = touch.width - touch.paddingLeft - touch.paddingRight
+            val left = touch.paddingLeft + frame.leftMargin - frame.rightMargin
+            val top = touch.paddingTop + frame.topMargin
+            val width = if (requestedWidth == expandedWidth) fullWidth else requestedWidth
+            if (width !in 1..available || card.top != top || card.left != left + (available - card.width) / 2)
+                return false
+            frame.width = requestedWidth
+            card.layoutAppleMusicChild(left + (available - width) / 2, top, width, card.height)
+            return true
         }
 
         private fun moveSheet(offset: Float) {
@@ -340,7 +394,7 @@ internal class AppleMusicMiniPlayerGlass(
         }
 
         fun restore() {
-            resize(0f, 0)
+            resize(0f, 0, sidePercent = 100f)
             if (sheet.translationY == appliedTranslation) moveSheet(0f)
             if (card.background == null) card.background = originalBackground
             NativeMiniPlayerBlur.mask(blur, false)
@@ -358,15 +412,7 @@ internal class AppleMusicMiniPlayerGlass(
         }
 
         fun place(left: Int, top: Int, width: Int, height: Int) {
-            val params = layoutParams
-            if (params.width != width || params.height != height) {
-                params.width = width
-                params.height = height
-                layoutParams = params
-                measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-                layout(0, 0, width, height)
-            }
+            if (this.width != width || this.height != height) resizeAppleMusicOverlay(width, height)
             translationX = (left - this.left).toFloat()
             translationY = (top - this.top).toFloat()
             visibility = VISIBLE
@@ -392,9 +438,10 @@ internal class AppleMusicMiniPlayerGlass(
         private val density = resources.displayMetrics.density
         private val padding = (28f * density).roundToInt()
         private val contour = Path()
+        private val contourBounds = RectF()
         private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.TRANSPARENT }
         private var smoothing = Float.NaN
-        private var dark = false
+        private var dark: Boolean? = null
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -403,20 +450,17 @@ internal class AppleMusicMiniPlayerGlass(
         fun place(left: Int, top: Int, width: Int, height: Int, smoothing: Float, dark: Boolean, opacity: Float) {
             val w = width + 2 * padding
             val h = height + 2 * padding
-            if (this.width != w || this.height != h || this.smoothing != smoothing || this.dark != dark) {
-                val params = layoutParams
-                if (params.width != w || params.height != h) {
-                    params.width = w
-                    params.height = h
-                    layoutParams = params
-                    measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
-                        MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
-                    layout(0, 0, w, h)
-                }
+            val sizeChanged = this.width != w || this.height != h
+            if (sizeChanged || this.smoothing != smoothing) {
+                if (sizeChanged) resizeAppleMusicOverlay(w, h)
                 this.smoothing = smoothing
+                contourBounds.set(padding.toFloat(), padding.toFloat(),
+                    (padding + width).toFloat(), (padding + height).toFloat())
+                contour.setBottomBarSquircle(contourBounds, height / 2f, smoothing)
+                invalidate()
+            }
+            if (this.dark != dark) {
                 this.dark = dark
-                contour.setBottomBarSquircle(RectF(padding.toFloat(), padding.toFloat(),
-                    (padding + width).toFloat(), (padding + height).toFloat()), height / 2f, smoothing)
                 shadowPaint.setShadowLayer(8f * density, 0f, density,
                     if (dark) 0x18ffffff else 0x28000000)
                 invalidate()

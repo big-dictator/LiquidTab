@@ -14,10 +14,12 @@ import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.GlassHostLayout
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.TargetAdapter
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
+import io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.abs
@@ -56,10 +58,17 @@ internal class AppleMusicCompactBar(
     private var transitionLayer: View? = null
     private var iconLayer: View? = null
     private var iconLayerParent: ViewGroup? = null
+    var barLayout: AdapterBarLayout? = null
+        private set
+    private var panelProgress = Float.NaN
+    private var panelHostHeight = 0
     private var lastOverlay: OverlayFrame? = null
     private data class OverlayFrame(val progress: Float, val width: Int, val height: Int,
-        val sideSize: Int, val dark: Boolean, val label: CharSequence?, val config: GlassConfig)
-    val ownsMovingIcons get() = iconLayer?.visibility == View.VISIBLE
+        val sideSize: Int, val dark: Boolean, val label: CharSequence?, val config: GlassConfig,
+        val searchLabel: CharSequence? = null)
+    private var glasmioMovingIcons = false
+    val ownsMovingIcons get() = if (host.config.glassmioEnabled) glasmioMovingIcons
+        else iconLayer?.visibility == View.VISIBLE
     val shapeTransitionActive get() = progress > 0f || animator?.isRunning == true
     private var tracking = false
     private var startX = 0f
@@ -152,38 +161,55 @@ internal class AppleMusicCompactBar(
     fun layout(sideSize: Int, currentLabel: CharSequence?, searchLabel: CharSequence?) {
         val parent = host.parent as? ViewGroup ?: return
         if (!shapeTransitionActive || sideSize <= 0) {
+            if (glasmioMovingIcons) {
+                glasmioMovingIcons = false
+                host.invalidate()
+            }
+            updateBarLayout(null)
             sides.forEach { it.wrapper.visibility = View.GONE }
             transitionLayer?.visibility = View.GONE
-            if (ownsMovingIcons) {
+            if (iconLayer?.visibility == View.VISIBLE) {
                 iconLayer?.visibility = View.INVISIBLE
                 host.invalidate()
             }
             lastOverlay = null
-            host.alpha = 1f
             return
         }
         if (sides.isEmpty()) sides = listOf(Side(parent, false), Side(parent, true))
-        host.alpha = (1f - progress).coerceIn(0f, 1f)
+        updateBarLayout(animatedPanelLayout(sideSize))
         sides.forEachIndexed { index, side ->
             val right = index == 1
             val x = if (right) host.x + host.width - sideSize else host.x
             side.layout(sideSize, x, host.y + (host.height - sideSize) / 2f,
                 if (right) searchLabel else currentLabel)
         }
+        if (host.config.glassmioEnabled) {
+            transitionLayer?.visibility = View.GONE
+            detachIconLayer()
+            val frame = OverlayFrame(progress, host.width, host.height, sideSize, host.isDarkGlass(),
+                currentLabel, host.config, searchLabel)
+            if (!glasmioMovingIcons || frame != lastOverlay) {
+                glasmioMovingIcons = true
+                lastOverlay = frame
+                host.invalidate()
+            }
+            return
+        }
+        glasmioMovingIcons = false
         val padding = (32f * density).roundToInt()
         val layer = transitionLayer ?: object : View(parent.context) {
             private val buttonAmbient = AppleMusicAmbientPaint(density)
             override fun onDraw(canvas: Canvas) {
+                if (host.config.glassmioEnabled) return
                 val fraction = progress.coerceIn(0f, 1f)
                 val originX = host.x - x
                 val originY = host.y - y
-                if (fraction < 1f) {
-                    val save = canvas.save()
-                    canvas.translate(originX, originY)
-                    host.drawAdapterAmbientShadow(canvas, 1f - fraction)
-                    canvas.restoreToCount(save)
-                }
-                sides.forEachIndexed { index, side ->
+                val mainSave = canvas.save()
+                canvas.translate(originX, originY)
+                host.drawAdapterAmbientShadow(canvas)
+                canvas.restoreToCount(mainSave)
+                for (side in sides) {
+                    val panel = side.panel ?: continue
                     val wrapper = side.wrapper
                     val cx = wrapper.x - x + wrapper.width / 2f
                     val cy = wrapper.y - y + wrapper.height / 2f
@@ -191,10 +217,8 @@ internal class AppleMusicCompactBar(
                     canvas.translate(cx, cy)
                     canvas.scale(wrapper.scaleX, wrapper.scaleY)
                     canvas.translate(-wrapper.width / 2f, -wrapper.height / 2f)
-                    buttonAmbient.draw(canvas, side.panel.clipPath, host.isDarkGlass(), fraction)
+                    buttonAmbient.draw(canvas, panel.clipPath, host.isDarkGlass(), fraction)
                     canvas.restoreToCount(save)
-
-
                 }
             }
         }.also {
@@ -205,10 +229,7 @@ internal class AppleMusicCompactBar(
         val width = host.width + 2 * padding
         val height = maxOf(host.height, sideSize) + 2 * padding
         if (layer.width != width || layer.height != height) {
-            layer.layoutParams = FrameLayout.LayoutParams(width, height, Gravity.TOP or Gravity.LEFT)
-            layer.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-            layer.layout(0, 0, width, height)
+            layer.resizeAppleMusicOverlay(width, height)
         }
         layer.translationX = host.x - layer.left - padding
         layer.translationY = host.y - layer.top - padding
@@ -218,16 +239,9 @@ internal class AppleMusicCompactBar(
         if (iconLayerParent !== parent) detachIconLayer()
         val artwork = iconLayer ?: object : View(parent.context) {
             override fun onDraw(canvas: Canvas) {
-                val fraction = progress.coerceIn(0f, 1f)
                 val saved = canvas.save()
                 canvas.translate(host.x - left, host.y - top)
-                sides.forEachIndexed { index, side ->
-                    val button = side.wrapper
-                    drawIcon(canvas, index == 1,
-                        button.x + button.width / 2f - host.x,
-                        button.y + button.height / 2f - host.y,
-                        button.height * button.scaleY, fraction)
-                }
+                paintMovingIcons(canvas, matchGlasmioPanel = false)
                 canvas.restoreToCount(saved)
             }
         }.also {
@@ -238,7 +252,9 @@ internal class AppleMusicCompactBar(
         }
         val left = (host.x - padding).roundToInt()
         val top = (host.y - padding).roundToInt()
-        artwork.layout(left, top, left + width, top + height)
+        if (artwork.left != left || artwork.top != top || artwork.width != width || artwork.height != height) {
+            artwork.layout(left, top, left + width, top + height)
+        }
         if (!ownsMovingIcons) {
             artwork.visibility = View.VISIBLE
             host.invalidate()
@@ -252,6 +268,52 @@ internal class AppleMusicCompactBar(
             layer.invalidate()
             artwork.invalidate()
         }
+    }
+
+    fun drawGlasmioFoldArtwork(canvas: Canvas) {
+        if (glasmioMovingIcons) paintMovingIcons(canvas, matchGlasmioPanel = true)
+    }
+
+    private fun paintMovingIcons(canvas: Canvas, matchGlasmioPanel: Boolean) {
+        val fraction = progress.coerceIn(0f, 1f)
+        sides.forEachIndexed { index, side ->
+            val button = side.wrapper
+            val panel = barLayout?.takeIf { matchGlasmioPanel && index == 0 && progress >= 1f }
+            val x = panel?.let { it.mainLeft + it.mainWidth * .5f } ?: (button.x + button.width * .5f - host.x)
+            val y = panel?.mainCenterY(host.height.toFloat()) ?: (button.y + button.height * .5f - host.y)
+            val diameter = panel?.mainHeight ?: button.height * button.scaleY
+            drawIcon(canvas, index == 1, x, y, diameter, fraction)
+        }
+    }
+
+    private fun animatedPanelLayout(sideSize: Int): AdapterBarLayout? {
+        if (progress <= 0f) return null
+        barLayout?.let {
+            if (panelProgress == progress && panelHostHeight == host.height &&
+                it.expandedMainWidth == host.width.toFloat() && it.compactMainWidth == sideSize.toFloat()) return it
+        }
+        panelProgress = progress
+        panelHostHeight = host.height
+        val panel = EdgeNavigationCollapse.anchoredSpringLayout(
+            host.width, host.height, sideSize, progress.coerceAtMost(1f), navigationSlots,
+        )
+        // Let the glass overshoot further without changing the player's or icons' clock.
+        val diameter = if (progress > 1f) {
+            val overshoot = ((progress - 1f) * 1.7f).coerceAtMost(.08f)
+            (sideSize * (1f - overshoot)).roundToInt().toFloat()
+        } else null
+        return panel.copy(
+            mainWidth = diameter ?: panel.mainWidth,
+            mainHeight = diameter ?: panel.mainHeight,
+            collapsesToIconCircle = true,
+            anchoredMainBottom = null,
+        )
+    }
+
+    private fun updateBarLayout(next: AdapterBarLayout?) {
+        if (barLayout == next) return
+        barLayout = next
+        host.refreshAnimatedBarGeometry()
     }
 
     private fun detachIconLayer() {
@@ -270,15 +332,16 @@ internal class AppleMusicCompactBar(
         opticalAnimator?.cancel()
         opticalAnimator = null
         selectionOpticalFraction = 1f
+        glasmioMovingIcons = false
         target = 0f
         progress = 0f
+        updateBarLayout(null)
         sides.forEach { (it.wrapper.parent as? ViewGroup)?.removeView(it.wrapper) }
         sides = emptyList()
         transitionLayer?.let { (it.parent as? ViewGroup)?.removeView(it) }
         transitionLayer = null
         detachIconLayer()
         lastOverlay = null
-        host.alpha = 1f
     }
 
     private inner class Side(parent: ViewGroup, private val right: Boolean) {
@@ -286,14 +349,24 @@ internal class AppleMusicCompactBar(
         private var size = 0
         private var appliedConfig = host.config
         private var lastTintFraction = Float.NaN
+        private var backdropTransformDirty = false
         private fun config() = host.config.copy(
             barHeight = size / density, cornerRadiusPercent = 50f, hiddenMask = 0,
             detachedPublish = false, iconOnly = true, selectedAccent = false,
         )
-        val panel: GlassHostLayout
         private val globalPanelMatrix = Matrix()
+        val panel: GlassHostLayout? = if (right) createPanel(parent) else null
 
         init {
+            panel?.let { wrapper.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+            wrapper.setOnClickListener {
+                animateTo(0f)
+                if (right) click(true)
+            }
+            parent.addView(wrapper, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
+        }
+
+        private fun createPanel(parent: ViewGroup): GlassHostLayout {
             val state = object : AppNavigationState {
                 override fun retainNavigationWithoutNativeSource(selectedIndex: Int) = true
                 override fun hostPageAllowsNavigation(host: GlassHostLayout, root: View?) = progress > 0f
@@ -304,7 +377,10 @@ internal class AppleMusicCompactBar(
                 override fun backdropSceneBaseColor(scene: View, fallback: Int) =
                     appleMusicBackdropBase(scene, fallback)
                 override val allowsSoftwareBackdropCapture = false
-                override fun forceLiveBackdropFrame(selectedIndex: Int) = animator?.isRunning == true
+                // Only the source transform needs rerecording. Once committed,
+                // the outer effect keeps its existing reference to the live source.
+                override fun forceLiveBackdropFrame(selectedIndex: Int) = backdropTransformDirty
+                override fun onLiveBackdropRecorded(selectedIndex: Int) { backdropTransformDirty = false }
                 override fun drawsNavigationContent() = false
                 override fun surfaceTintFraction() = tintFraction()
                 override fun drawsPanelAmbientShadow() = false
@@ -325,38 +401,36 @@ internal class AppleMusicCompactBar(
                 override fun pushedConfig() = this@Side.config()
                 override fun createNavigationState(context: Context) = state
             }
-            panel = GlassHostLayout(parent.context, host.config, 1, navigationSource = null,
-                sliderEnabled = false, adapterOverride = adapter)
-            panel.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            wrapper.addView(panel, FrameLayout.LayoutParams(-1, -1))
-            wrapper.setOnClickListener {
-                animateTo(0f)
-                if (right) click(true)
+            return GlassHostLayout(parent.context, host.config, 1, navigationSource = null,
+                sliderEnabled = false, adapterOverride = adapter).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             }
-            parent.addView(wrapper, FrameLayout.LayoutParams(1, 1, Gravity.TOP or Gravity.LEFT))
         }
 
         fun layout(sideSize: Int, x: Float, y: Float, label: CharSequence?) {
             if (size != sideSize || appliedConfig != host.config) {
                 size = sideSize
                 appliedConfig = host.config
-                wrapper.layoutParams = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.LEFT)
-                val spec = View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY)
-                wrapper.measure(spec, spec)
-                wrapper.layout(0, 0, size, size)
-                panel.refreshAdapterDerivedConfig()
+                if (wrapper.width != size || wrapper.height != size) wrapper.resizeAppleMusicOverlay(size, size)
+                panel?.refreshAdapterDerivedConfig()
             }
             val tint = tintFraction()
             if (lastTintFraction != tint) {
                 lastTintFraction = tint
-                panel.invalidate()
+                panel?.invalidate()
             }
             wrapper.visibility = View.VISIBLE
             wrapper.alpha = progress.coerceIn(0f, 1f)
-            wrapper.translationX = x - wrapper.left + (if (right) -1 else 1) * size * .28f * (1f - progress)
-            wrapper.translationY = y - wrapper.top
-            wrapper.scaleX = .82f + .18f * progress
-            wrapper.scaleY = wrapper.scaleX
+            val translationX = x - wrapper.left + (if (right) -1 else 1) * size * .28f * (1f - progress)
+            val translationY = y - wrapper.top
+            val scale = .82f + .18f * progress
+            if (wrapper.translationX != translationX || wrapper.translationY != translationY || wrapper.scaleX != scale) {
+                wrapper.translationX = translationX
+                wrapper.translationY = translationY
+                wrapper.scaleX = scale
+                wrapper.scaleY = scale
+                backdropTransformDirty = true
+            }
             wrapper.isClickable = progress >= .65f
             if (wrapper.contentDescription != label) wrapper.contentDescription = label
         }
@@ -365,6 +439,7 @@ internal class AppleMusicCompactBar(
     var scene: View? = null
 
     private companion object {
+        val navigationSlots = (0 until 5).toList()
         val sessions = WeakHashMap<View, WeakReference<AppleMusicCompactBar>>()
         var hooked = false
         fun installTouchHook(): Boolean = runCatching {

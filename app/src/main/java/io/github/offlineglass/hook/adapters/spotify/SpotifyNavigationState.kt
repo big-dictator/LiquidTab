@@ -83,14 +83,17 @@ internal class SpotifyNavigationState : AppNavigationState {
         canvas.drawPath(path, edgeGlowPaint)
         canvas.restoreToCount(saved)
     }
+    private var sceneRef: java.lang.ref.WeakReference<View>? = null
     override fun resolveBackdropScene(host: View): View? {
+        sceneRef?.get()?.takeIf { it.isAttachedToWindow && it.rootView === host.rootView && it.isShown }
+            ?.let { return it }
         // vertical_main.xml: page content belongs to the coordinator's fragment
         // subtree. Sample it directly, excluding sibling bottom chrome/overlays.
         val id = resourceId(host, "fragment_container")
         return if (id != 0) host.rootView.findViewById<View>(id)?.takeIf {
             it.isAttachedToWindow && it.isShown &&
                 it.javaClass.name == "com.spotify.mainlayout.ui.view.containers.MainLayoutFragmentContainerView"
-        } else null
+        }?.also { sceneRef = java.lang.ref.WeakReference(it) } else null
     }
     override fun backdropSceneBaseColor(scene: View, fallback: Int) = 0xFF121212.toInt()
     // Compose can update text/scroll display lists without replacing the parent
@@ -429,6 +432,14 @@ internal class SpotifyNavigationState : AppNavigationState {
     private var sourceRef: java.lang.ref.WeakReference<ViewGroup>? = null
     private val artwork = android.graphics.RenderNode("SpotifyNativeArtwork")
     private var artworkDrawingTime = Long.MIN_VALUE
+    private var tabRevision = 0L
+    override fun glasmioArtworkKey(): Any? {
+        val view = sourceRef?.get() ?: return null
+        if (view.width <= 0 || view.height <= 0) return null
+        if (view.isDirty || view.width != artworkWidth || view.height != artworkHeight ||
+            !artwork.hasDisplayList()) tabRevision++
+        return tabRevision
+    }
     private var artworkWidth = 0
     private var artworkHeight = 0
     private var dockNativeTabs: List<Int>? = null
@@ -438,6 +449,7 @@ internal class SpotifyNavigationState : AppNavigationState {
     override fun prepare(source: ViewGroup?, schedule: (Long, () -> Unit) -> Unit) {
         if (sourceRef?.get() === source) return
         sourceRef = source?.let { java.lang.ref.WeakReference(it) }
+        tabRevision++
         artworkDrawingTime = Long.MIN_VALUE
     }
 
@@ -474,7 +486,7 @@ internal class SpotifyNavigationState : AppNavigationState {
         val labelTop = h * .65f
         val labelBottom = h * .91f
         val iconScale = 1.2f * 1.15f
-        val iconDrawScale = scale * iconScale * frame.extraScale
+        val iconDrawScale = if (frame.glasmio) frame.glasmioIconPx / (iconBottom - iconTop).coerceAtLeast(1f) else scale * iconScale * frame.extraScale
         val iconHeight = (iconBottom - iconTop) * iconDrawScale
         // Crop bands include transparent native padding: overlap that padding,
         // rather than adding it to the visible icon-to-label gap.

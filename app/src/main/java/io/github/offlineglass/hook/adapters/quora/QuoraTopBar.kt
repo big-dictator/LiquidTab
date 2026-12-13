@@ -187,8 +187,8 @@ internal class QuoraTopBar(private val backdrop: QuoraPageBackdrop) {
         parent.getLocationInWindow(origin)
         b.bar.getLocationInWindow(sourcePosition)
         host.getLocationInWindow(bottomPosition)
-        val left = bottomPosition[0] - origin[0]
-        val right = parent.width - (bottomPosition[0] - origin[0] + host.width)
+        val left = bottomPosition[0] - origin[0] + host.bottomBarReferenceLeftOffset
+        val right = parent.width - (left + host.bottomBarReferenceWidth)
         val size = (44*d).toInt()
         val y = sourcePosition[1]-origin[1]+(b.bar.height-size)/2
         safetyBottom=sourcePosition[1]+(b.bar.height-size)/2+size+(12*d).toInt()

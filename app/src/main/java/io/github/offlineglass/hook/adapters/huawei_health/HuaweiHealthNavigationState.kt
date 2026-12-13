@@ -28,6 +28,67 @@ import io.github.offlineglass.hook.adapters.AppNavigationState
 internal class HuaweiHealthNavigationState(
     private val host: GlassHostLayout,
 ) : AppNavigationState {
+    // Huawei keeps checked state separately from View.isSelected.
+    private var cellType: Class<*>? = null
+    private var checked: java.lang.reflect.Method? = null
+    private var nativeAccent: Int? = null
+
+    override fun glasmioSelectedAccent(): Int? = nativeAccent ?: targetSpec.glassAccentColor
+
+    override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? {
+        if (source == null || slotCount !in 2..7 || source.childCount != slotCount) return null
+        val type = source.getChildAt(0).javaClass
+        if (cellType !== type) {
+            cellType = type
+            checked = runCatching {
+                type.getMethod("getIsChecked").takeIf {
+                    it.returnType == java.lang.Boolean.TYPE && !java.lang.reflect.Modifier.isStatic(it.modifiers)
+                }
+            }.getOrNull()
+        }
+        val method = checked ?: return null
+        var selected = -1
+        for (i in 0 until slotCount) {
+            val cell = source.getChildAt(i)
+            if (cell.javaClass !== type) return null
+            if (runCatching { method.invoke(cell) as Boolean }.getOrNull() ?: return null) {
+                if (selected >= 0) return null
+                selected = i
+            }
+        }
+        if (selected < 0) return null
+        val cell = source.getChildAt(selected) as? ViewGroup ?: return selected
+        nativeAccent = tabLabel(cell)?.currentTextColor?.takeIf {
+            android.graphics.Color.red(it) > android.graphics.Color.green(it) &&
+                android.graphics.Color.green(it) > android.graphics.Color.blue(it)
+        }
+        return selected
+    }
+
+    private fun tabLabel(cell: ViewGroup): android.widget.TextView? {
+        var found: android.widget.TextView? = null
+        for (i in 0 until minOf(cell.childCount, 8)) {
+            val group = cell.getChildAt(i) as? ViewGroup ?: continue
+            for (j in 0 until minOf(group.childCount, 8)) {
+                val text = group.getChildAt(j) as? android.widget.TextView ?: continue
+                if (text.visibility != View.VISIBLE || text.text.isNullOrBlank()) continue
+                if (found != null) return null
+                found = text
+            }
+        }
+        return found
+    }
+
+    private val spacing = HealthPageSpacing()
+    override fun onHostFrame(host: View) {
+        spacing.update(host, this.host.adapterNavigationSource, this.host.config.enabled, host.resources.displayMetrics.density)
+    }
+
+    override fun onHostDetached() {
+        spacing.clear()
+        nativeAccent = null
+    }
+
     override val allowsSoftwareBackdropCapture: Boolean get() = false
 
     override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> {

@@ -10,4 +10,8 @@ struct HomeMenuPanelSites {
  unsigned render_cid=0,element_cid=0,render_field=0,filter_field=0;
  unsigned gaussian_fields[24]{};
  uintptr_t opacity_force=0,foreground_enabled_store=0;
+ struct Divider {
+  uintptr_t alpha_store=0;
+  unsigned zero_pool=0;
+ } dividers[2];
 };

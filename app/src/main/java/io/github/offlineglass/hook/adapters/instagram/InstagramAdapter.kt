@@ -16,6 +16,8 @@ internal object InstagramAdapter : TargetAdapter {
     override val supportsNativeEnglishLocale = true
     override val usesContentDarkMode = true
     override val ownsNavigationFinding = true
+    // Place Reels controls before the first draw even while the tab slider is moving.
+    override val updatesSceneDuringTapTransition = true
 
     // IG 原生 tab 的选中态把白色圆角色块画在 tab 容器的背景 drawable 上，
     // 会随图标一起被快照投影进玻璃行。启用共享的选中面清理
@@ -62,41 +64,33 @@ internal object InstagramAdapter : TargetAdapter {
         }, 150L)
     }
 
-    // 反编译证据：451.0.0.53.80 全部 23 个 dex 中 19 个引用 SurfaceView、
-    // 8 个引用 Fresco com/facebook/imagepipeline——图片（hardware bitmap）
-    // 与视频（Surface 合成）内容大量位于 GPU 层，默认 root.draw() 软件采样
-    // 无法捕获（captureBackdrop 的 GPU-only 盲区），玻璃栏对这部分内容失去
-    // 液态玻璃与模糊。切换到 root-surface PixelCopy 直采管线；知乎/YouTube/
-    // 京东已用同方案验证（YouTube 对应视频 SurfaceView，京东对应 GPU 图片）。
-    // 该管线要求 adapter 提供 opticalCaptureGeometry（GlassHostLayout 对
-    // direct 模式无 geometry 即跳过采样，玻璃栏会因此不渲染），沿用 YouTube
-    // 的标准几何：host 边界外扩 padding 并 clamp 到 root，保留原始分辨率。
-    override val usesDirectOpticalBackdropMode = true
-
-    override fun opticalCaptureGeometry(
-        rootWidth: Int, rootHeight: Int, left: Int, top: Int, width: Int, height: Int, padding: Int,
-    ): io.github.offlineglass.hook.adapters.OpticalCaptureGeometry? {
-        val rect = android.graphics.Rect(
-            (left - padding).coerceAtLeast(0),
-            (top - padding).coerceAtLeast(0),
-            (left + width + padding).coerceAtMost(rootWidth),
-            (top + height + padding).coerceAtMost(rootHeight),
-        )
-        if (rect.isEmpty) return null
-        val w = rect.width()
-        val h = rect.height()
-        return io.github.offlineglass.hook.adapters.OpticalCaptureGeometry(
-            rect, w, h, android.graphics.Rect(0, 0, w, h))
-    }
+    override val allowRenderNodeRefresh = true
+    override val skipBackdropStableDelay = true
 
     @Volatile private var feedPagerId = 0
     @Volatile private var mainContainerId = 0
 
     override fun findNavigation(root: View, spec: TargetSpec): NavigationCandidate? {
         val bar = findTabBar(root) ?: return null
-        val slots = countSlots(bar)
-        if (slots < 2) return null
-        return NavigationCandidate(bar, slots, 1000)
+        return NavigationCandidate(bar, bar.childCount, 1000)
+    }
+
+    private val tabIds = setOf("feed_tab", "clips_tab", "direct_tab", "search_tab", "profile_tab")
+
+    internal fun isTabRow(bar: ViewGroup): Boolean {
+        if (bar.childCount !in 2..tabIds.size) return false
+        val seen = HashSet<String>()
+        for (index in 0 until bar.childCount) {
+            val tab = bar.getChildAt(index)
+            val id = runCatching { tab.resources.getResourceEntryName(tab.id) }.getOrNull() ?: return false
+            if (id !in tabIds || !seen.add(id) || tab !is ViewGroup || tab.visibility != View.VISIBLE ||
+                tab.width <= 0 || tab.height <= 0) return false
+            for (prior in 0 until index) {
+                val other = bar.getChildAt(prior)
+                if (tab.left < other.right && other.left < tab.right) return false
+            }
+        }
+        return "feed_tab" in seen && "profile_tab" in seen
     }
 
     override fun suppressNativeBottomChrome(navigation: ViewGroup) {
@@ -224,40 +218,23 @@ internal object InstagramAdapter : TargetAdapter {
     private fun findTabBar(root: View): ViewGroup? {
         val stack = ArrayDeque<Pair<View, Int>>()
         stack += root to 0
+        var match: ViewGroup? = null
         var visited = 0
         while (stack.isNotEmpty() && visited++ < 4_000) {
             val (view, depth) = stack.removeLast()
             if (view is ViewGroup && depth <= 14) {
                 val name = runCatching { view.resources.getResourceEntryName(view.id) }.getOrNull()
-                if (name == "tab_bar" && view.isShown && view.width > 0 && view.height > 0) return view
+                if (name == "tab_bar" && view.isShown && view.width > 0 && view.height > 0 && isTabRow(view)) {
+                    if (match != null) {
+                        android.util.Log.i("LiquidTabInstagram", "Multiple visible native tab rows")
+                        return null
+                    }
+                    match = view
+                    continue
+                }
                 for (i in view.childCount - 1 downTo 0) stack += view.getChildAt(i) to (depth + 1)
             }
         }
-        return null
-    }
-
-    private fun countSlots(bar: ViewGroup): Int {
-        val density = bar.resources.displayMetrics.density
-        val threshold = 30f * density
-        val centers = ArrayList<Int>()
-        val barLoc = IntArray(2)
-        bar.getLocationInWindow(barLoc)
-        for (index in 0 until bar.childCount) {
-            val child = bar.getChildAt(index)
-            if (!child.isShown || child.width < 32f * density) continue
-            val loc = IntArray(2)
-            child.getLocationInWindow(loc)
-            centers += loc[0] - barLoc[0] + child.width / 2
-        }
-        centers.sort()
-        var distinct = 0
-        var last = Int.MIN_VALUE
-        centers.forEach { center ->
-            if (distinct == 0 || kotlin.math.abs(center - last) >= threshold) {
-                distinct++
-                last = center
-            }
-        }
-        return distinct
+        return match.takeIf { stack.isEmpty() }
     }
 }

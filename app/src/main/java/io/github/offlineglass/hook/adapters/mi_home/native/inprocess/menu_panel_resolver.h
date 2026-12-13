@@ -156,6 +156,47 @@ bool resolve(const home_engine::Elf& elf,const home_engine::Elf& metadata,Compar
   if((ins&0xffe00fff)==0xb8400022)image_filter=image_filter||!checked(pc,4)?-1:off(ins);
   if((ins&0xffe00fff)==0xb8400023)image_enabled=image_enabled||!checked(pc,4)?-1:off(ins);
  }
+ // Both launcher divider factories feed a single alpha argument to
+ // Color.withValues, then use its result exclusively as the Divider color.
+ // Reuse their own boxed zero for the alpha, keeping layout and actions native.
+ const char* divider_names[]={"ShortcutMenuMirror._buildDivider","ShortcutMenuStackedWidget._buildDivider"};
+ const char* theme_name="Theme.of";
+ std::unordered_map<std::string,Definition> divider_defs;
+ metadata.definitions({divider_names[0],divider_names[1]},divider_defs);
+ std::vector<uintptr_t> divider_themes;
+ metadata.visit_definitions([&](const char* name,Definition def){
+  if(std::string_view(name)==theme_name&&def.kind==2&&divider_themes.size()<8)
+   divider_themes.push_back(def.address);
+ });
+ if(!divider_themes.empty()&&divider_themes.size()<8)for(unsigned i=0;i<2;++i){
+  const auto item=divider_defs.find(divider_names[i]);
+  if(item==divider_defs.end())continue;
+  const auto body=item->second;
+  if(body.kind!=2||body.size<100||body.size>1024||!checked(body.address,body.size))continue;
+  const auto finish=body.address+body.size;
+  const auto rgba=find(body.address,finish,[&](auto pc){
+   return home_dock_app::call_to(read(pc),pc,address(UiColor));
+  });
+  if(rgba<body.address+24||rgba+56>=finish||
+     !find(body.address,rgba,[&](auto pc){
+      for(const auto target:divider_themes)if(home_dock_app::call_to(read(pc),pc,target))return true;
+      return false;
+     }))continue;
+  if((read(rgba-20)&0xffc003ffu)!=0x91400370||
+     (read(rgba-16)&0xffc003ffu)!=0xf9400210||read(rgba-12)!=0xf90001f0||
+     (read(rgba-8)&0xffc003ffu)!=0x91400364||
+     (read(rgba-4)&0xffc003ffu)!=0xf9400084||
+     (read(rgba+4)&0xffe00fff)!=0xf80003a0||
+     (read(rgba+8)>>26)!=37||
+     !tag(home_engine::destination(read(rgba+8),rgba+8))||
+     read(rgba+12)!=0xaa0003e1)continue;
+  const auto zero=find(rgba+16,std::min(rgba+56,finish-16),[&](auto pc){
+   return (read(pc)&0xffc003ffu)==0xf9400360&&
+    read(pc+4)==0xb8013020&&read(pc+8)==0xb8017020&&
+    read(pc+12)==(read(rgba+4)^0x00400000u)&&read(pc+16)==0xb801b020;
+  });
+  if(zero&&checked(zero,20))next.dividers[i]={rgba-12,((read(zero)>>10)&4095u)*8};
+ }
  const auto steady_panel=next;
  const bool transition=[&](){
  const auto ctor=creates.back().pc;

@@ -41,6 +41,8 @@ public final class XApkIndex {
     private final Map<MethodRef,List<MethodRef>> coordinateRoots=new LinkedHashMap<>();
     private final Map<MethodRef,List<MethodRef>> calls=new LinkedHashMap<>();
     private final Map<MethodRef,Set<String>> semantics=new LinkedHashMap<>();
+    private final Map<MethodRef,List<MethodRef>> hazeCoordinateReads=new LinkedHashMap<>();
+    private final Map<MethodRef,List<MethodRef>> replyShapeReads=new LinkedHashMap<>();
     private final Set<MethodRef> drawerOpenReaders=new HashSet<>();
     private final List<MethodRef> landingCandidates=new ArrayList<>(), fabCandidates=new ArrayList<>();
     public static final Set<String> TAB_NAMES=new HashSet<>(Arrays.asList("HOME","EXPLORE","GROK","NOTIFICATIONS","DM"));
@@ -90,8 +92,31 @@ public final class XApkIndex {
             long enums=m.args.stream().filter(p->index.tabFields.getOrDefault(p,Collections.emptySet()).containsAll(TAB_NAMES)).count();
             Set<String> anchors=index.semantics.getOrDefault(m,Collections.emptySet());
             if(enums==1 && m.args.contains(FUNCTION1) &&
-                anchors.contains("onBottomBarHeightChanged") && anchors.contains("onGrokTabTooltipDismissed") &&
+                anchors.contains("onBottomBarHeightChanged") && m.owner.startsWith("Lcom/x/main/") &&
                 bottom!=null && index.reaches(m,bottom,3,new HashSet<>())) index.add("landing",m);
+        }
+        MethodRef landing=index.unique("landing");
+        if(landing!=null) for(Map.Entry<MethodRef,Set<String>> entry:index.semantics.entrySet()) {
+            MethodRef renderer=entry.getKey();
+            List<String> args=renderer.args;
+            if(entry.getValue().contains("GlassBottomBarExpansion") && renderer.owner.startsWith("Lcom/x/ui/common/glass/") &&
+                renderer.result.equals("V") && args.size()==19 &&
+                args.subList(0,4).equals(Arrays.asList("Lkotlin/jvm/functions/Function3;","Z",bottom.args.get(1),"Z")) &&
+                args.subList(6,10).equals(Arrays.asList("Z","Z",FUNCTION1,FUNCTION1)) && args.contains(MODIFIER) &&
+                args.subList(17,19).equals(Arrays.asList(COMPOSER,"I")) &&
+                index.reaches(landing,renderer,3,new HashSet<>())) {
+                String tabType=args.get(11);
+                if(!index.tabFields.getOrDefault(tabType,Collections.emptySet()).containsAll(TAB_NAMES)) continue;
+                for(MethodRef tabs:index.calls.getOrDefault(renderer,Collections.emptyList())) {
+                    List<String> p=tabs.args;
+                    if(!tabs.owner.equals(renderer.owner) || !tabs.result.equals("V") || p.size()!=19 ||
+                        !p.get(3).equals(args.get(2)) || !p.subList(6,11).equals(Arrays.asList(
+                            "Ljava/util/List;","Ljava/util/Map;",FUNCTION1,FUNCTION1,FUNCTION1)) ||
+                        !p.get(12).equals(tabType) || !p.subList(15,19).equals(Arrays.asList(MODIFIER,COMPOSER,"I","I"))) continue;
+                    index.add("glassBottom",renderer);
+                    index.add("glassBottomTabs",tabs);
+                }
+            }
         }
         for(MethodRef m:index.fabCandidates)
             if(index.reachesNamespace(m,"Lcom/x/composer/fab/ui/",3,new HashSet<>())) index.add("postFab",m);
@@ -158,34 +183,57 @@ public final class XApkIndex {
             for(MethodRef ref:index.nodeInvalidations.getOrDefault(element.owner,Collections.emptyList()))
                 if(index.drawInterfaces.contains(ref.args.get(0))) index.add("backgroundInvalidation",ref);
         }
-        MethodRef area=index.unique("hazeAreaIdentity");
+        MethodRef haze=index.unique("hazeDraw"), area=index.unique("hazeAreaIdentity");
         if(area!=null) {
             List<MethodRef> layers=index.matches.get("hazeAreaLayer");
-            if(layers!=null) layers.removeIf(m->!m.owner.equals(area.owner));
+            if(layers!=null) {
+                layers.removeIf(m->!m.owner.equals(area.owner));
+                if(haze!=null && layers.size()>1)
+                    layers.removeIf(m->!index.reachesHazeMember(haze,m,4));
+            }
             List<MethodRef> flags=index.matches.get("hazeAreaRecording");
             if(flags!=null) flags.removeIf(m->!m.owner.equals(area.owner));
+            MethodRef bounds=index.unique("coordinateBounds");
+            if(haze!=null && bounds!=null) for(Map.Entry<MethodRef,List<MethodRef>> entry:index.hazeCoordinateReads.entrySet()) {
+                MethodRef transform=entry.getKey();
+                String coordinates=bounds.args.get(0);
+                if(!transform.owner.equals(haze.owner) ||
+                    !transform.args.equals(Arrays.asList(area.owner,coordinates,"[F"))) continue;
+                for(MethodRef field:entry.getValue()) if(field.owner.equals(area.owner) && field.result.equals(coordinates))
+                    index.add("hazeAreaCoordinate",field);
+            }
         }
-        MethodRef editor=index.unique("replyComposer"),border=index.unique("replyBorderFactory");
-        if(editor!=null) {
-            List<MethodRef> layouts=new ArrayList<>();
+        List<MethodRef> editors=index.matches.getOrDefault("replyEditorTag",Collections.emptyList());
+        MethodRef border=index.unique("replyBorderFactory");
+        if(!editors.isEmpty()) {
+            Set<MethodRef> layouts=new HashSet<>(editors);
             Map<MethodRef,Integer> surfaceDepths=new LinkedHashMap<>();
-            for(Map.Entry<MethodRef,List<MethodRef>> entry:index.composerCalls.entrySet())
-                if(entry.getValue().stream().anyMatch(call->call.owner.equals(editor.owner) && call.name.equals("<init>"))) layouts.add(entry.getKey());
-            if(layouts.size()==1) for(Map.Entry<MethodRef,List<MethodRef>> entry:index.composerCalls.entrySet()) {
+            for(Map.Entry<MethodRef,List<MethodRef>> entry:index.composerCalls.entrySet()) {
                 MethodRef surface=entry.getKey();
                 if(surface.args.stream().filter(p->p.startsWith("Ldev/chrisbanes/haze/")).count()!=1) continue;
-                int depth=1;
-                while(depth<=4 && !index.reachesEditorLayout(surface,layouts.get(0),depth,new HashSet<>())) depth++;
+                int depth=0;
+                for(;depth<=5;depth++) {
+                    int limit=depth;
+                    if(layouts.stream().anyMatch(editor -> index.reachesEditorLayout(surface,editor,limit,new HashSet<>()))) break;
+                }
                 boolean appliesHaze=entry.getValue().stream().anyMatch(call->call.result.equals(MODIFIER) &&
                     call.args.stream().anyMatch(p->p.startsWith("Ldev/chrisbanes/haze/") && surface.args.contains(p)));
-                if(depth<=4 && (appliesHaze || entry.getValue().contains(border))) surfaceDepths.put(surface,depth);
+                if(depth<=5 && (appliesHaze || entry.getValue().contains(border))) surfaceDepths.put(surface,depth);
             }
             int nearest=surfaceDepths.values().stream().min(Integer::compareTo).orElse(Integer.MAX_VALUE);
             for(Map.Entry<MethodRef,Integer> candidate:surfaceDepths.entrySet()) {
                 if(candidate.getValue()!=nearest) continue;
                 MethodRef surface=candidate.getKey();
                 index.add("replySurface",surface);
-                if(index.composerCalls.get(surface).contains(border)) index.add("replyBorderScope",surface);
+                if(index.composerCalls.get(surface).contains(border)) {
+                    index.add("replyBorderScope",surface);
+                    for(MethodRef shape:index.replyShapeReads.getOrDefault(surface,Collections.emptyList()))
+                        index.add("replyBorderShape",shape);
+                }
+                for(MethodRef editor:editors) if(index.reachesEditorLayout(surface,editor,5,new HashSet<>())) {
+                    index.add("replyEditor",editor);
+                    if(editor.name.equals("invoke")) index.add("replyComposer",editor);
+                }
             }
         }
         MethodRef mask=index.unique("replyMaskScope");
@@ -210,36 +258,77 @@ public final class XApkIndex {
         if(mask!=null) for(MethodRef call:index.composerCalls.getOrDefault(mask,Collections.emptyList())) {
             if(isFooterFactory(call)) index.add("replyMaskFactory",call);
         }
+        if(index.unique("replyMaskScope")==null && !index.matches.containsKey("replyMaskScope"))
+            index.resolveGlassFooter();
         MethodRef bounds=index.unique("coordinateBounds");
         if(bounds!=null) for(MethodRef root:index.coordinateRoots.getOrDefault(bounds,Collections.emptyList())) index.add("coordinateRoot",root);
         if(bounds!=null) for(MethodRef call:index.calls.getOrDefault(bounds,Collections.emptyList()))
             if(call.owner.equals(bounds.args.get(0)) && call.args.isEmpty() && call.result.equals("J")) index.add("coordinateSize",call);
-        MethodRef haze=index.unique("hazeDraw");
         List<MethodRef> content=index.matches.get("drawContent");
         if(content!=null) content.removeIf(m->haze==null || !m.owner.equals(haze.args.get(0)));
         index.calls.clear();index.semantics.clear();index.composerCalls.clear();index.coordinateRoots.clear();index.drawerOpenReaders.clear();
         index.nodeConstructors.clear();index.nodeInvalidations.clear();index.drawInterfaces.clear();
+        index.hazeCoordinateReads.clear();
+        index.replyShapeReads.clear();
         index.tabFields.clear();index.landingCandidates.clear();index.fabCandidates.clear();
         return index;
     }
+    private boolean reachesHazeMember(MethodRef draw,MethodRef target,int depth) {
+        if(depth<=0) return false;
+        for(MethodRef call:calls.getOrDefault(draw,Collections.emptyList()))
+            if(call.equals(target) || (call.owner.equals(draw.owner) && reachesHazeMember(call,target,depth-1))) return true;
+        return false;
+    }
+    private void resolveGlassFooter() {
+        MethodRef surface=unique("replySurface");
+        if(surface==null) return;
+        String state=surface.args.stream().filter(t->t.startsWith("Ldev/chrisbanes/haze/")).findFirst().orElseThrow();
+        for(Map.Entry<MethodRef,List<MethodRef>> entry:composerCalls.entrySet()) {
+            MethodRef owner=entry.getKey();
+            if(owner.equals(surface) || !owner.args.contains(state) || !reachesEditorLayout(owner,surface,5,new HashSet<>())) continue;
+            for(MethodRef footer:entry.getValue()) {
+                if(footer.equals(surface) || !footer.owner.equals(surface.owner) || !footer.result.equals("V") ||
+                    !footer.args.containsAll(Arrays.asList(state,FUNCTION0,MODIFIER,COMPOSER))) continue;
+                for(MethodRef wrapper:composerCalls.getOrDefault(footer,Collections.emptyList())) {
+                    if(!isGlassFooterModifier(wrapper,state)) continue;
+                    for(MethodRef scope:calls.getOrDefault(wrapper,Collections.emptyList())) {
+                        if(!isGlassFooterModifier(scope,state)) continue;
+                        for(MethodRef factory:calls.getOrDefault(scope,Collections.emptyList())) if(isFooterFactory(factory) && factory.args.get(1).equals(state)) {
+                            add("replyMaskOwner",owner);
+                            add("replyMaskScope",scope);
+                            add("replyMaskFactory",factory);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private static boolean isGlassFooterModifier(MethodRef method,String state) {
+        return method.owner.startsWith("Lcom/x/ui/common/glass/") && method.result.equals(MODIFIER) &&
+            method.args.containsAll(Arrays.asList(MODIFIER,FUNCTION0,state,"Ljava/util/List;",COMPOSER));
+    }
     private static boolean isFooterFactory(MethodRef call) {
         List<String> p=call.args;
-        return call.result.equals(MODIFIER) && p.size()==12 && p.get(0).equals(MODIFIER) &&
+        return call.result.equals(MODIFIER) && (p.size()==11 || p.size()==12) && p.get(0).equals(MODIFIER) &&
             p.get(1).startsWith("Ldev/chrisbanes/haze/") && p.get(2).equals("J") &&
-            p.subList(4,7).equals(Arrays.asList("F","Z","F")) && p.get(8).equals(FUNCTION1) &&
-            p.subList(9,12).equals(Arrays.asList(COMPOSER,"I","I"));
+            p.subList(4,7).equals(Arrays.asList("F","Z","F")) && p.get(p.size()-4).equals(FUNCTION1) &&
+            p.subList(p.size()-3,p.size()).equals(Arrays.asList(COMPOSER,"I","I"));
     }
     private boolean reachesEditorLayout(MethodRef from,MethodRef layout,int depth,Set<MethodRef> seen) {
         if(from.equals(layout)) return true;
         if(depth<=0 || !seen.add(from)) return false;
-        for(MethodRef call:calls.getOrDefault(from,Collections.emptyList())) {
-            if(!call.owner.startsWith("Lcom/x/composer/minimal/")) continue;
-            if(reachesEditorLayout(call,layout,depth-1,seen)) return true;
-            if(call.name.equals("<init>")) {
-                MethodRef invoke=new MethodRef(call.owner,"invoke","Ljava/lang/Object;",
-                    Arrays.asList("Ljava/lang/Object;","Ljava/lang/Object;"));
-                if(reachesEditorLayout(invoke,layout,depth-1,seen)) return true;
+        try {
+            for(MethodRef call:calls.getOrDefault(from,Collections.emptyList())) {
+                if(!call.owner.startsWith("Lcom/x/composer/minimal/")) continue;
+                if(reachesEditorLayout(call,layout,depth-1,seen)) return true;
+                if(call.name.equals("<init>")) {
+                    MethodRef invoke=new MethodRef(call.owner,"invoke","Ljava/lang/Object;",
+                        Arrays.asList("Ljava/lang/Object;","Ljava/lang/Object;"));
+                    if(reachesEditorLayout(invoke,layout,depth-1,seen)) return true;
+                }
             }
+        } finally {
+            seen.remove(from);
         }
         return false;
     }
@@ -319,7 +408,7 @@ public final class XApkIndex {
                 if(value.equals("BottomBarOffsetAnimation") || value.equals("inbox_action_button") ||
                     value.equals("inline-composer-slot") || value.equals("android_scribe_conversation_reply_dwell_linger_enabled") ||
                     value.equals("post-detail-reply-text-field") || value.equals("hazeAlpha") || value.equals("onBottomBarHeightChanged") ||
-                    value.equals("onGrokTabTooltipDismissed") || value.equals("DrawerState(accounts=") || value.startsWith("Attempting to drawContent for a `null` node") ||
+                    value.equals("GlassBottomBarExpansion") || value.equals("DrawerState(accounts=") || value.startsWith("Attempting to drawContent for a `null` node") ||
                     value.startsWith("BackgroundElement(") || value.equals("HazeArea(") || value.startsWith("Modifier.hazeEffect nodes cannot draw an ancestor")) anchors.put(i,value);
             }
             int fieldCount=u4(80),fieldOff=u4(84); range(fieldOff,(long)fieldCount*8);
@@ -379,6 +468,7 @@ public final class XApkIndex {
             boolean trackCalls=m.args.contains(COMPOSER) || m.owner.startsWith("Lcom/x/main/") ||
                 m.owner.startsWith("Lcom/x/android/main/landing/") || m.owner.startsWith("Lcom/x/composer/fab/") ||
                 m.owner.startsWith("Landroidx/compose/ui/layout/") || m.owner.startsWith("Lcom/x/composer/minimal/") ||
+                m.owner.startsWith("Ldev/chrisbanes/haze/") ||
                 (m.name.equals("<init>") && m.owner.startsWith("Lcom/x/postdetail/"));
             boolean composerCall=m.owner.startsWith("Lcom/x/composer/minimal/") && m.args.contains(COMPOSER);
             boolean coordinateBounds=m.owner.startsWith("Landroidx/compose/ui/layout/") && m.args.size()==2 &&
@@ -409,6 +499,13 @@ public final class XApkIndex {
                     if(fieldId>=u4(80)) throw new IOException("DEX field index");
                     int offset=u4(84)+fieldId*8;range(offset,8);
                     reads.add(new MethodRef(type(u2(offset)),string(u4(offset+4)),type(u2(offset+2)),Collections.emptyList()));
+                }
+                if(composerCall && op==0x62) {
+                    int offset=u4(84)+u2(start+(pos+1)*2)*8;range(offset,8);
+                    String owner=type(u2(offset)),shape=type(u2(offset+2));
+                    if(owner.startsWith("Lcom/x/composer/minimal/") && shape.startsWith("Landroidx/compose/foundation/shape/"))
+                        index.replyShapeReads.computeIfAbsent(m,k->new ArrayList<>())
+                            .add(new MethodRef(owner,string(u4(offset+4)),shape,Collections.emptyList()));
                 }
                 if(overlay && op==0x54) {
                     int offset=u4(84)+u2(start+(pos+1)*2)*8;range(offset,8);
@@ -459,10 +556,14 @@ public final class XApkIndex {
             }
             if(readsOpen && readsState) index.drawerOpenReaders.add(m);
             List<String> p=m.args;
+            if(m.result.equals("V") && p.size()==3 && p.get(0).startsWith("Ldev/chrisbanes/haze/") &&
+                p.get(1).startsWith("Landroidx/compose/ui/layout/") && p.get(2).equals("[F"))
+                for(MethodRef field:reads) if(field.owner.equals(p.get(0)) && field.result.equals(p.get(1)))
+                    index.hazeCoordinateReads.computeIfAbsent(m,k->new ArrayList<>()).add(field);
             if(!found.isEmpty()) index.semantics.put(m,found);
             if(found.stream().anyMatch(v->v.startsWith("Attempting to drawContent for a `null` node")) &&
                 p.isEmpty() && m.result.equals("V")) index.add("drawContent",m);
-            if(found.contains("post-detail-reply-text-field")) index.add("replyComposer",m);
+            if(found.contains("post-detail-reply-text-field") && m.owner.startsWith("Lcom/x/composer/minimal/")) index.add("replyEditorTag",m);
             if(found.contains("hazeAlpha") && composerCall && m.result.equals("V")) index.add("replyMaskScope",m);
             if(found.contains("HazeArea(") && m.name.equals("toString") && p.isEmpty()) index.add("hazeAreaIdentity",m);
             if(m.owner.startsWith("Ldev/chrisbanes/haze/") && p.isEmpty() && m.result.startsWith("Landroidx/compose/ui/graphics/layer/")) index.add("hazeAreaLayer",m);

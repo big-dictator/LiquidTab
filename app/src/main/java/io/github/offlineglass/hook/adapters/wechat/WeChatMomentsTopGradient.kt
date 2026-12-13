@@ -6,10 +6,15 @@ import android.content.ContextWrapper
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.animation.LinearInterpolator
+import android.widget.FrameLayout
+import android.widget.RelativeLayout
+import android.widget.TextView
+import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
@@ -17,8 +22,9 @@ import io.github.offlineglass.hook.compat.XposedHelpers
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.abs
+import kotlin.math.ceil
 
-/** Moments owns native scrolling/title/buttons; only its top frost material is replaced. */
+/** Reuse the native Moments feed, title progress and action callbacks. */
 internal object WeChatMomentsTopGradient {
     private val states = WeakHashMap<View, State>()
     private val backgrounds = WeakHashMap<View, State>()
@@ -31,16 +37,21 @@ internal object WeChatMomentsTopGradient {
     private lateinit var headerType: Class<*>
     private lateinit var toolbarType: Class<*>
 
-    private class State(binding: WeChatMomentsBindingContract.Binding<View>, title: android.widget.TextView) {
+    private class State(binding: WeChatMomentsBindingContract.Binding<View>, title: TextView) {
         val title = WeakReference(title)
         val frost = WeakReference(binding.frost())
         val header = WeakReference(binding.header())
+        private val toolbar = WeakReference(binding.toolbar())
         val source = WeakReference(binding.source())
+        private val messages = WeakReference(binding.feed())
         val originals = WeakHashMap<View, Drawable?>()
-        val material = WeChatTopBlurMaterial(binding.frost(), binding.header(), Color.BLACK,
-            bottomExtensionDp = 24f, blurRadiusScale = 1.4f)
-        val gradient = material.drawable(intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT), status = true)
+        val gradient = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0, 0))
         var enabled = false
+        private var config: GlassConfig? = null
+        private var actions: WeChatMomentsActions? = null
+        private var refresh: RefreshAlignment? = null
+        private var nextActionProbe = 0L
+        private var nextRefreshProbe = 0L
         var target = 0f
         var opacity = 0f
         var lastConfig = 0L
@@ -66,13 +77,14 @@ internal object WeChatMomentsTopGradient {
                 if (enabled) {
                     geometry()
                     this.title.get()?.let { animateTo(it.alpha) }
+                    updateActions()
+                    updateRefresh()
                 }
             }
             true
         }
 
         init {
-            material.bind(binding.source())
             val pending = ArrayDeque<Pair<View, Int>>()
             pending += binding.toolbar() to 0
             originals[binding.header()] = original(binding.header())
@@ -90,7 +102,45 @@ internal object WeChatMomentsTopGradient {
             if (it.originals.containsKey(view)) it.originals[view] else view.background
         } ?: view.background
 
-        fun valid(): Boolean = source.get()?.parent === frost.get() && header.get()?.isAttachedToWindow == true
+        fun valid(): Boolean = source.get()?.parent === frost.get() && header.get()?.isAttachedToWindow == true &&
+            toolbar.get()?.parent === header.get() && title.get()?.isAttachedToWindow == true
+
+        private fun updateActions() {
+            val settings = config ?: return
+            val bound = actions?.takeIf(WeChatMomentsActions::valid) ?: run {
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now < nextActionProbe) return
+                nextActionProbe = now + 300L
+                dropActions()
+                val bar = header.get() as? FrameLayout ?: return
+                val toolbar = toolbar.get() as? ViewGroup ?: return
+                val feed = messages.get() ?: return
+                val label = title.get() ?: return
+                WeChatMomentsActions.bind(bar, toolbar, feed, label)?.also { actions = it } ?: return
+            }
+            bound.update(settings, opacity)
+        }
+
+        private fun dropActions() {
+            actions?.dispose()
+            actions = null
+        }
+
+        private fun dropRefresh() {
+            refresh?.restore()
+            refresh = null
+        }
+
+        private fun updateRefresh() {
+            val feed = messages.get() ?: return
+            val parent = feed.parent as? RelativeLayout ?: return
+            if (refresh?.valid(parent) == true) return
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now < nextRefreshProbe) return
+            nextRefreshProbe = now + 400L
+            dropRefresh()
+            refresh = RefreshAlignment.bind(parent)
+        }
 
         fun attach() {
             val view = frost.get() ?: return
@@ -102,24 +152,29 @@ internal object WeChatMomentsTopGradient {
 
         fun detach() {
             animator.cancel()
+            dropActions()
+            dropRefresh()
             if (observer?.isAlive == true) observer?.removeOnPreDrawListener(preDraw)
             observer = null
-            material.enabled = false
         }
 
         fun configure() {
             val view = frost.get() ?: return
             lastConfig = android.os.SystemClock.uptimeMillis()
             val config = HookConfigReader.read(view.context, "com.tencent.mm")
-            val topEnabled = config.enabled && config.wechatTopBarReconstruction
-            material.enabled = topEnabled && config.wechatTopBlurGradient
+            this.config = config
+            val topEnabled = config.enabled
             if (enabled != topEnabled) {
                 enabled = topEnabled
                 writing = true
                 try { originals.forEach { (layer, background) -> layer.background = if (enabled) null else background } }
                 finally { writing = false }
-                if (!enabled) { animator.cancel(); opacity = 0f }
-                else animateTo(target)
+                if (!enabled) {
+                    animator.cancel()
+                    opacity = 0f
+                    dropActions()
+                    dropRefresh()
+                } else animateTo(target)
                 view.invalidate()
             }
         }
@@ -140,17 +195,16 @@ internal object WeChatMomentsTopGradient {
             val view = frost.get() ?: return
             val bar = header.get() ?: return
             view.rootView.getLocationInWindow(rootPosition)
-            bar.getLocationInWindow(headerPosition)
             view.getLocationInWindow(frostPosition)
             drawOffsetX = (rootPosition[0] - frostPosition[0]).toFloat()
             drawOffsetY = (rootPosition[1] - frostPosition[1]).toFloat()
-            val height = (headerPosition[1] - rootPosition[1] + bar.height +
-                material.extensionPx(view.resources.displayMetrics.density)).coerceAtLeast(1)
+            bar.getLocationInWindow(headerPosition)
+            val extension = ceil(24f * view.resources.displayMetrics.density).toInt()
+            val height = (headerPosition[1] - rootPosition[1] + bar.height + extension).coerceAtLeast(1)
             val tint = XposedHelpers.callMethod(view, "getFrostedColor") as Int
             val color = Color.rgb(Color.red(tint), Color.green(tint), Color.blue(tint))
             if (lastColor != color || lastHeight != height) {
                 lastColor = color; lastHeight = height
-                material.color = color
                 gradient.colors = intArrayOf((200 shl 24) or (color and 0xffffff),
                     (100 shl 24) or (color and 0xffffff), color and 0xffffff)
             }
@@ -159,16 +213,52 @@ internal object WeChatMomentsTopGradient {
 
         fun draw(canvas: Canvas) {
             val view = frost.get() ?: return
-            if (!enabled || opacity <= 0f || !view.isShown) return
+            if (!enabled || opacity <= 0f || !view.isShown || gradient.bounds.isEmpty) return
             val saved = canvas.save()
             canvas.translate(drawOffsetX, drawOffsetY)
-            // One alpha layer fades tint AND all blur levels together.
-            // At full opacity, avoid allocating/compositing an extra GPU layer.
-            val alpha = if (opacity < 1f) canvas.saveLayerAlpha(0f, 0f, gradient.bounds.right.toFloat(),
-                gradient.bounds.bottom.toFloat(), (opacity * 255).toInt()) else -1
+            gradient.alpha = (opacity * 255).toInt()
             gradient.draw(canvas)
-            if (alpha >= 0) canvas.restoreToCount(alpha)
             canvas.restoreToCount(saved)
+        }
+    }
+
+    private class RefreshAlignment(private val icon: View, private val parent: RelativeLayout) {
+        private var nativeX = icon.translationX
+        private var appliedX = nativeX
+        private val trackLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> center() }
+
+        init {
+            parent.addOnLayoutChangeListener(trackLayout)
+            icon.addOnLayoutChangeListener(trackLayout)
+            center()
+        }
+
+        fun valid(parent: RelativeLayout) = this.parent === parent && icon.parent === parent
+
+        private fun center() {
+            if (icon.parent !== parent || parent.width == 0 || icon.width == 0) return
+            if (icon.translationX != appliedX) nativeX = icon.translationX
+            appliedX = (parent.width - icon.width) / 2f - icon.left
+            if (icon.translationX != appliedX) icon.translationX = appliedX
+        }
+
+        fun restore() {
+            parent.removeOnLayoutChangeListener(trackLayout)
+            icon.removeOnLayoutChangeListener(trackLayout)
+            if (icon.translationX == appliedX) icon.translationX = nativeX
+        }
+
+        companion object {
+            fun bind(parent: RelativeLayout): RefreshAlignment? {
+                // ImproveOverScrollView rotates this sibling and only animates
+                // its Y position. Leave the drawable, bounds and pull callbacks native.
+                if (parent.javaClass.name != "com.tencent.mm.plugin.sns.ui.improve.view.ImproveOverScrollView") return null
+                val icon = (0 until parent.childCount).asSequence().map(parent::getChildAt)
+                    .singleOrNull {
+                        it.javaClass.name == "com.tencent.mm.ui.widget.QFadeImageView" && !it.isClickable
+                    } ?: return null
+                return RefreshAlignment(icon, parent)
+            }
         }
     }
 

@@ -117,6 +117,8 @@ private class ZhihuChromeState(private val shell: ViewGroup) : View.OnAttachStat
     private var observer: ViewTreeObserver? = null
     private var content: View? = null
     private var originalBottomPadding = 0
+    private var originalShellTopMargin: Int? = null
+    private var appliedShellTopMargin: Int? = null
     private var originalAlpha = 1f
     private var originalElevation = 0f
     private var originalTranslationZ = 0f
@@ -174,6 +176,27 @@ private class ZhihuChromeState(private val shell: ViewGroup) : View.OnAttachStat
         if (shell.foreground != null) shell.foreground = null
         content?.let {
             if (it.paddingBottom != 0) it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, 0)
+            releaseLinearLayoutReservation(it)
+        }
+    }
+
+    private fun releaseLinearLayoutReservation(content: View) {
+        val parent = shell.parent as? android.widget.LinearLayout ?: return
+        if (content.parent !== parent || parent.orientation != android.widget.LinearLayout.VERTICAL ||
+            parent.indexOfChild(shell) != parent.indexOfChild(content) + 1) return
+        val contentParams = content.layoutParams as? android.widget.LinearLayout.LayoutParams ?: return
+        val shellParams = shell.layoutParams as? android.widget.LinearLayout.LayoutParams ?: return
+        if (contentParams.height != 0 || contentParams.weight <= 0f || shell.measuredHeight <= 0) return
+
+        // Keep the original row measured and attached for native icons and
+        // selection, while returning its reserved height to the weighted feed.
+        if (shellParams.topMargin != appliedShellTopMargin)
+            originalShellTopMargin = shellParams.topMargin
+        val wanted = -shell.measuredHeight - shellParams.bottomMargin
+        appliedShellTopMargin = wanted
+        if (shellParams.topMargin != wanted) {
+            shellParams.topMargin = wanted
+            shell.layoutParams = shellParams
         }
     }
 
@@ -187,6 +210,14 @@ private class ZhihuChromeState(private val shell: ViewGroup) : View.OnAttachStat
         content?.let {
             it.setPadding(it.paddingLeft, it.paddingTop, it.paddingRight, originalBottomPadding)
         }
+        val params = shell.layoutParams as? android.widget.LinearLayout.LayoutParams
+        val originalMargin = originalShellTopMargin
+        if (params != null && originalMargin != null && params.topMargin == appliedShellTopMargin) {
+            params.topMargin = originalMargin
+            shell.layoutParams = params
+        }
+        originalShellTopMargin = null
+        appliedShellTopMargin = null
         content = null
         originalBackground = null
         originalForeground = null

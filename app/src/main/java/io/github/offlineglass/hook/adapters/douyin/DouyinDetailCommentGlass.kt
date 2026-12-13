@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.douyin
 
+import io.github.offlineglass.hook.isWindowClipBoundary
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -218,6 +219,7 @@ internal object DouyinDetailCommentGlass {
         private var recordedHeight = 0
         private var recordedBitmap: android.graphics.Bitmap? = null
         private var probeFrames = 0
+        override val hasVideoScene = true
         override val allowsSoftwareBackdropCapture = false
         override val backdropSceneViewsAreDescendants = true
         final override fun resolveBackdropScene(host: View): View? =
@@ -326,7 +328,7 @@ internal object DouyinDetailCommentGlass {
         private var stopped = false
         private fun start(config: GlassConfig) {
             val glass = GlassHostLayout(owner, config, 1, nativeSelectionReliable = false,
-                navigationSource = target, sliderEnabled = false,
+                navigationSource = target, sliderEnabled = false, managesWindowNavigationInsets = false,
                 adapterOverride = MaterialAdapter(this, clearTint = true)).apply {
                 isClickable = false; isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -384,7 +386,6 @@ internal object DouyinDetailCommentGlass {
         override fun suppressRedrawnSource() = false
         override fun drawsNavigationContent() = false
         override fun forceDarkMode(selectedIndex: Int) = true
-        override fun forceNavigationBarImmersed(host: GlassHostLayout) = false
         override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int) = 0
         override fun allowsHostTouch() = false
         override fun pauseBackdropWork(host: View) = !target.isShown
@@ -433,6 +434,7 @@ internal object DouyinDetailCommentGlass {
         private var written = false
         private var stopped = false
         private val sampler = DouyinVideoSampler(activity) {}
+        private val edge = io.github.offlineglass.hook.VideoWindowEdge(activity.window)
 
         fun start(): Boolean {
             val edit = findEdit(root) ?: return false
@@ -443,7 +445,7 @@ internal object DouyinDetailCommentGlass {
             input = group
             parent = frame
             val glass = GlassHostLayout(activity, initialConfig, 1, nativeSelectionReliable = false,
-                navigationSource = group, sliderEnabled = false, adapterOverride = MaterialAdapter(this)).apply {
+                navigationSource = group, sliderEnabled = false, managesWindowNavigationInsets = false, adapterOverride = MaterialAdapter(this)).apply {
                 isClickable = false; isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 elevation = 0f
@@ -465,7 +467,6 @@ internal object DouyinDetailCommentGlass {
         override fun suppressRedrawnSource() = false
         override fun drawsNavigationContent() = false
         override fun forceDarkMode(selectedIndex: Int) = true
-        override fun forceNavigationBarImmersed(host: GlassHostLayout) = false
         override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int) = 0
         override fun requestVideoBackdrop(host: View, pageAllowed: Boolean) = sampler.request(host, pageAllowed, false)
         override fun videoBackdrop() = sampler.snapshot()
@@ -514,6 +515,7 @@ internal object DouyinDetailCommentGlass {
             node = root.parent as? View
             repeat(10) {
                 val current = node ?: return@repeat
+                if (current.isWindowClipBoundary()) return@repeat
                 if (current.height in 1..(target.height * 2)) clear(current)
                 node = current.parent as? View
             }
@@ -525,20 +527,23 @@ internal object DouyinDetailCommentGlass {
                 glass.clearLiveBackdropForAdapter()
                 glass.invalidate()
             }
+            if (!target.isShown || !target.getGlobalVisibleRect(visible)) {
+                edge.release()
+                return
+            }
+            edge.extend()
             val media = texture.get() ?: return
             val decor = activity.window.decorView
-            // Cached fragments can remain attached outside the viewport.
-            if (!target.getGlobalVisibleRect(visible)) return
             decor.getWindowVisibleDisplayFrame(visible)
             // Do not expand while IME/sheets resize the viewport.
             if (decor.height - visible.bottom > decor.height / 4) return
             var branch: View? = media.parent as? View
-            while (branch is ViewGroup) { unclip(branch); branch = branch.parent as? View }
+            while (branch is ViewGroup && branch !== decor && !branch.isWindowClipBoundary()) {
+                unclip(branch)
+                branch = branch.parent as? View
+            }
             fitMedia(media, decor)
             containCachedPages(media, decor, target)
-            if (activity.window.navigationBarColor != Color.TRANSPARENT) activity.window.navigationBarColor = Color.TRANSPARENT
-            if (activity.window.navigationBarDividerColor != Color.TRANSPARENT) activity.window.navigationBarDividerColor = Color.TRANSPARENT
-            if (activity.window.isNavigationBarContrastEnforced) activity.window.isNavigationBarContrastEnforced = false
             if (!written) {
                 written = true
                 val summary = "time=${System.currentTimeMillis()} activity=${activity.javaClass.name} dark=true mode=fit-center\n" +
@@ -641,6 +646,7 @@ internal object DouyinDetailCommentGlass {
             root.removeOnAttachStateChangeListener(this)
             retire(panel)
             panel = null
+            edge.release()
             sampler.dispose()
             backgrounds.forEach { (v, bg) -> if (v.background == null) v.background = bg }
             clips.forEach { (v, clip) -> v.clipChildren = clip.children; v.clipToPadding = clip.padding; v.clipToOutline = clip.outline }

@@ -7,6 +7,7 @@ import io.github.offlineglass.hook.adapters.TargetAdapter
 /** Pinduoduo-owned policies; shared renderer behavior is selected through adapter hooks. */
 internal object PddAdapter : TargetAdapter {
     override val key = "pdd"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override val ownsNavigationDrawing = true
     override val usesCommittedSelection = true
     override val updatesSceneDuringTapTransition = true

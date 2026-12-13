@@ -1,6 +1,11 @@
 com.autonavi.minimap
 tv.danmaku.bili
+android
+com.android.systemui
+com.milink.service
 com.miui.home
+com.miui.personalassistant
+com.miui.securitycenter
 com.bilibili.app.in
 com.sankuai.meituan.takeoutnew
 com.sankuai.meituan
@@ -32,5 +37,7 @@ com.openai.chatgpt
 com.huawei.health
 com.twitter.android
 com.instagram.android
+com.facebook.katana
 com.reddit.frontpage
 com.quora.android
+org.telegram.messenger

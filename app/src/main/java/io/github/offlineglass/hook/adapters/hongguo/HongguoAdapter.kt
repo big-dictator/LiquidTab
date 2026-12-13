@@ -28,6 +28,9 @@ import java.lang.reflect.Modifier
 
 internal object HongguoAdapter : TargetAdapter {
     override val key = "hongguo"
+    override val usesShortVideoTint = true
+    override fun absoluteBarOpacity(config: GlassConfig): Float? =
+        config.shortVideoBarOpacity.takeIf { !config.glassmioEnabled || config.hasShortVideoTint }
     override val ownsNavigationFinding = true
     override val ownsNavigationTap = true
     override val ownsNavigationDrawing = true
@@ -59,7 +62,7 @@ internal object HongguoAdapter : TargetAdapter {
     }
 
     private fun detachedSearchEnabled(config: GlassConfig): Boolean =
-        config.hongguoTopBar && config.hongguoDetachedSearch
+        config.hongguoDetachedSearch
 
     override fun hostWidthSlotCount(slots: Int, config: GlassConfig): Int =
         if (detachedSearchEnabled(config) && slots in 3..4) 5 else slots
@@ -118,24 +121,34 @@ internal object HongguoAdapter : TargetAdapter {
 
     override fun createNavigationState(context: Context): AppNavigationState = HongguoNavigationState()
 
+    internal fun isNativeRow(row: ViewGroup): Boolean =
+        generateSequence(row as View?) { it.parent as? View }.take(5).any {
+            it.javaClass.name == "com.dragon.read.widget.BottomTabFrameLayout"
+        } && row.javaClass.name == "com.dragon.read.widget.BottomTabBarLayout"
+
     internal fun cells(row: ViewGroup): List<View>? {
         if (row.childCount !in targetSpec.preferredSlots || !row.isAttachedToWindow) return null
-        val buttons = buttons(row) ?: return null
-        if (buttons.size != row.childCount) return null
-        return buttons.mapIndexed { index, button ->
-            button ?: return null
-            val cell = row.getChildAt(index)
-            if (buttonView(button) !== cell ||
-                !cell.isClickable || cell.width <= 0 || cell.height <= 0 ||
-                (index > 0 && row.getChildAt(index - 1).right > cell.left)
-            ) return null
-            cell
+        val buttons = buttons(row)
+        val native = isNativeRow(row)
+        if (!native && buttons?.size != row.childCount) return null
+        val cells = List(row.childCount, row::getChildAt)
+        for ((index, cell) in cells.withIndex()) {
+            if (!cell.isClickable || cell.width <= 0 || cell.height <= 0 ||
+                (index > 0 && cells[index - 1].right > cell.left)) return null
+            val button = buttons?.getOrNull(index)?.let(::buttonView)
+            if (button !== cell) {
+                if (!native || HongguoNavigationArtwork.title(cell) == null) return null
+                if (button != null && button.isAttachedToWindow &&
+                    generateSequence(button.parent) { it.parent }.none { it === cell }) return null
+            }
         }
+        return cells
     }
 
     internal fun pageRoles(row: ViewGroup, cells: List<View>): List<HongguoPage?>? {
-        val buttons = buttons(row) ?: return null
-        if (buttons.size != cells.size) return null
+        val buttons = buttons(row).orEmpty()
+        if (buttons.size != cells.size || cells.indices.any { buttons[it]?.let(::buttonView) !== cells[it] })
+            return cells.map { HongguoPage.fromNativeLabel(HongguoNavigationArtwork.title(it)?.text?.toString()) }
         val roles = buttons.mapIndexed { index, button ->
             if (button == null || buttonView(button) !== cells[index]) return null
             val getter = tabTypeAccessors.getOrPutNullable(button.javaClass) {
@@ -206,6 +219,7 @@ private class HongguoNavigationState : AppNavigationState {
     private var row: ViewGroup? = null
     private var tabs: List<View>? = null
     private var pages: List<HongguoPage?>? = null
+    private var publishedLabels = emptyList<String>()
     private var nextPageProbe = 0L
     private var detachedLayoutActive: Boolean? = null
     private var collapsePage: FeedCollapsePage? = null
@@ -224,19 +238,45 @@ private class HongguoNavigationState : AppNavigationState {
         if (source === row && cached != null && cached.size == source.childCount &&
             cached.size == slotCount && cached.indices.all { source.getChildAt(it) === cached[it] }
         ) return cached
-        row = source
-        return HongguoAdapter.cells(source)?.takeIf { it.size == slotCount }.also {
-            tabs = it
-            updateTabLabels(source, it)
-            nextPageProbe = 0L
-            nativeIndex = null
-            previousTapIndex = null
-        }
+        // Never discard artwork on an intermediate layout or dispatch via stale cells.
+        val fresh = HongguoAdapter.cells(source)?.takeIf { it.size == slotCount } ?: return null
+        adopt(source, fresh)
+        return fresh
     }
+
+    private fun adopt(source: ViewGroup, fresh: List<View>) {
+        row = source
+        tabs = fresh
+        updateTabLabels(source, fresh)
+        nextPageProbe = 0L
+        nativeIndex = HongguoAdapter.selectedIndex(fresh)
+        previousTapIndex = null
+    }
+
+    // The window router and native row guard own touch suppression. Recursively
+    // rewriting clickable would invalidate the native button contract.
+    override fun setNativeBarTouchable(view: View?, touchable: Boolean) =
+        view != null && (view === row || view === touchSource)
 
     private fun updateTabLabels(source: ViewGroup, cells: List<View>?) {
         pages = cells?.let { HongguoAdapter.pageRoles(source, it) }
         artwork.bind(cells, pages)
+        val labels = cells?.map { cell ->
+            HongguoNavigationArtwork.title(cell)?.text?.toString()?.trim()
+                ?.takeIf { it.isNotEmpty() } ?: return
+        } ?: return
+        if (labels == publishedLabels || labels.distinct().size != labels.size) return
+        publishedLabels = labels
+        val context = source.context.applicationContext
+        java.util.concurrent.ForkJoinPool.commonPool().execute {
+            val contract = io.github.offlineglass.config.ConfigContract
+            runCatching {
+                context.contentResolver.call(contract.URI, contract.METHOD_REPORT_NAVIGATION,
+                    context.packageName, android.os.Bundle().apply {
+                        putStringArrayList(contract.KEY_NAVIGATION_LABELS, ArrayList(labels))
+                    })
+            }
+        }
     }
 
     override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? {
@@ -266,6 +306,8 @@ private class HongguoNavigationState : AppNavigationState {
         artwork.compactLabelWidth(scaledDensity, english)
 
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
+        if (io.github.offlineglass.BuildConfig.DEBUG) android.util.Log.i("LiquidTab.Hongguo",
+            "release=$index slots=$slotCount source=${source?.childCount} bound=${tabs?.size} drawer=${topBar?.drawerOpen}")
         if (topBar?.drawerOpen == true) return false
         if (index == HongguoTopBars.SEARCH_INDEX)
             return HongguoSearchNavigation.open(host.context, currentPage(), topBar)
@@ -274,7 +316,11 @@ private class HongguoNavigationState : AppNavigationState {
         val previous = nativeIndex?.takeUnless { it == index }
         previousTapIndex = previous
         selectionAcknowledgementUntil = SystemClock.uptimeMillis() + 300L
-        return cell.performClick().also { if (!it) previousTapIndex = null }
+        return cell.performClick().also {
+            if (!it) previousTapIndex = null
+            if (io.github.offlineglass.BuildConfig.DEBUG) android.util.Log.d("LiquidTab.Hongguo",
+                "target=$index slots=$slotCount page=${currentPage()} artwork=${artwork.ready} click=$it")
+        }
     }
 
     override fun acceptNativeNavigationSelection(index: Int, now: Long): Boolean? {
@@ -360,7 +406,15 @@ private class HongguoNavigationState : AppNavigationState {
             HongguoSliderTouch.bind(glass)
         }
         if (source != null) {
-            resolveSelectedIndex(source, glass.adapterSlotCount)
+            if (source.childCount != glass.adapterSlotCount) {
+                val fresh = HongguoAdapter.cells(source) ?: return
+                val actual = HongguoAdapter.selectedIndex(fresh) ?: return
+                adopt(source, fresh)
+                glass.updateAdapterSlotCount(fresh.size, actual)
+                glass.refreshAdapterDerivedConfig()
+            } else {
+                resolveSelectedIndex(source, glass.adapterSlotCount)
+            }
         }
         val top = topBar?.takeIf { it.ownsContent(content) }
             ?: HongguoTopBars.forContent(content).also { topBar = it }
@@ -368,13 +422,13 @@ private class HongguoNavigationState : AppNavigationState {
             val now = SystemClock.uptimeMillis()
             if (now >= nextPageProbe) {
                 nextPageProbe = now + 300L
-                updateTabLabels(source, boundTabs(source, glass.adapterSlotCount))
+                boundTabs(source, glass.adapterSlotCount)?.let { updateTabLabels(source, it) }
             }
         }
         val page = currentPage()
         val mayShowFeed = page == null || page == HongguoPage.HOME
         top.update(glass, mayShowFeed)
-        val detached = glass.config.enabled && glass.config.hongguoTopBar && glass.config.hongguoDetachedSearch
+        val detached = glass.config.enabled && glass.config.hongguoDetachedSearch
         if (detachedLayoutActive != detached) {
             detachedLayoutActive = detached
             glass.refreshAdapterDerivedConfig()

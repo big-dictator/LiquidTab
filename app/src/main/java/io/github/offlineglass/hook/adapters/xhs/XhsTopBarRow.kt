@@ -38,6 +38,15 @@ internal class XhsTopBarRow(
 
     fun mountGlass(index: Int, view: View) {
         glass[index] = view
+        if (index != 1 && view is io.github.offlineglass.hook.GlassHostLayout) {
+            val control = controls[index]
+            view.xhsTopAction = control
+            // Matching local bounds. Compose owns the gesture, the existing
+            // foreground remains the only accessibility and business action.
+            control.setOnTouchListener { target, event ->
+                target.isClickable && target.isEnabled && view.dispatchXhsButton(event)
+            }
+        }
         if (index == 2) view.visibility = channel.visibility
         addView(view, 0, LayoutParams(0, 0))
     }

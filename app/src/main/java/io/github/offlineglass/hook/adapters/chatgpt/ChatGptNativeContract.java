@@ -105,12 +105,32 @@ public final class ChatGptNativeContract {
     private void bind(){
         try { bindDrawing(); } catch(RuntimeException e) { roles.setProperty("failure",e.toString()); }
     }
+    // Kotlin internal accessor names include a build-specific module suffix.
+    // Require the actual LayoutNode -> chain -> coordinator -> LayoutNode cycle.
+    private static boolean getter(Body b){
+        return (b.flags & (8 | 64)) == 0 && args(b.ref) && b.writes.isEmpty();
+    }
+    private boolean outerGetter(Body b){
+        if(!getter(b)||!b.ref.result.startsWith("L")||b.reads.size()!=2||!b.calls.isEmpty())return false;
+        Field chain=b.reads.get(0), outer=b.reads.get(1);
+        return chain.owner.equals(LAYOUT)&&outer.owner.equals(chain.type)
+            && (outer.type.equals(b.ref.result) || (outer.type.equals("Ljava/lang/Object;")
+                && b.castReads.getOrDefault(b.ref.result,List.of()).contains(outer)))
+            &&index.hasType(b.ref.result)&&type(b.ref.result).fields.stream().filter(f->f.type.equals(LAYOUT)).count()==1;
+    }
+    // Children are the list view of the vector returned by the layout's own accessor.
+    private boolean childrenGetter(Body b){
+        if(!getter(b)||!b.ref.result.equals("Ljava/util/List;")||!b.reads.isEmpty()||b.calls.size()!=2)return false;
+        Ref vector=b.calls.get(0), list=b.calls.get(1);
+        return vector.owner.equals(LAYOUT)&&args(vector)&&args(list)&&vector.result.equals(list.owner)
+            &&list.result.equals(b.ref.result)&&type(LAYOUT).fields.stream().anyMatch(f->f.type.equals(vector.result));
+    }
     private void bindDrawing(){
         Ref content=unique("scope.content",all().stream().filter(b->args(b.ref)&&b.ref.result.equals("V")&&
             b.strings.stream().anyMatch(s->s.startsWith("Attempting to drawContent for a `null` node"))).map(b->b.ref).toList());
         if(content==null)return;String scope=content.owner;unique("scope.type",List.of(scope));
         Ref direction=method("scope.direction",scope,b->b.ref.name.equals("getLayoutDirection")&&args(b.ref));
-        Ref outer=method("layout.outer",LAYOUT,b->b.ref.name.equals("getOuterCoordinator$ui")&&args(b.ref));
+        Ref outer=method("layout.outer",LAYOUT,this::outerGetter);
         if(direction==null||outer==null)return;
         String coord=outer.result;unique("coordinate.type",List.of(coord));
         Field chain=unique("layout.chain",body(outer).reads.stream().filter(f->f.owner.equals(LAYOUT)).toList());
@@ -174,7 +194,7 @@ public final class ChatGptNativeContract {
         if(matrix!=null){String coordsApi=matrix.args.get(0);method("coordinate.size",coordsApi,b->args(b.ref)&&b.ref.result.equals("J"));}
         field("layout.owner",LAYOUT,f->f.type.equals("Landroidx/compose/ui/node/Owner;"));
         Ref placed=method("layout.placed",LAYOUT,b->args(b.ref)&&b.ref.result.equals("Ljava/lang/Boolean;"));
-        method("layout.children",LAYOUT,b->b.ref.name.equals("getChildren$ui")&&args(b.ref));
+        method("layout.children",LAYOUT,this::childrenGetter);
         unique("node.delegate",body(content).reads.stream().filter(f->f.type.equals(node)&&!f.owner.equals(node)).toList());
         Ref text=method("layout.description",LAYOUT,b->b.ref.name.equals("toString")&&args(b.ref)&&b.strings.contains(" deactivated: "));
         if(text!=null)unique("layout.deactivated",body(text).labelled.getOrDefault(" deactivated: ",List.of()).stream().filter(f->f.owner.equals(LAYOUT)&&f.type.equals("Z")).toList());

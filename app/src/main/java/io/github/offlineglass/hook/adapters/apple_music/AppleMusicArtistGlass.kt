@@ -31,7 +31,7 @@ internal class AppleMusicArtistGlass(private val bottom: GlassHostLayout) {
     private val artistClass = destinationClass("artist_fragment")
     private val albumClasses = setOfNotNull(destinationClass("action_album_compose"), destinationClass("action_song_compose"))
     private val playlistClass = destinationClass("action_playlist")
-    private val playlistControls = AppleMusicPlaylistControls(bottom)
+    private val playlistControls = AppleMusicPlaylistControls(bottom) { pageTintFraction }
     private val curatorClass = destinationClass("curator_label_fragment")
     private val pathRoomClass = destinationClass("action_compose_path_room")
     private val destinations = albumClasses + listOfNotNull(artistClass, playlistClass, curatorClass, pathRoomClass)
@@ -249,7 +249,7 @@ internal class AppleMusicArtistGlass(private val bottom: GlassHostLayout) {
             interpolator = android.view.animation.AccelerateDecelerateInterpolator()
             addUpdateListener {
                 tintFraction = it.animatedValue as Float
-                controls.forEach { control -> if (!control.surface.highlightOnly) control.surface.invalidate() }
+                controls.forEach { control -> if (control.surface.useGlasmio || !control.surface.highlightOnly) control.surface.invalidate() }
                 topGlass.invalidateTint()
                 bottom.postInvalidateOnAnimation()
             }

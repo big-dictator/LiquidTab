@@ -22,6 +22,7 @@ internal class ZhihuNavigationState(private val host: GlassHostLayout) : AppNavi
     private val selectedState = intArrayOf(android.R.attr.state_enabled, android.R.attr.state_selected)
     private val idleState = intArrayOf(android.R.attr.state_enabled, -android.R.attr.state_selected)
     private var source: ViewGroup? = null
+    override val glasmioTabLabels get() = items.map { it?.label?.text?.toString().orEmpty() }
     private var items = emptyList<Item?>()
     private var refreshAt = 0L
     private var reportedLabels = emptyList<String>()
@@ -240,7 +241,7 @@ internal class ZhihuNavigationState(private val host: GlassHostLayout) : AppNavi
         val label = item.label?.takeIf { caption > 0f && !isCenterAction && (!frame.iconOnly || icon == null) && it.visibility == View.VISIBLE && it.text.isNotEmpty() }
         val enlargePageIcon = items.size == 5 && (index == 0 || index == 1 || index == 3)
         val iconMultiplier = if (isCenterAction) 1.6f * 1.2f * 1.15f else if (enlargePageIcon) 1.2f * 1.12f else 1.2f
-        val iconSize = if (icon == null) 0f else 24f * frame.density * frame.iconScale * iconMultiplier
+        val iconSize = if (icon == null) 0f else if (frame.glasmio && !isCenterAction) frame.glasmioIconPx else 24f * frame.density * frame.iconScale * iconMultiplier
         val fm = label?.let {
             labelPaint.textSize = frame.textSize * frame.scaledDensity
             labelPaint.typeface = it.typeface

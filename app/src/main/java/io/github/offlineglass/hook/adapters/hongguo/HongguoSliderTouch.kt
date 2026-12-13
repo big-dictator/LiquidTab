@@ -55,7 +55,9 @@ internal object HongguoSliderTouch {
 
     fun bind(host: GlassHostLayout) {
         val activity = findActivity(host.context) ?: return
-        if (activity.componentName.className !in targetSpec.activityHints) return
+        val row = host.adapterNavigationSource ?: return
+        if (row.rootView !== host.rootView || host.rootView !== activity.window.decorView ||
+            !HongguoAdapter.isNativeRow(row)) return
         val window = activity.window
         if (!install(window)) return
         val session = sessions.getOrPut(window) { Session() }

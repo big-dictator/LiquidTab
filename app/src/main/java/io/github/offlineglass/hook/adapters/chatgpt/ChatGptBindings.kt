@@ -34,7 +34,7 @@ internal object ChatGptBindings {
         private set
     private var started = false
     private var finished = false
-    private const val SCHEMA = "chatgpt-semantic-contract-9"
+    private const val SCHEMA = "chatgpt-semantic-contract-10"
 
     fun ensure(activity: Activity): Boolean {
         if (ready) return true

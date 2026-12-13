@@ -60,7 +60,8 @@ internal object WeChatHeaderDivider {
             private val saved = ThreadLocal.withInitial { ArrayDeque<Pair<ViewGroup, Drawable?>>() }
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val root = param.thisObject as? ViewGroup ?: return
-                if (!WeChatChatToolbarGradient.managesHeader(root)) return
+                if (!WeChatChatToolbarGradient.managesHeader(root) &&
+                    !WeChatChatConversationHeader.managesOverlay(root)) return
                 saved.get().addLast(root to (field.get(root) as? Drawable))
                 field.set(root, null)
             }

@@ -3,7 +3,7 @@ package io.github.offlineglass.config
 /** App detail entries and main navigation hosts share the same capability list. */
 internal object FeedScrollCollapseTargets {
     fun supports(key: String?) = when (key) {
-        "bilibili", "bilibili_in", "tieba", "zhihu", "youtube", "spotify" -> true
+        "bilibili", "bilibili_in", "tieba", "zhihu", "youtube", "spotify", "facebook" -> true
         else -> false
     }
 

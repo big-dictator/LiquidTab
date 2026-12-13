@@ -265,7 +265,10 @@ internal class TaobaoNavigationState(context: Context, private val glassHost: Gl
 
     fun updatePageChrome(host: View, source: ViewGroup?) {
         navigationVisibility.bind(source)
-        if (host is GlassHostLayout && badge.update(host, source)) surfaceRedrawPending = true
+        if (host is GlassHostLayout && badge.update(host, source)) {
+            artworkRevision++
+            surfaceRedrawPending = true
+        }
         selectedIndex = navigationVisibility.selected() ?: (host as? GlassHostLayout)?.adapterSelectedIndex ?: selectedIndex
         probeScene(host)
         flashSale = scene.flashSaleChannelActive
@@ -286,6 +289,8 @@ internal class TaobaoNavigationState(context: Context, private val glassHost: Gl
             // Bottom-bar gestures animate optics, not the underlying feed.
             if (event.rawY < touchLocation[1]) noteContentInteraction()
         }
+        if (event.actionMasked == MotionEvent.ACTION_UP && cartPageActive())
+            TaobaoCartNativeBridge.refreshSettlement()
         pageChrome.onWindowTouch(host, event, flashSale)
     }
 
@@ -349,19 +354,23 @@ internal class TaobaoNavigationState(context: Context, private val glassHost: Gl
         return true
     }
     fun bindCartScene(root: View) {
-        if (cartScene.get() === root) return
+        if (cartScene.get() === root && TaobaoCartRenderSurface.bound(root)) return
         cartScene = java.lang.ref.WeakReference(root)
         val state = java.lang.ref.WeakReference(this)
+        val scene = cartScene
         TaobaoCartRenderSurface.attach(root) {
             state.get()?.let {
-                if (it.cartPageActive()) {
+                if (it.cartScene === scene && it.cartPageActive()) {
                     it.cartFramePending = true
+                    it.glassHost.onGlasmioTextureFrame()
                     it.glassHost.invalidate()
                     TaobaoCartNativeBridge.onNativeContentFrame()
                 }
             }
         }
     }
+    override fun glasmioTextureRoot(host: View): View? = resolveBackdropScene(host)
+
     override fun resolveBackdropScene(host: View): View? {
         if (!cartPageActive()) return null
         val root = cartScene.get()?.takeIf { it.isAttachedToWindow && it.isShown } ?: return null
@@ -474,7 +483,11 @@ internal class TaobaoNavigationState(context: Context, private val glassHost: Gl
 
     override fun replaceCapturedVideoSlot(target: Bitmap) = artwork.replaceVideoSlot(target)
 
+    private var artworkRevision = 0L
+    override fun glasmioArtworkKey(): Any = artworkRevision
+
     override fun onNavigationSnapshotReady(snapshot: Bitmap, slotCount: Int) {
+        artworkRevision++
         // Copy at UI publication. Shared staging buffers can be reused by the
         // next capture; the worker must only read this independent bitmap.
         navigationPixels = snapshot.copy(Bitmap.Config.ARGB_8888, false)
@@ -539,7 +552,7 @@ internal class TaobaoNavigationState(context: Context, private val glassHost: Gl
                 else if (frame.navigationOpticalMix > 0f) -1 else frame.selectedIndex
             if (fixed && artwork.drawFixedSlot(canvas, index, artworkSelection, frame.darkGlass,
                     center, frame.height / 2f, minOf(nativeSlotWidth, sourceHeight.toFloat()) * scale * frame.extraScale,
-                    iconOnly = frame.iconOnly)) {
+                    iconOnly = frame.iconOnly, iconPx = if (frame.glasmio) frame.glasmioIconPx * (24f / 28f) * frame.extraScale else 0f)) {
                 canvas.restoreToCount(saved)
                 continue
             }
@@ -572,7 +585,7 @@ internal class TaobaoNavigationState(context: Context, private val glassHost: Gl
         else 0f
 
     override fun drawAppBadgeOverlay(canvas: Canvas, host: View, contentScale: Float) {
-        badge.draw(canvas, contentScale)
+        badge.draw(canvas, contentScale, glassHost.glasmioBadgeTopLimit())
     }
 
 

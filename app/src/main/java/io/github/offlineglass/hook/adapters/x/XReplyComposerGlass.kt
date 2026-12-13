@@ -37,6 +37,7 @@ internal object XReplyComposerGlass {
         val stateIndex=surface.parameterTypes.indices.single { surface.parameterTypes[it]==stateType }
         hook(surface,object: XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) { p.args[stateIndex]?.let(binding::rememberReplyState) }
+            override fun afterHookedMethod(p: MethodHookParam) { if(nodes.isEmpty()) schedule() }
         })
         XposedBridge.hookAllMethods(Activity::class.java,"onPostResume",object: XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
@@ -51,9 +52,6 @@ internal object XReplyComposerGlass {
                 if(activity===activityRef?.get()) { controllers.values.toList().forEach { it.close() };controllers.clear();nodes.clear();observed.clear();binding.resetScene() }
             }
         })
-        bindings.methods["replyComposer"]?.let { method -> hook(method,object: XC_MethodHook() {
-            override fun afterHookedMethod(p: MethodHookParam) { if(nodes.isEmpty()) schedule() }
-        }) }
         data class Pass(val hook: XC_MethodHook.MethodHookParam,val scope: Any,val frame: XComposeBridge.Frame,
                         val coordinate: Any,var controller: Controller?=null,var shape: XComposeBridge.Shape?=null,
                         var painted: Boolean=false,var outerClip: Int=-1) {
@@ -74,7 +72,7 @@ internal object XReplyComposerGlass {
                     passes.get()?.addLast(pass)
                     observed[p.thisObject]=Observed(WeakReference(coordinate),frame.width,frame.height)
                     val rect=binding.bounds(coordinate) ?: return
-                    val controller=uniqueController(binding,p.thisObject,rect,frame.width,frame.height)
+                    val controller=uniqueController(binding,p.thisObject,coordinate,rect,frame.width,frame.height)
                     if(controller==null) { if(controllers.isEmpty()) schedule();return }
                     nodes[p.thisObject]=controller;boundCoordinates[p.thisObject]=WeakReference(coordinate)
                     val config=HookConfigReader.read(controller.anchor.context,XAdapter.PACKAGE_NAME)
@@ -82,6 +80,9 @@ internal object XReplyComposerGlass {
                     val shape=binding.shape(p.thisObject,scope,frame)
                     pass.controller=controller
                     pass.shape=shape
+                    // The native outline pass owns its outer rim. Only clip the
+                    // foreground in drawContent, after painting the glass.
+                    if(config.glassmioEnabled && config.liquidGlassEnabled && !config.solidBarEnabled) return
                     val contour=controller.material.prepareContour(frame,shape)
                     pass.outerClip=frame.canvas.save()
                     frame.canvas.clipPath(contour)
@@ -113,7 +114,7 @@ internal object XReplyComposerGlass {
                         if(!binding.ownsReply(node)) return
                         observed[node]=Observed(WeakReference(coordinate),frame.width,frame.height)
                         val rect=binding.bounds(coordinate) ?: return
-                        val found=uniqueController(binding,node,rect,frame.width,frame.height) ?: return
+                        val found=uniqueController(binding,node,coordinate,rect,frame.width,frame.height) ?: return
                         nodes[node]=found;boundCoordinates[node]=WeakReference(coordinate)
                         found
                     }
@@ -145,18 +146,19 @@ internal object XReplyComposerGlass {
         schedule()
     }
     private fun schedule() { activityRef?.get()?.window?.decorView?.let(XPageSemantics::request) }
-    private fun uniqueController(binding: XComposeBridge,node: Any,rect: RectF,w: Float,h: Float): Controller? {
-        val coordinate=observed[node]?.coordinate?.get()
+    private fun uniqueController(binding: XComposeBridge,node: Any,coordinate: Any,rect: RectF,w: Float,h: Float): Controller? {
         nodes[node]?.let { current ->
             if(current.anchor.isAttachedToWindow && current.anchor.isShown &&
                 boundCoordinates[node]?.get()===coordinate && binding.ownsReply(node)) return current
             nodes.remove(node);boundCoordinates.remove(node)
         }
-        val controller=controllers.values.singleOrNull { it.anchor.isAttachedToWindow && it.anchor.isShown && it.matches(rect,w,h) } ?: return null
+        val controller=controllers.values.singleOrNull {
+            it.anchor.isAttachedToWindow && it.anchor.isShown && it.matches(coordinate,rect,w,h)
+        } ?: return null
         val owners=observed.entries.filter { (candidate,seen) ->
-            val coordinate=seen.coordinate.get() ?: return@filter false
-            val bounds=binding.bounds(coordinate) ?: return@filter false
-            binding.ownsReply(candidate) && controller.matches(bounds,seen.width,seen.height)
+            val position=seen.coordinate.get() ?: return@filter false
+            val bounds=binding.bounds(position) ?: return@filter false
+            binding.ownsReply(candidate) && controller.matches(position,bounds,seen.width,seen.height)
         }
         return controller.takeIf { owners.size==1 && owners.single().key===node }
     }
@@ -196,15 +198,21 @@ internal object XReplyComposerGlass {
         }
         private val preDraw=ViewTreeObserver.OnPreDrawListener {
             if(active && target!=null) {
-                if(!material.syncExterior()) invalidate()
-
                 val cfg=HookConfigReader.read(anchor.context,XAdapter.PACKAGE_NAME)
-                if(lastConfigHash!=cfg.hashCode()) { lastConfigHash=cfg.hashCode();invalidate() }
-                val enabled=cfg.enabled && cfg.postureEffectsEnabled
-                val revision=PostureGlass.revision(anchor,enabled)
-                val motion=LiquidMotion.sample(anchor,cfg.liquidViscosity,enabled)
-                if(revision!=lastPose || motion.active || moving) invalidate()
-                lastPose=revision;moving=motion.active
+                val hash=cfg.hashCode()
+                var repaint=lastConfigHash!=hash
+                lastConfigHash=hash
+                if(cfg.enabled && cfg.glassmioEnabled && cfg.liquidGlassEnabled && !cfg.solidBarEnabled && cfg.backdropCapture) {
+                    repaint=material.prepareEmbeddedFrame() || repaint
+                    moving=false
+                } else {
+                    val enabled=cfg.enabled && cfg.postureEffectsEnabled
+                    val revision=PostureGlass.revision(anchor,enabled)
+                    val motion=LiquidMotion.sample(anchor,cfg.liquidViscosity,enabled)
+                    repaint=repaint || !material.syncExterior() || revision!=lastPose || motion.active || moving
+                    lastPose=revision;moving=motion.active
+                }
+                if(repaint) invalidate()
             }
             true
         }
@@ -231,23 +239,27 @@ internal object XReplyComposerGlass {
             }
             observer=null
         }
-        fun matches(rect: RectF,w: Float,h: Float): Boolean {
+        fun matches(coordinate: Any,rect: RectF,w: Float,h: Float): Boolean {
             val t=target ?: return false
-            if(abs(rect.left-t.left)>=4f || abs(rect.top-t.top)>=4f || abs(rect.width()-t.width())>=4f ||
-                abs(w-rect.width())>=4f || abs(h-rect.height())>=4f) return false
-            // Accessibility bounds may be clipped by the IME/animated parent;
-            // the verified native surface still owns its full measured height.
-            // Ownership/state and uniqueness are checked by the caller as well.
+            if(abs(rect.left-t.left)>=4f || abs(rect.top-t.top)>=4f || abs(rect.width()-t.width())>=4f) return false
+            // Compare like coordinate spaces. A page transition can scale window
+            // bounds, and the IME can clip the accessibility rectangle.
+            val (localWidth,localHeight)=runCatching { bridge.size(coordinate) }.getOrNull() ?: return false
+            if(abs(w-localWidth)>=4f || abs(h-localHeight)>=4f) return false
             return abs(rect.height()-t.height())<4f ||
                 (rect.bottom>=t.bottom && t.height()>=rect.height()*.5f)
         }
         fun render(node: Any,coordinate: Any,frame: XComposeBridge.Frame,shape: XComposeBridge.Shape): Boolean {
             val rendered=material.draw(frame.canvas,node,coordinate,frame,shape)
+            val firstRender=rendered && !renderOutcome.startsWith("rendered=true")
+            if(!firstRender && SystemClock.uptimeMillis()-lastReportAt<2000L) return rendered
             renderOutcome="rendered=$rendered; ${material.diagnostic}"
-            report("target=$target; rendered=$rendered; nativeBordersRemoved=${XReplyNativeBorder.removed}; footerMasksRemoved=${XReplyBackdropMask.removed}; ${material.diagnostic}; ${source.diagnostic}")
+            report("target=$target; rendered=$rendered; nativeBordersRemoved=${XReplyNativeBorder.removed}; footerMasksRemoved=${XReplyBackdropMask.removed}; ${material.diagnostic}; ${source.diagnostic}", firstRender)
             return rendered
         }
-        fun invalidate() { nodes.entries.filter { it.value===this }.forEach { runCatching { bridge.invalidate(it.key) } } }
+        fun invalidate() {
+            for ((node,controller) in nodes) if(controller===this) runCatching { bridge.invalidate(node) }
+        }
         fun acceptTarget(found: RectF?) {
             // The native binding may survive a semantic rebuild, but a root-overlay
             // decoration must never survive the visible editor that owns it.
@@ -267,7 +279,7 @@ internal object XReplyComposerGlass {
                 if(!bridge.ownsReply(node)) return@mapNotNull null
                 val coordinate=seen.coordinate.get() ?: return@mapNotNull null
                 val bounds=bridge.bounds(coordinate) ?: return@mapNotNull null
-                if(matches(bounds,seen.width,seen.height)) node to coordinate else null
+                if(matches(coordinate,bounds,seen.width,seen.height)) node to coordinate else null
             }
             if(candidates.size==1) {
                 val (node,coordinate)=candidates.single()
@@ -287,9 +299,9 @@ internal object XReplyComposerGlass {
             report("semantics target=$found; nativeCandidates=${candidates.size}; bound=${nodes.values.count { it===this }}; $renderOutcome; observed=[$evidence]; source=${source.diagnostic}")
             if(changed) invalidate()
         }
-        private fun report(text: String) {
+        private fun report(text: String, immediate: Boolean=false) {
             val now=SystemClock.uptimeMillis()
-            if(text==lastReport || now-lastReportAt<2000L) return
+            if(text==lastReport || (!immediate && now-lastReportAt<2000L)) return
             lastReportAt=now
             lastReport=text
             runCatching { java.io.File(anchor.context.getExternalFilesDir(null),"liquidtab-x-reply.txt").writeText(text) }

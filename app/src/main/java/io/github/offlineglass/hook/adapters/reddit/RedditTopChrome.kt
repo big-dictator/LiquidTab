@@ -1,9 +1,9 @@
 package io.github.offlineglass.hook.adapters.reddit
 
+import io.github.offlineglass.rendering.snapshotRenderNode
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.HardwareRenderer
 import android.graphics.Rect
 import android.graphics.RenderNode
 import android.view.View
@@ -228,7 +228,7 @@ internal class RedditTopChrome {
             // A retained child display list can be discarded by Compose when the
             // drawer takes focus. Keep immutable foreground pixels across that change.
             artwork = try {
-                bitmapSnapshot.invoke(null, pending, width + 2 * centerInset, height) as Bitmap
+                snapshotRenderNode(pending, width + 2 * centerInset, height) ?: return
             } finally {
                 pending.discardDisplayList()
             }
@@ -245,12 +245,6 @@ internal class RedditTopChrome {
 
     companion object {
         private const val UNPLACED = 9223372034707292159L
-        private val bitmapSnapshot by lazy {
-            HardwareRenderer::class.java.getDeclaredMethod(
-                "createHardwareBitmap", RenderNode::class.java, Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-            ).apply { isAccessible = true }
-        }
         private fun x(position: Long) = (position shr 32).toInt()
         private fun y(position: Long) = position.toInt()
     }

@@ -1,7 +1,7 @@
 package io.github.offlineglass.hook.adapters.pdd
 
+import io.github.offlineglass.rendering.snapshotRenderNode
 import android.graphics.Bitmap
-import android.graphics.HardwareRenderer
 import android.graphics.Matrix
 import android.graphics.RenderNode
 import android.os.SystemClock
@@ -41,7 +41,7 @@ internal class PddTransitionOptics {
         if (!scene.hasDisplayList() || !host.hasUsableBackdrop() || hostWidth <= 0 || hostHeight <= 0 ||
             width < hostWidth || height < hostHeight || width.toLong() * height > MAX_PIXELS
         ) return
-        val copy = createHardwareBitmap ?: return
+
         val rootWidth = host.rootView.width
         val rootHeight = host.rootView.height
         val screen = IntArray(2).also(host::getLocationOnScreen)
@@ -52,7 +52,7 @@ internal class PddTransitionOptics {
         capturePending = true
         retryAt = SystemClock.uptimeMillis() + RETRY_MS
         worker.execute {
-            val bitmap = runCatching { copy.invoke(null, scene, width, height) as? Bitmap }.getOrNull()
+            val bitmap = runCatching { snapshotRenderNode(scene, width, height) }.getOrNull()
             host.post {
                 capturePending = false
                 if (epoch != generation || !stillOnSource() || !host.isAttachedToWindow ||
@@ -85,14 +85,6 @@ internal class PddTransitionOptics {
         const val RETRY_MS = 250L
         val worker = Executors.newSingleThreadExecutor { task ->
             Thread(task, "LiquidTab-Pdd-Optics").apply { isDaemon = true }
-        }
-        val createHardwareBitmap by lazy {
-            runCatching {
-                HardwareRenderer::class.java.getDeclaredMethod(
-                    "createHardwareBitmap", RenderNode::class.java,
-                    Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-                ).apply { isAccessible = true }
-            }.getOrNull()
         }
     }
 }

@@ -16,6 +16,10 @@ import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 
 /** Douyin-owned TikTok artwork; shared host supplies only generic frame geometry. */
 internal class DouyinNavigationRenderer(private val context: Context) {
+    private val tabLabels = arrayOf("首页", "朋友", "", "消息", "我")
+    private val iconBounds = RectF()
+    private val metrics = Paint.FontMetrics()
+    private var cachedSlots = IntArray(0)
     private val defaultIcons = arrayOfNulls<Bitmap>(5)
     private val selectedIcons = arrayOfNulls<Bitmap>(5)
     private var loadedDefaults: List<Bitmap?>? = null
@@ -48,11 +52,20 @@ internal class DouyinNavigationRenderer(private val context: Context) {
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
+    fun normalTint(index: Int, dark: Boolean): Int =
+        if (selectedTint(index, dark) == lightSelectedColor) lightNormalColor else darkNormalColor
+
+    fun selectedTint(index: Int, dark: Boolean): Int =
+        if (!dark && (index == 3 || index == 4)) lightSelectedColor else Color.WHITE
+
     fun draw(canvas: Canvas, frame: AdapterNavigationFrame) = with(frame) {
         if (width <= 0 || height <= 0) return
-        val visibleSlots = enabledIndices.toIntArray()
-        val useLightNavigation = !darkGlass && (selectedIndex == 3 || selectedIndex == 4)
-        val normalColor = if (useLightNavigation) lightNormalColor else darkNormalColor
+        if (cachedSlots.size != enabledIndices.size || cachedSlots.indices.any { cachedSlots[it] != enabledIndices[it] }) {
+            cachedSlots = enabledIndices.toIntArray()
+        }
+        val visibleSlots = cachedSlots
+        val useLightNavigation = selectedTint(selectedIndex, darkGlass) == lightSelectedColor
+        val normalColor = normalTint(selectedIndex, darkGlass)
         val detached = barLayout?.takeIf { it.actionIndex == 2 }
         barLayout?.takeIf { it.actionIndex == DouyinTopBar.SEARCH_INDEX && !hideSelectedForOptics }?.let { layout ->
             val x = layout.actionLeft + layout.actionSize / 2f
@@ -71,21 +84,21 @@ internal class DouyinNavigationRenderer(private val context: Context) {
             if (i == 2) defaults[i] else selectedIcons[i]
                 ?: artwork("${n}_fill")?.also { selectedIcons[i] = it } ?: defaults[i]
         }
-        val required = names.indices.filter { it != 2 || detached == null }
-        if (required.all { defaults[it] != null && selected[it] != null }) {
+        if (names.indices.all { (it == 2 && detached != null) || (defaults[it] != null && selected[it] != null) }) {
             loadedDefaults = defaults
             loadedSelected = selected
             val sw = artworkSlotWidth
             val pad = 4f * density
-            val iconHeight = 29f * density
+            val iconHeight = if (glasmio) glasmioIconPx else 29f * density
             labelPaint.textSize = textSize * scaledDensity
             val baseIconCenterY = height * .30f
             val baseLabelBaseline = height * .78f
+            labelPaint.getFontMetrics(metrics)
             val groupOffsetY = DouyinIconLayout.groupOffset(height.toFloat(), iconHeight,
-                labelPaint.fontMetrics.bottom, iconOnly)
+                metrics.bottom, iconOnly)
             val iconCenterY = baseIconCenterY + groupOffsetY
             val labelBaseline = baseLabelBaseline + groupOffsetY
-            val labels = arrayOf("首页", "朋友", "", "消息", "我")
+            val labels = tabLabels
             for (slot in 0..4) {
                 if (slot !in enabledIndices && slot != barLayout?.actionIndex) continue
                 val centerX = detached?.let { layout ->
@@ -120,21 +133,14 @@ internal class DouyinNavigationRenderer(private val context: Context) {
                 val drawCenterY = if (slot == 2) height / 2f else
                     height / 2f + (iconCenterY - height / 2f) * labelVisibility
                 val ratio = bitmap.width.toFloat() / bitmap.height
-                val drawSelectedGroup = true
-                if (drawSelectedGroup) {
-                    canvas.drawBitmap(
-                        bitmap,
-                        null,
-                        RectF(
-                            centerX - drawHeight * ratio / 2f,
-                            drawCenterY - drawHeight / 2f,
-                            centerX + drawHeight * ratio / 2f,
-                            drawCenterY + drawHeight / 2f,
-                        ),
-                        iconPaint,
-                    )
-                }
-                if (drawSelectedGroup && slot != 2 && !iconOnly) {
+                iconBounds.set(
+                    centerX - drawHeight * ratio / 2f,
+                    drawCenterY - drawHeight / 2f,
+                    centerX + drawHeight * ratio / 2f,
+                    drawCenterY + drawHeight / 2f,
+                )
+                canvas.drawBitmap(bitmap, null, iconBounds, iconPaint)
+                if (slot != 2 && !iconOnly) {
                     labelPaint.color = if (accented) {
                         if (useLightNavigation) lightSelectedColor else Color.WHITE
                     } else normalColor
@@ -149,7 +155,7 @@ internal class DouyinNavigationRenderer(private val context: Context) {
         if (width <= 0 || height <= 0) return
         val slotWidth = artworkSlotWidth
         val pad = 4f * density
-        val iconSize = 29f * density
+        val iconSize = if (glasmio) glasmioIconPx else 29f * density
         val labels = arrayOf("首页", "朋友", "消息", "我")
         val selectedColor = if (useLightNavigation) lightSelectedColor else Color.WHITE
         iconPaint.colorFilter = null

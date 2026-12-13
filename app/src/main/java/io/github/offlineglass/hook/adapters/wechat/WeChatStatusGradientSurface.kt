@@ -2,7 +2,10 @@ package io.github.offlineglass.hook.adapters.wechat
 
 import android.app.Activity
 import android.content.ContextWrapper
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.view.View
 import android.view.ViewGroup
@@ -14,22 +17,50 @@ import io.github.offlineglass.hook.compat.XposedHelpers
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
-/** The launcher status gradient owns window policy only while native chat is hidden. */
+/** Share transparent status-bar ownership between the launcher and reconstructed conversations. */
 internal object WeChatStatusGradientSurface {
-    private class Surface(window: Window) {
+    private class Surface(window: Window, val extendsIntoStatus: Boolean = true) {
         val window = WeakReference(window)
         val decor = WeakReference(window.decorView)
         var originalColor = window.statusBarColor
         var originalContrast = window.isStatusBarContrastEnforced
+        var statusColor = Color.TRANSPARENT
         val originalFlags = window.decorView.systemUiVisibility
-        val drawings = WeakHashMap<View, Drawable>()
+        val drawings = WeakHashMap<View, Drawing>()
         val nativePadding = WeakHashMap<View, Int>()
         val nativeClips = WeakHashMap<ViewGroup, Pair<Boolean, Boolean>>()
+        var profilePainter: WeakReference<View>? = null
+        var profileViewport: ProfileViewport? = null
+        var profileBound = false
     }
+
+    internal class ProfileViewport(branch: View) {
+        private val content = WeakReference(branch)
+        var inset = 0
+            internal set
+
+        // Padding can be changed before the wrapper consumes it in layout.
+        fun toolbarOffset(): Int = content.get()?.let { (inset - it.top).coerceIn(0, inset) } ?: 0
+    }
+    private class Drawing(host: View, val drawable: Drawable) {
+        val host = WeakReference(host)
+
+        fun remove() { host.get()?.overlay?.remove(drawable) }
+    }
+    private class ProfilePaint(val tint: ColorDrawable, var height: Int)
     private val windows = WeakHashMap<Window, Surface>()
     private val roots = WeakHashMap<View, Surface>()
     private val nativeStatusOwners = WeakHashMap<View, Surface>()
-    private val embeddedChats = WeakHashMap<Window, WeakHashMap<View, Unit>>()
+    private val conversationStatusOwners = WeakHashMap<View, Unit>()
+    private val profileStatusOwners = WeakHashMap<View, ProfilePaint>()
+    private var nativeStatusType: Class<out ViewGroup>? = null
+    private val observedChatLayouts = WeakHashMap<View, Unit>()
+    private val embeddedChats = WeakHashMap<Window, WeakHashMap<View, WeakReference<View>>>()
+    private val chatBounds = Rect()
+    private val windowBounds = Rect()
+    private val decorPosition = IntArray(2)
+    private val conversationPosition = IntArray(2)
+    private val drawingPosition = IntArray(2)
     private var writing = false
     private val layoutFlags = View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
 
@@ -38,45 +69,143 @@ internal object WeChatStatusGradientSurface {
         ?: root.resources.getIdentifier("status_bar_height", "dimen", "android").takeIf { it != 0 }
             ?.let(root.resources::getDimensionPixelSize) ?: 0
 
+    fun setConversationStatusPaint(view: View, visible: Boolean) {
+        if (visible) conversationStatusOwners.remove(view) else conversationStatusOwners[view] = Unit
+        view.invalidate()
+    }
+
+    fun conversationColors(dark: Boolean): IntArray {
+        val rgb = if (dark) 0x0018181B else 0x00FFFFFF
+        return IntArray(17) { index ->
+            val t = index / 16f
+            val alpha = (160f * (1f - t * t * (3f - 2f * t))).toInt()
+            (alpha shl 24) or rgb
+        }
+    }
+
+    fun showConversation(owner: View, gradient: Drawable) {
+        val window = windowOf(owner)?.takeIf { it.peekDecorView() === owner.rootView } ?: return
+        val decor = window.decorView
+        val height = statusHeight(decor)
+        if (height <= 0 || owner.width <= 0) return
+        decor.getLocationInWindow(decorPosition)
+        owner.getLocationInWindow(conversationPosition)
+        // The toolbar owner can start below an edge-to-edge wrapper's status
+        // inset even while the message scene already draws into that region.
+        // Mount on the nearest ancestor that contains the window's top band.
+        var host: View = owner
+        var top: Int
+        var depth = 0
+        while (true) {
+            host.getLocationInWindow(drawingPosition)
+            top = decorPosition[1] - drawingPosition[1]
+            if (top >= 0 && top + height <= host.height) break
+            if (host === decor || depth++ >= 24) return
+            host = host.parent as? View ?: return
+        }
+        // Keep the overlay aligned to the moving chat rather than filling any
+        // portion of the launcher that is still visible during a room slide.
+        val left = conversationPosition[0] - drawingPosition[0]
+        val surface = windows.getOrPut(window) { Surface(window) }
+        roots[owner] = surface
+        writing = true
+        try { applyWindow(window) } finally { writing = false }
+        draw(surface, owner, gradient, height, host, left, top)
+    }
+
+    fun showProfile(
+        window: Window,
+        header: View,
+        color: Int,
+        drawsUnderStatus: Boolean = false,
+        scrollingContent: ViewGroup? = null,
+    ): ProfileViewport? {
+        val decor = window.decorView
+        val height = statusHeight(decor)
+        if (height <= 0 || decor.width <= 0) return null
+        val surface = windows.getOrPut(window) { Surface(window, extendsIntoStatus = false) }
+        if (surface.extendsIntoStatus) return null
+        roots[decor] = surface
+        if (!surface.profileBound) {
+            surface.profileBound = true
+            val type = nativeStatusType
+            val chain = generateSequence(header.parent as? ViewGroup) { it.parent as? ViewGroup }
+                .take(24).takeWhile { it !== decor }.toList()
+            val painter = chain.firstOrNull { type?.isInstance(it) == true }
+            if (painter != null) {
+                val origin = IntArray(2)
+                painter.getLocationInWindow(origin)
+                if (origin[1] == 0) {
+                    for (ancestor in chain) {
+                        openProfileClipping(surface, ancestor)
+                        if (ancestor === painter) break
+                    }
+                    surface.profilePainter = WeakReference(painter)
+                    profileStatusOwners[painter] = ProfilePaint(ColorDrawable(color), height)
+                    if (scrollingContent != null) {
+                        openProfileViewport(surface, painter, header, scrollingContent, height)
+                    }
+                    painter.invalidate()
+                }
+            }
+        }
+        val painter = surface.profilePainter?.get()
+        val paint = painter?.let(profileStatusOwners::get)
+        surface.statusColor = if (paint != null || drawsUnderStatus) Color.TRANSPARENT else color
+        writing = true
+        try {
+            if (painter != null && surface.profileViewport != null) {
+                surface.profileViewport?.inset = surface.nativePadding[painter] ?: 0
+                if (painter.paddingTop != 0) {
+                    painter.setPadding(painter.paddingLeft, 0, painter.paddingRight, painter.paddingBottom)
+                }
+            }
+            if (window.statusBarColor != surface.statusColor) window.statusBarColor = surface.statusColor
+            if (window.isStatusBarContrastEnforced) window.isStatusBarContrastEnforced = false
+        } finally { writing = false }
+        if (paint != null) {
+            if (paint.tint.color != color || paint.height != height) {
+                paint.tint.color = color
+                paint.height = height
+                painter.invalidate()
+            }
+        } else if (!drawsUnderStatus) {
+            val tint = surface.drawings[decor]?.drawable as? ColorDrawable ?: ColorDrawable(color)
+            if (tint.color != color) tint.color = color
+            draw(surface, decor, tint, height)
+        }
+        return surface.profileViewport
+    }
+
+    private fun openProfileViewport(surface: Surface, painter: ViewGroup, header: View, scrollingContent: ViewGroup, height: Int) {
+        val padding = painter.paddingTop
+        if (padding != height) return
+        val path = generateSequence(scrollingContent) { it.parent as? ViewGroup }
+            .take(24).takeWhile { it !== painter }.toList()
+        val branch = path.lastOrNull()?.takeIf { it.parent === painter && it.top == padding } ?: return
+        // The toolbar and list must be laid out in the same inset branch.
+        if (generateSequence(header) { it.parent as? View }.take(24).none { it === branch }) return
+        path.forEach { openProfileClipping(surface, it) }
+        surface.nativePadding[painter] = padding
+        nativeStatusOwners[painter] = surface
+        surface.profileViewport = ProfileViewport(branch)
+    }
+
+    private fun openProfileClipping(surface: Surface, ancestor: ViewGroup) {
+        surface.nativeClips.putIfAbsent(ancestor, ancestor.clipChildren to ancestor.clipToPadding)
+        ancestor.clipChildren = false
+        ancestor.clipToPadding = false
+    }
+
     fun install(loader: ClassLoader) {
-        val chatHost = XposedHelpers.findClass("com.tencent.mm.ui.tools.TestTimeForChatting", loader)
-        XposedBridge.hookAllConstructors(chatHost, object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                val chat = param.thisObject as? View ?: return
-                chat.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                    private var window: WeakReference<Window>? = null
-
-                    override fun onViewAttachedToWindow(view: View) {
-                        val host = windowOf(view)?.takeIf { it.peekDecorView() === view.rootView } ?: return
-                        window = WeakReference(host)
-                        embeddedChats.getOrPut(host) { WeakHashMap() }[view] = Unit
-                        releaseForNativeChat(host, view)
-                    }
-
-                    override fun onViewDetachedFromWindow(view: View) {
-                        val host = window?.get() ?: return
-                        embeddedChats[host]?.remove(view)
-                        window = null
-                    }
-                })
-            }
-        })
-        XposedBridge.hookAllMethods(View::class.java, "setVisibility", object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                if (!chatHost.isInstance(param.thisObject)) return
-                val chat = param.thisObject as View
-                if (!chat.isAttachedToWindow || chat.visibility != View.VISIBLE) return
-                val host = windowOf(chat) ?: return
-                if (embeddedChats[host]?.containsKey(chat) == true) releaseForNativeChat(host, chat)
-            }
-        })
+        installEmbeddedChatOwnership(loader)
         val type = XposedHelpers.findClass("com.android.internal.policy.PhoneWindow", loader)
         XposedBridge.hookAllMethods(type, "setStatusBarColor", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
                 val surface = windows[param.thisObject] ?: return
                 surface.originalColor = param.args.firstOrNull() as? Int ?: return
-                param.args[0] = Color.TRANSPARENT
+                param.args[0] = surface.statusColor
             }
         })
         XposedBridge.hookAllMethods(type, "setStatusBarContrastEnforced", object : XC_MethodHook() {
@@ -87,17 +216,71 @@ internal object WeChatStatusGradientSurface {
                 param.args[0] = false
             }
         })
-        val nativeStatus = XposedHelpers.findClass("com.tencent.mm.ui.statusbar.DrawStatusBarFrameLayout", loader)
+        installNativeStatusPaint(loader)
+    }
+
+    private fun installEmbeddedChatOwnership(loader: ClassLoader) {
+        val chatLayout = runCatching {
+            Class.forName("com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout", false, loader).asSubclass(View::class.java)
+        }.getOrNull() ?: return
+        val chatHost = runCatching {
+            Class.forName("com.tencent.mm.ui.tools.TestTimeForChatting", false, loader).asSubclass(ViewGroup::class.java)
+        }.getOrNull() ?: return
+        XposedBridge.hookAllConstructors(chatLayout, object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val chat = param.thisObject as? View ?: return
+                if (observedChatLayouts.put(chat, Unit) != null) return
+                chat.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    private var window: WeakReference<Window>? = null
+
+                    override fun onViewAttachedToWindow(view: View) {
+                        var ancestor = view.parent as? View
+                        while (ancestor != null && !chatHost.isInstance(ancestor)) ancestor = ancestor.parent as? View
+                        val chatContainer = ancestor ?: return
+                        val owner = windowOf(view)?.takeIf { it.peekDecorView() === view.rootView } ?: return
+                        window = WeakReference(owner)
+                        embeddedChats.getOrPut(owner) { WeakHashMap() }[view] = WeakReference(chatContainer)
+                    }
+
+                    override fun onViewDetachedFromWindow(view: View) {
+                        window?.get()?.let { owner -> embeddedChats[owner]?.remove(view) }
+                        window = null
+                    }
+                })
+            }
+        })
+    }
+
+    private fun installNativeStatusPaint(loader: ClassLoader) {
+        val nativeStatus = runCatching {
+            Class.forName("com.tencent.mm.ui.statusbar.DrawStatusBarFrameLayout", false, loader)
+                .asSubclass(ViewGroup::class.java)
+        }.getOrNull() ?: return
+        val paint = runCatching { nativeStatus.getDeclaredMethod("dispatchDraw", android.graphics.Canvas::class.java) }
+            .getOrNull() ?: return
         // Its dispatchDraw checks this public method around its two status paint
         // passes, while always calling super.dispatchDraw for content. The native
         // setWillNotDraw override is a no-op, so setting the flag cannot do this.
         XposedBridge.hookAllMethods(nativeStatus, "willNotDraw", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (nativeStatusOwners.containsKey(param.thisObject)) param.result = true
+                if (nativeStatusOwners.containsKey(param.thisObject) ||
+                    conversationStatusOwners.containsKey(param.thisObject) ||
+                    profileStatusOwners.containsKey(param.thisObject)) param.result = true
             }
         })
         // The tiny final getter can be inlined into this verified paint caller.
-        XposedBridge.framework().deoptimize(nativeStatus.getDeclaredMethod("dispatchDraw", android.graphics.Canvas::class.java))
+        XposedBridge.framework().deoptimize(paint)
+        XposedBridge.hookMethod(paint, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val view = param.thisObject as View
+                val profile = profileStatusOwners[view] ?: return
+                // Paint behind descendants so the glass shadows can cross the
+                // status inset without changing its native padding.
+                profile.tint.setBounds(0, 0, view.width, profile.height)
+                profile.tint.draw(param.args[0] as Canvas)
+            }
+        })
+        nativeStatusType = nativeStatus
         XposedBridge.hookAllMethods(View::class.java, "setPadding", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
@@ -109,31 +292,36 @@ internal object WeChatStatusGradientSurface {
         })
     }
 
-    private fun windowOf(view: View): Window? {
+    private fun activityOf(view: View): Activity? {
         var context = view.context
         while (context is ContextWrapper && context !is Activity) {
             val base = context.baseContext
             if (base === context) return null
             context = base
         }
-        return (context as? Activity)?.window
+        return context as? Activity
     }
 
-    private fun releaseForNativeChat(window: Window, chat: View) {
-        if (!chat.isShown) return
-        val surface = windows[window] ?: return
-        surface.drawings.keys.toList().forEach(::hide)
-        // Dispatch the restored status insets before the embedded layout draws.
-        window.decorView.requestApplyInsets()
+    private fun windowOf(view: View): Window? = activityOf(view)?.window
+
+    private fun embeddedChatInWindow(window: Window): Boolean {
+        val chats = embeddedChats[window] ?: return false
+        if (chats.isEmpty() || !window.decorView.getGlobalVisibleRect(windowBounds)) return false
+        // WeChat sets the host VISIBLE before translating it offscreen to stage
+        // entry. Only a laid-out conversation with on-screen content owns status.
+        return chats.any { (chat, host) ->
+            val container = host.get() ?: return@any false
+            chat.isShown && chat.alpha > .01f && container.alpha > .01f &&
+                chat.getGlobalVisibleRect(chatBounds) && chatBounds.intersect(windowBounds) && chatBounds.width() > 1
+        }
     }
 
     fun show(container: View, gradient: Drawable, host: View) {
         val window = windowOf(container) ?: return
         // The launcher can still be shown underneath the native chat during a
         // slide transition. Its window-wide policy must yield to that chat.
-        val chat = embeddedChats[window]?.keys?.firstOrNull { it.isShown }
-        if (chat != null) {
-            releaseForNativeChat(window, chat)
+        if (embeddedChatInWindow(window)) {
+            hide(host)
             return
         }
         val decor = window.decorView
@@ -164,43 +352,70 @@ internal object WeChatStatusGradientSurface {
                 }
                 ancestor = ancestor.parent as? View
             }
-            if (window.statusBarColor != Color.TRANSPARENT) window.statusBarColor = Color.TRANSPARENT
-            if (window.isStatusBarContrastEnforced) window.isStatusBarContrastEnforced = false
-            val flags = decor.systemUiVisibility or layoutFlags
-            if (decor.systemUiVisibility != flags) decor.systemUiVisibility = flags
+            applyWindow(window)
         } finally { writing = false }
-        if (surface.drawings[host] !== gradient) {
-            surface.drawings[host]?.let(host.overlay::remove)
-            surface.drawings[host] = gradient
+        draw(surface, host, gradient, height)
+    }
+
+    private fun applyWindow(window: Window) {
+        if (window.statusBarColor != Color.TRANSPARENT) window.statusBarColor = Color.TRANSPARENT
+        if (window.isStatusBarContrastEnforced) window.isStatusBarContrastEnforced = false
+        val decor = window.decorView
+        val flags = decor.systemUiVisibility or layoutFlags
+        if (decor.systemUiVisibility != flags) decor.systemUiVisibility = flags
+    }
+
+    private fun draw(
+        surface: Surface, owner: View, gradient: Drawable, height: Int,
+        host: View = owner, left: Int = 0, top: Int = 0,
+    ) {
+        val drawing = surface.drawings[owner]
+        if (drawing == null || drawing.drawable !== gradient || drawing.host.get() !== host) {
+            drawing?.remove()
+            surface.drawings[owner] = Drawing(host, gradient)
             host.overlay.add(gradient)
         }
+        val right = left + owner.width
+        val bottom = top + height
         val bounds = gradient.bounds
-        if (bounds.left != 0 || bounds.top != 0 || bounds.right != host.width || bounds.bottom != height)
-            gradient.setBounds(0, 0, host.width, height)
+        if (bounds.left != left || bounds.top != top || bounds.right != right || bounds.bottom != bottom)
+            gradient.setBounds(left, top, right, bottom)
     }
 
     fun hide(root: View) {
         val surface = roots.remove(root) ?: return
         val window = surface.window.get()
         val decor = surface.decor.get()
-        surface.drawings.remove(root)?.let(root.overlay::remove)
+        surface.drawings.remove(root)?.remove()
+        surface.profilePainter?.get()?.let { view ->
+            profileStatusOwners.remove(view)
+            view.invalidate()
+        }
         if (surface.drawings.isNotEmpty()) return
         if (window != null) {
             windows.remove(window)
+            val activity = activityOf(root)
+            val closing = activity?.let { it.isFinishing || it.isDestroyed } == true ||
+                decor?.isAttachedToWindow != true
             writing = true
             try {
                 surface.nativePadding.forEach { (view, top) ->
                     nativeStatusOwners.remove(view)
-                    view.setPadding(view.paddingLeft, top, view.paddingRight, view.paddingBottom)
+                    if (!closing) view.setPadding(view.paddingLeft, top, view.paddingRight, view.paddingBottom)
                 }
-                surface.nativeClips.forEach { (view, flags) ->
-                    view.clipChildren = flags.first; view.clipToPadding = flags.second
+                if (!closing) {
+                    surface.nativeClips.forEach { (view, flags) ->
+                        view.clipChildren = flags.first; view.clipToPadding = flags.second
+                    }
+                    // A status color write can add a system color view to
+                    // DecorView. The closing window must finish its own teardown.
+                    window.statusBarColor = surface.originalColor
+                    window.isStatusBarContrastEnforced = surface.originalContrast
+                    if (decor != null && surface.extendsIntoStatus) decor.systemUiVisibility = (decor.systemUiVisibility and layoutFlags.inv()) or
+                        (surface.originalFlags and layoutFlags)
                 }
-                window.statusBarColor = surface.originalColor
-                window.isStatusBarContrastEnforced = surface.originalContrast
-                if (decor != null) decor.systemUiVisibility = (decor.systemUiVisibility and layoutFlags.inv()) or
-                    (surface.originalFlags and layoutFlags)
             } finally { writing = false }
+            if (!closing && surface.extendsIntoStatus) decor?.requestApplyInsets()
         }
     }
 }

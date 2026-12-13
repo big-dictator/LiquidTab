@@ -1,9 +1,9 @@
 package io.github.offlineglass.hook.adapters.jd
 
+import io.github.offlineglass.rendering.snapshotRenderNode
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.HardwareRenderer
 import android.graphics.Paint
 import android.graphics.RenderNode
 import android.os.Handler
@@ -61,10 +61,6 @@ internal class JdPagePreview(private val host: GlassHostLayout) {
             host.postDelayed(saveDisk, delay)
         }
     }
-    private val snapshot = runCatching {
-        HardwareRenderer::class.java.getDeclaredMethod("createHardwareBitmap", RenderNode::class.java,
-            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).apply { isAccessible = true }
-    }.getOrNull()
     private var transition = 0
     private var commitObserver: android.view.ViewTreeObserver? = null
     private var commitCallback: Runnable? = null
@@ -290,7 +286,7 @@ internal class JdPagePreview(private val host: GlassHostLayout) {
             captureEpoch++
             capturedEpoch = -1
         }
-        if (snapshot == null || target >= 0 || capturePending || capturedEpoch == captureEpoch ||
+        if (target >= 0 || capturePending || capturedEpoch == captureEpoch ||
             page == null || page === overlay || !host.hasWindowFocus() || !page.isShown) return
         val readyAt = eligibleAt
         if (now < readyAt || host.adapterNavigationAnimationRunning) {
@@ -344,7 +340,7 @@ internal class JdPagePreview(private val host: GlassHostLayout) {
         val handler = background()
         handler.post {
             val bitmap = runCatching {
-                snapshot?.invoke(null, frozenInput, frozenInput.width, frozenInput.height) as? Bitmap
+                snapshotRenderNode(frozenInput, frozenInput.width, frozenInput.height)
             }.getOrNull()
             host.post {
                 capturePending = false

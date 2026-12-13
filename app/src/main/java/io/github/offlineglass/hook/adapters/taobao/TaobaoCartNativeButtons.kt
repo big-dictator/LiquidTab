@@ -36,6 +36,7 @@ internal class TaobaoCartNativeButtons(context: Context, host: GlassHostLayout,
     private val host = WeakReference(host)
     fun belongsTo(value:GlassHostLayout):Boolean=host.get()===value
     private var state: State? = null
+    private val controls = io.github.offlineglass.hook.glasmio.GlasmioControls()
     private val rects = Array(2) { RectF() }
     private val paths = Array(2) { Path() }
     private val highlightPaths = Array(2) { Path() }
@@ -73,16 +74,17 @@ internal class TaobaoCartNativeButtons(context: Context, host: GlassHostLayout,
     private val sceneLocation = IntArray(2)
     private data class SceneKey(val node: RenderNode, val x: Int, val y: Int,
         val width: Int, val height: Int, val blur: Float)
+    private var sceneRevision = 0L
     private var sceneKey: SceneKey? = null
     fun onNativeContentFrame() {
-        sceneKey = null
-        recordings.fill(null)
+        // Texture pixels advance inside the retained node. Re-record only on geometry/node changes.
+        sceneRevision++
         invalidate()
     }
 
     private fun prepareScene(glass: GlassHostLayout, density: Float): Boolean {
         if (!glass.config.backdropCapture || glass.config.solidBarEnabled) return false
-        val blur = (geometry?.blur ?: 0f) * density
+        val blur = if (glass.config.glassmioEnabled) 0f else (geometry?.blur ?: 0f) * density
         if (!glass.config.liquidGlassEnabled && blur <= 0f) return false
         val root = (glass.appNavigationState as? TaobaoNavigationState)?.resolveBackdropScene(this) ?: return false
         val node = glass.retainedBackdropNodeForAdapter(root) ?: return false
@@ -169,8 +171,8 @@ internal class TaobaoCartNativeButtons(context: Context, host: GlassHostLayout,
         if (translationY != wantedY) translationY = wantedY
         getLocationInWindow(location)
         val bottom = hostLocation[1] - location[1] - globalGlassBottomGapPx(glass) / 2f
-        val left = (hostLocation[0] - location[0]).toFloat()
-        val right = left + glass.width
+        val left = (hostLocation[0] - location[0] + glass.bottomBarReferenceLeftOffset).toFloat()
+        val right = left + glass.bottomBarReferenceWidth
         val button = resources.displayMetrics.widthPixels * .28f
         val gap = resources.displayMetrics.widthPixels * .0213333f
         val blur = (glass.appNavigationState as? TaobaoNavigationState)?.cartButtonBlurRadius(glass)
@@ -202,13 +204,14 @@ internal class TaobaoCartNativeButtons(context: Context, host: GlassHostLayout,
         if (rects.any { it.width() <= 0 || it.height() <= 0 }) return
         val density = resources.displayMetrics.density
         val dark = glass.adapterContentOrSystemDark()
-        if(shadowDensity!=density||shadowDark!=dark){
+        if(!glass.config.glassmioEnabled && (shadowDensity!=density||shadowDark!=dark)){
             ambient.setShadowLayer(10f*density,0f,0f,Color.argb(if(dark)36 else 48,0,0,0))
             glow.setShadowLayer(18f*density,0f,0f,Color.argb(14,220,235,255))
             shadowDensity=density;shadowDark=dark
         }
         val sceneReady = prepareScene(glass, density)
-        for (i in rects.indices) {
+        if (!controls.draw(this, canvas, glass.config, dark, sharedBlurNode.takeIf { sceneReady },
+                0f, 0f, width, height, rects, 0xffff6600.toInt(), sceneRevision)) for (i in rects.indices) {
             val rect = rects[i]
             val path = paths[i]
             var outer = canvas.save()

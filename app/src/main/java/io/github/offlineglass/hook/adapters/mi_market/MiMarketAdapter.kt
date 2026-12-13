@@ -23,6 +23,7 @@ import io.github.offlineglass.targets.TargetSpec
 /** Xiaomi Market's native-tab binding and settings synchronization. */
 internal object MiMarketAdapter : TargetAdapter {
     override val key = "mi_market"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override val ownsNavigationFinding = true
     override val ownsNavigationDrawing = true
     override val ownsNavigationTap = true

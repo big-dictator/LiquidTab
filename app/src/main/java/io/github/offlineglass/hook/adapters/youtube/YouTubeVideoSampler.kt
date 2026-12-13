@@ -43,8 +43,11 @@ internal class YouTubeVideoSampler {
     private var inFlight = false
     private var epoch = 0
     private var captureApi: CaptureApi? = null
-    private var captureListener: Any? = null
-    private var layerCaptureFailed = false
+    @Volatile private var captureListener: Any? = null
+    private var retryAt = 0L
+    private var shortsOwner: ViewGroup? = null
+    private val decoderGroups = ArrayDeque<ViewGroup>()
+    private var sourceControl: SurfaceControl? = null
     private var loggedFailure = false
     private val retired = ArrayDeque<List<AppVideoBackdrop>>()
     private var pendingFrames: MutableList<AppVideoBackdrop>? = null
@@ -71,29 +74,45 @@ internal class YouTubeVideoSampler {
         return best
     }
 
-    fun request(host: GlassHostLayout, allowed: Boolean) {
+    fun request(host: GlassHostLayout, allowed: Boolean, player: ViewGroup?) {
         if (!allowed || !host.isAttachedToWindow) {
-            clear()
+            if (currentHost != null || source != null) clear()
             return
         }
         currentHost = host
         val now = SystemClock.uptimeMillis()
-        if (now - lastScan >= 250L || (source != null && source?.isShown != true)) {
+        val old = source
+        val replaced = old is SurfaceView && old.surfaceControl !== sourceControl
+        val probe = player !== shortsOwner || replaced || now - lastScan >= 250L ||
+            (old != null && !ready(old))
+        if (probe) {
             lastScan = now
-            val next = findVideo(host.rootView, host)
-            if (next !== source) {
+            val next = if (player == null) findVideo(host.rootView, host) else findShortsVideo(player)
+            if (next !== old || replaced || player !== shortsOwner) {
                 clear()
                 currentHost = host
+                shortsOwner = player
                 source = next
-                layerCaptureFailed = false
+                sourceControl = (next as? SurfaceView)?.surfaceControl
             }
         }
-        val video = source ?: return
+        val video = source
+        if (video == null) {
+            if (player != null && probe && host.isShown && host.hasWindowFocus()) {
+                main.removeCallbacks(wakeup)
+                main.postDelayed(wakeup, 250L)
+            }
+            return
+        }
+        if (now < retryAt) return
         hasVideo = true
         if (inFlight && now - copyStarted > 500L) {
             generation++
             inFlight = false
             cancelPendingFrames()
+            captureListener = null
+            deferRetry(host)
+            return
         }
         if (host.alpha <= 0.001f || !host.isShown || !host.hasWindowFocus()) {
             main.removeCallbacks(wakeup)
@@ -116,7 +135,16 @@ internal class YouTubeVideoSampler {
         val width = video.width
         val height = video.height
         if (width <= 0 || height <= 0) return
-        val regions = ArrayList<YouTubeCaptureRegions.Region>(6)
+        if (player != null) {
+            // Aspect-fit Shorts can end above the bar. Align the last visible
+            // band with the bar, without translating or scaling the player.
+            host.getLocationInWindow(panelPosition)
+            val gap = panelPosition[1] + host.height - (location[1] + height)
+            if (gap > 0 && height >= host.height && location[1] + height >= host.rootView.height / 2) {
+                location[1] += gap
+            }
+        }
+        val regions = ArrayList<YouTubeCaptureRegions.Region>(1)
         fun include(panel: GlassHostLayout) {
             val position = panelPosition.also(panel::getLocationInWindow)
             val density = panel.resources.displayMetrics.density
@@ -149,7 +177,6 @@ internal class YouTubeVideoSampler {
             return
         }
         val surface = video as? SurfaceView ?: return
-        if (!surface.holder.surface.isValid) return
         inFlight = true
         captureRegions(host, surface, ticket, location, width, height,
             YouTubeCaptureRegions.plan(regions).map { Rect(it.left, it.top, it.right, it.bottom) })
@@ -177,14 +204,7 @@ internal class YouTubeVideoSampler {
                     next(index + 1)
                 }
             }
-            if (!layerCaptureFailed && Build.VERSION.SDK_INT >= 29) {
-                captureLayer(video, ticket, crop) { frame ->
-                    if (frame == null && ticket == generation) {
-                        layerCaptureFailed = true
-                        result(null)
-                    } else result(frame)
-                }
-            } else result(null)
+            captureLayer(video, ticket, crop, result)
         }
         // At most two sequential regions, one batch in flight. Publish both
         // together so top and bottom never consume partially replaced input.
@@ -196,7 +216,7 @@ internal class YouTubeVideoSampler {
         // own compositor layer, restricted to this process, as in the proven
         // Douyin path. Do not sample the window or duplicate its SurfaceView hole.
         val control = runCatching { video.surfaceControl }.getOrNull()
-        if (control?.isValid != true) {
+        if (control?.isValid != true || control !== sourceControl) {
             result(null)
             return
         }
@@ -221,10 +241,9 @@ internal class YouTubeVideoSampler {
                 }
                 val builder = HiddenApiBypass.newInstance(api.builder, control)
                 HiddenApiBypass.invoke(api.baseBuilder, builder, "setSourceCrop", crop)
-                HiddenApiBypass.invoke(api.baseBuilder, builder, "setFrameScale", 1f)
                 HiddenApiBypass.invoke(api.baseBuilder, builder, "setUid", android.os.Process.myUid().toLong())
                 val args = HiddenApiBypass.invoke(api.builder, builder, "build")
-                val consumer = ObjIntConsumer<Any> { capture, status ->
+                val consumer = ObjIntConsumer<Any?> { capture, status ->
                     val frame = if (status == 0 && capture != null) runCatching {
                         // The Android 17 internal result is a buffer wrapper;
                         // use the same conversion as the validated decoder path.
@@ -242,6 +261,7 @@ internal class YouTubeVideoSampler {
                     deliver(frame)
                 }
                 val listener = HiddenApiBypass.newInstance(api.listener, consumer)
+                if (ticket != generation) return@post
                 captureListener = listener
                 val status = HiddenApiBypass.invoke(api.capture, null, "captureLayers", args, listener) as Int
                 if (status != 0) deliver(null)
@@ -253,7 +273,12 @@ internal class YouTubeVideoSampler {
 
     private fun complete(host: GlassHostLayout, video: View, ticket: Int, frames: List<AppVideoBackdrop>?) {
         if (ticket == generation) pendingFrames = null
-        if (ticket != generation || source !== video || !host.isAttachedToWindow || !video.isShown) {
+        if (ticket != generation || source !== video || !host.isAttachedToWindow ||
+            !ready(video) || (video is SurfaceView && video.surfaceControl !== sourceControl)) {
+            if (ticket == generation) {
+                invalidatePage()
+                host.postInvalidateOnAnimation()
+            }
             frames?.forEach { it.bitmap.recycle() }
             return
         }
@@ -264,16 +289,65 @@ internal class YouTubeVideoSampler {
                 loggedFailure = true
                 XposedBridge.log("[OfflineGlass][YouTubeVideo] decoder layer unavailable")
             }
-            main.removeCallbacks(wakeup)
-            main.postDelayed(wakeup, 250L)
+            deferRetry(host)
             return
         }
+        retryAt = 0L
         retireSnapshot()
         lastCopyDuration = (SystemClock.uptimeMillis() - copyStarted).coerceIn(0L, 500L)
         main.removeCallbacks(wakeup)
         val nextEpoch = ++epoch
         snapshots = frames.map { it.copy(epoch = nextEpoch) }
         host.postInvalidateOnAnimation()
+    }
+
+    private fun deferRetry(host: GlassHostLayout) {
+        // A reused player can briefly lose its layer between two Shorts.
+        // Back off even if the surrounding page keeps drawing at display rate.
+        retryAt = SystemClock.uptimeMillis() + 250L
+        if (snapshots.isNotEmpty()) {
+            retireSnapshot()
+            host.postInvalidateOnAnimation()
+        }
+        main.removeCallbacks(wakeup)
+        main.postDelayed(wakeup, 250L)
+    }
+
+    private fun ready(view: View): Boolean = view.isAttachedToWindow && view.isShown &&
+        view.alpha > .001f && view.width > 0 && view.height > 0 && when (view) {
+            is SurfaceView -> view.surfaceControl?.isValid == true
+            is TextureView -> view.isAvailable
+            else -> false
+        }
+
+    private fun findShortsVideo(player: ViewGroup): View? {
+        // Playback creates its own decoder wrappers. The XML video_view is
+        // for the editor. Only walk the verified watch player's visible branch.
+        if (!player.isShown || player.alpha <= .001f || player.width <= 0 || player.height <= 0) return null
+        var output: View? = null
+        var remaining = 128
+        decoderGroups.add(player)
+        try {
+            while (decoderGroups.isNotEmpty()) {
+                val group = decoderGroups.removeFirst()
+                for (slot in 0 until group.childCount) {
+                    if (--remaining < 0) return null
+                    val child = group.getChildAt(slot)
+                    if (child.visibility != View.VISIBLE || child.alpha <= .001f ||
+                        child is AdapterOwnedOverlay || child is GlassHostLayout) continue
+                    if (child is ViewGroup) {
+                        decoderGroups.add(child)
+                    } else if ((child is SurfaceView || child is TextureView) && ready(child) &&
+                        child.width >= player.width / 2 && child.height >= player.height / 5) {
+                        if (output != null) return null
+                        output = child
+                    }
+                }
+            }
+            return output
+        } finally {
+            decoderGroups.clear()
+        }
     }
 
     private fun findVideo(root: View, host: View): View? {
@@ -313,7 +387,7 @@ internal class YouTubeVideoSampler {
         }
         for (view in candidates) {
             val size = view.width.toLong() * view.height
-            if (view !in owned && size > 0 && view.getGlobalVisibleRect(bounds)) {
+            if (view !in owned && ready(view) && view.getGlobalVisibleRect(bounds)) {
                 // Source choice is about pixels under the glass, not which
                 // decoder happens to have the largest off-screen View.
                 val covered = panels.sumOf { panel ->
@@ -352,6 +426,9 @@ internal class YouTubeVideoSampler {
         cancelPendingFrames()
         inFlight = false
         source = null
+        shortsOwner = null
+        sourceControl = null
+        retryAt = 0L
         hasVideo = false
         captureListener = null
         retireSnapshot()

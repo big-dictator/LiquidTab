@@ -26,6 +26,7 @@ internal object TaobaoAdapter : TargetAdapter {
     }
 
     override val key = "taobao"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override fun isNavigationEntryDisabled(index: Int, slots: Int): Boolean = slots == 5 && index == 1
     override val trackSourceDrawableIdentity = true
     override val trackSourceImageBackgroundIdentity = true

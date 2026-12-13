@@ -1,6 +1,12 @@
 package io.github.offlineglass.hook.adapters.xhs
 
 import android.os.SystemClock
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.widget.ImageView
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import android.view.View
 import android.view.ViewGroup
 
@@ -97,6 +103,76 @@ internal class XhsBottomTabs {
 
     internal class Binding(val bar: ViewGroup, private val cells: Array<View?>) {
         private val childCount = bar.childCount
+        private val icons = arrayOfNulls<Icon>(5)
+        private val nextIconLookup = LongArray(5)
+        private var images: Map<Int, ImageBitmap> = emptyMap()
+
+        fun artwork(): Map<Int, ImageBitmap> {
+            var next: MutableMap<Int, ImageBitmap>? = null
+            val now = SystemClock.uptimeMillis()
+            for (index in pageIndices) {
+                val cell = cells[index] ?: continue
+                val cached = icons[index]?.takeIf { it.view.isAttachedToWindow && it.view.drawable != null }
+                val icon = cached ?: if (now >= nextIconLookup[index]) {
+                    nextIconLookup[index] = now + 250L
+                    imageInCell(cell)?.let(::Icon).also { icons[index] = it }
+                } else null
+                val bitmap = icon?.bitmap()
+                if (bitmap !== images[index]) {
+                    val changed = next ?: images.toMutableMap().also { next = it }
+                    if (bitmap == null) changed.remove(index) else changed[index] = bitmap
+                }
+            }
+            next?.let { images = it }
+            return images
+        }
+
+        private fun imageInCell(cell: View): ImageView? {
+            val queue = ArrayDeque<View>()
+            queue.add(cell)
+            var candidate: ImageView? = null
+            repeat(18) {
+                val view = queue.removeFirstOrNull() ?: return candidate
+                if (view.visibility != View.VISIBLE) return@repeat
+                if (view is ImageView && view.drawable != null &&
+                    view.width > 0 && view.height > 0 &&
+                    view.width <= cell.width && view.height <= cell.height) {
+                    if (candidate != null) return null
+                    candidate = view
+                }
+                if (view is ViewGroup) for (i in 0 until view.childCount) queue.add(view.getChildAt(i))
+            }
+            return null
+        }
+
+        private class Icon(val view: ImageView) {
+            private var source: Drawable? = null
+            private var state = IntArray(0)
+            private var image: ImageBitmap? = null
+
+            fun bitmap(): ImageBitmap? {
+                val drawable = view.drawable ?: return null
+                if (source === drawable && state.contentEquals(drawable.state)) return image
+                source = drawable
+                state = drawable.state.copyOf()
+                val copy = drawable.constantState?.newDrawable(view.resources)?.mutate()
+                if (copy == null) {
+                    image = null
+                    return null
+                }
+                copy.state = state
+                copy.level = drawable.level
+                val width = drawable.intrinsicWidth.coerceIn(1, 256)
+                val height = drawable.intrinsicHeight.coerceIn(1, 256)
+                image = runCatching {
+                    Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
+                        copy.setBounds(0, 0, width, height)
+                        copy.draw(Canvas(bitmap))
+                    }.asImageBitmap()
+                }.getOrNull()
+                return image
+            }
+        }
 
         fun isValid(): Boolean = bar.isAttachedToWindow && bar.childCount == childCount &&
             cells.all { it == null || it.parent === bar }
@@ -117,6 +193,7 @@ internal class XhsBottomTabs {
     companion object {
         const val STORE = 1
         private const val PUBLISH = 2
+        private val pageIndices = intArrayOf(0, 1, 3, 4)
         private const val HOME_TAB_BAR = "com.xingin.xhs.homepage.tabbar.TabBarView"
         private const val HOME_TAB_CELL = "com.xingin.xhs.homepage.tabbar.TabView"
         private val getters = arrayOf("getIndexHome", "getIndexStore", "getIndexPost", "getIndexMessage", "getIndexMe")

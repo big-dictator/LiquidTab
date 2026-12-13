@@ -2,6 +2,7 @@ package io.github.offlineglass.hook.adapters.chatgpt
 
 import io.github.offlineglass.rendering.setFloatUniformExact
 
+import androidx.compose.ui.graphics.asComposePath
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.BlendMode
@@ -26,6 +27,8 @@ import kotlin.math.min
 /** Consumer-only display list. Its children are native Haze source layers, never the View root. */
 internal class ChatGptNativeMaterial(private val anchor: View, private val surface: ChatGptSurface) {
     private val inputContour = surface == ChatGptSurface.COMPOSER || surface == ChatGptSurface.SEARCH
+    private val control = io.github.offlineglass.hook.glasmio.GlasmioControls()
+    private var glassShape: androidx.compose.ui.graphics.Shape? = null
     private val sample = RenderNode("LiquidTab-ChatGPT-$surface")
     private val lens: RuntimeShader? = runCatching {
         PostureGlass.shader(if (inputContour)
@@ -108,12 +111,21 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
             if (surface == ChatGptSurface.SIDEBAR || kotlin.math.abs(shape.width - shape.height) <= 3f || corner <= 0f)
                 continuous.set(shape.path)
             else contour.path(continuous, shape.width, shape.height, corner)
+            // Snapshot per geometry so retained Compose outlines never alias a mutable path.
+            val outline = androidx.compose.ui.graphics.Outline.Generic(Path(continuous).asComposePath())
+            glassShape = object : androidx.compose.ui.graphics.Shape {
+                override fun createOutline(size: androidx.compose.ui.geometry.Size,
+                    layoutDirection: androidx.compose.ui.unit.LayoutDirection,
+                    density: androidx.compose.ui.unit.Density) = outline
+            }
             if (inputContour) {
                 outsideComposer.set(continuous)
                 outsideComposer.toggleInverseFillType()
             }
         }
         if (inputContour || surface == ChatGptSurface.POPUP) shape.contentClip = continuous
+        val useGlasmio = config.glassmioEnabled && config.liquidGlassEnabled && !config.solidBarEnabled
+        if (!useGlasmio) control.release()
         if (config.solidBarEnabled) {
             if (recordingKey != null || sample.hasDisplayList()) suspendRendering()
             PostureGlass.track(anchor, false)
@@ -124,7 +136,7 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         }
         val radius = config.blurRadius * density
         val pad = ceil(NativeBackdropBlur.padding(radius, 24f * density * config.refractionPaddingScale)).toInt()
-        val renderScale = if (inputContour) .75f else 1f
+        val renderScale = if (inputContour && !useGlasmio) .75f else 1f
         val width = ceil((shape.width+2*pad)*renderScale).toInt()
         val height = ceil((shape.height+2*pad)*renderScale).toInt()
         val producerKey = ChatGptHazeBackdrop.recordingKey(consumer, inputContour)
@@ -132,7 +144,7 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
             independentShadow.hide()
             return false
         }
-        if (producerKey != recordingKey ||
+        if (producerKey != recordingKey || sample.width != width || sample.height != height ||
             recordedWidth != shape.width || recordedHeight != shape.height || recordedPad != pad || !sample.hasDisplayList()) {
             sample.setPosition(0, 0, width, height)
             val recording = sample.beginRecording(width, height)
@@ -152,6 +164,22 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         if (count == 0) {
             independentShadow.hide()
             return false
+        }
+        val dark = anchor.resources.configuration.uiMode and 0x30 == 0x20
+
+        if ((!dark || surface == ChatGptSurface.ACTIONS) && ChatGptBindings.exteriorShadow) {
+            runCatching { independentShadow.update(anchor,consumer,continuous,shape.width,shape.height,density,key,glow = dark) }
+                .onFailure {
+                    independentShadow.hide()
+                    ChatGptDiagnostics.report(anchor.context, "exteriorShadowFailure.$surface", it.toString())
+                }
+        } else independentShadow.hide()
+        if (useGlasmio) {
+            PostureGlass.track(anchor, false)
+            sample.setRenderEffect(null)
+            appliedRadius = Float.NaN
+            return control.draw(anchor, canvas, config, dark, sample, -pad.toFloat(), -pad.toFloat(),
+                ceil(shape.width).toInt(), ceil(shape.height).toInt(), signature = producerKey, contour = glassShape)
         }
         if (key != effectKey || radius != appliedRadius || pad != appliedPad || config.liquidGlassEnabled != appliedLiquid ||
             appliedRefraction != config.refractionStrength) {
@@ -186,15 +214,6 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         }
         lens?.let { PostureGlass.sync(it, anchor, config.liquidGlassEnabled && config.postureEffectsEnabled, config.liquidViscosity,
             config.flowHorizontalStrength, config.flowVerticalStrength) }
-        val dark = anchor.resources.configuration.uiMode and 0x30 == 0x20
-
-        if ((!dark || surface == ChatGptSurface.ACTIONS) && ChatGptBindings.exteriorShadow) {
-            runCatching { independentShadow.update(anchor,consumer,continuous,shape.width,shape.height,density,key,glow = dark) }
-                .onFailure {
-                    independentShadow.hide()
-                    ChatGptDiagnostics.report(anchor.context, "exteriorShadowFailure.$surface", it.toString())
-                }
-        } else independentShadow.hide()
         val base = if (dark) Color.rgb(32, 32, 34) else Color.WHITE
         val alpha = ((if (dark) config.darkAlpha else config.lightAlpha) * 255).toInt().coerceIn(0, 255)
         val tint = (base and 0x00ffffff) or (alpha shl 24)
@@ -278,6 +297,7 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
 
     fun syncShadowPosition() { independentShadow.syncPosition() }
     fun suspendRendering() {
+        control.release()
         independentShadow.close()
 
         sample.discardDisplayList()

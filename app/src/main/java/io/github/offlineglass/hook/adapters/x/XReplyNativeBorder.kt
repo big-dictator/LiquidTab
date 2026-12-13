@@ -15,12 +15,19 @@ internal object XReplyNativeBorder {
         val surface=requireNotNull(bindings.methods["replyBorderScope"])
         val factory=requireNotNull(bindings.methods["replyBorderFactory"])
         val shapeType=factory.parameterTypes[3]
-        val shapeIndex=surface.parameterTypes.indices.single { shapeType.isAssignableFrom(surface.parameterTypes[it]) }
+        val shapeIndices=surface.parameterTypes.indices.filter { shapeType.isAssignableFrom(surface.parameterTypes[it]) }
+        require(shapeIndices.size<=1)
+        val shapeIndex=shapeIndices.singleOrNull()
+        val shapeField=bindings.fields["replyBorderShape"]?.takeIf { shapeType.isAssignableFrom(it.type) }
+        require(shapeIndex!=null || shapeField!=null) { "reply border shape ownership missing" }
         require(factory.returnType==factory.parameterTypes[0])
         data class Scope(val parameter: XC_MethodHook.MethodHookParam,val shape: Any?)
         val stack=ThreadLocal.withInitial { ArrayDeque<Scope>() }
         hook(surface,object: XC_MethodHook() {
-            override fun beforeHookedMethod(p: MethodHookParam) { stack.get()?.addLast(Scope(p,p.args[shapeIndex])) }
+            override fun beforeHookedMethod(p: MethodHookParam) {
+                val shape=if(shapeIndex!=null) p.args[shapeIndex] else shapeField?.get(null)
+                stack.get()?.addLast(Scope(p,shape))
+            }
             override fun afterHookedMethod(p: MethodHookParam) {
                 val scopes=stack.get() ?: return
                 if(scopes.lastOrNull()?.parameter===p) scopes.removeLast()

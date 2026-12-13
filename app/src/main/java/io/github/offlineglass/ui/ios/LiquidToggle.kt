@@ -52,6 +52,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.shadow.Shadow
 import io.github.offlineglass.ui.LocalIosDark
+import io.github.offlineglass.ui.LocalIosAccentColor
 import io.github.offlineglass.ui.LocalIosCardBackdrop
 import io.github.offlineglass.ui.LocalIosCaptureState
 import io.github.offlineglass.ui.excludeIosGlassFromCapture
@@ -67,7 +68,7 @@ fun LiquidToggle(
     val currentOnSelect by rememberUpdatedState(onSelect)
     val capture = LocalIosCaptureState.current
     val isLightTheme = !LocalIosDark.current
-    val accentColor =
+    val accentColor = LocalIosAccentColor.current ?:
         if (isLightTheme) Color(0xFF34C759)
         else Color(0xFF30D158)
     val trackColor =

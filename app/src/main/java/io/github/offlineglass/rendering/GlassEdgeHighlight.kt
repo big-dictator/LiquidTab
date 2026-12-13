@@ -47,12 +47,12 @@ internal object GlassEdgeHighlight {
         ((if (dark) alpha.toFloat() else alpha * LIGHT_THEME_OPACITY / 255f) *
             (1f - transparency) + .5f).toInt()
     private val widths = floatArrayOf(4.5f, 3.3f, 2.3f, 1.3f)
-    private class EdgeState(val animated: AnimatedPanelEdgeFalloff? = null) {
+    private class EdgeState(val animated: AnimatedPanelEdgeFalloff? = null, val boundedStroke: Boolean = false) {
         val mask = ContinuousEdgeFalloff()
         val bounds = RectF()
         val local = Path()
         var dark: Boolean? = null
-        var tintAlpha = -1
+        var tintColor = 0
         var measuredGeneration = -1
         var geometry = 0
     }
@@ -69,8 +69,8 @@ internal object GlassEdgeHighlight {
         return effect
     }
 
-    fun animatedPanelShader(): RuntimeShader = RuntimeShader(animatedPanelSource).also { shader ->
-        synchronized(continuousStates) { continuousStates[shader] = EdgeState(AnimatedPanelEdgeFalloff()) }
+    fun animatedPanelShader(boundedStroke: Boolean = false): RuntimeShader = RuntimeShader(animatedPanelSource).also { shader ->
+        synchronized(continuousStates) { continuousStates[shader] = EdgeState(AnimatedPanelEdgeFalloff(), boundedStroke) }
     }
 
     internal fun animatedPanelReferenceShader(): RuntimeShader =
@@ -83,7 +83,8 @@ internal object GlassEdgeHighlight {
 
     /** One draw for the light. The caller still owns the black outline. */
     fun drawContinuousLight(canvas: Canvas, edge: Path, paint: Paint, shader: RuntimeShader,
-        reach: Float, dark: Boolean, transparency: Float = this.transparency, circle: Boolean = false): Boolean {
+        reach: Float, dark: Boolean, transparency: Float = this.transparency, circle: Boolean = false,
+        darkTint: Int? = null): Boolean {
         val state = synchronized(continuousStates) { continuousStates[shader] } ?: return false
         if (edge.isEmpty || reach <= 0f) return false
         val tintAlpha = opacity(dark, transparency)
@@ -100,24 +101,31 @@ internal object GlassEdgeHighlight {
             }
             state.mask.bind(shader, state.local, state.bounds.width(), state.bounds.height(), state.geometry, reach)
         }
-        if (state.dark != dark || state.tintAlpha != tintAlpha) {
-            shader.setColorUniform("edgeTint", if (dark) Color.argb(tintAlpha, 210, 210, 210)
-                else Color.argb(tintAlpha, 255, 255, 255))
+        val tintRgb = if (dark) (darkTint ?: 0xFFD2D2D2.toInt()) else Color.WHITE
+        val tintColor = (tintRgb and 0x00FFFFFF) or (tintAlpha shl 24)
+        if (state.dark != dark || state.tintColor != tintColor) {
+            shader.setColorUniform("edgeTint", tintColor)
             shader.setFloatUniform("whiteLight", if (dark) 0f else 1f)
             state.dark = dark
-            state.tintAlpha = tintAlpha
+            state.tintColor = tintColor
         }
         val oldStyle = paint.style
+        val oldWidth = paint.strokeWidth
         try {
-            paint.style = Paint.Style.FILL
+            // The animated distance shader is transparent beyond reach. Draw
+            // only that band on large volume controls; the caller clips its outside.
+            if (state.boundedStroke) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = (reach + 2f) * 2f
+            } else paint.style = Paint.Style.FILL
             canvas.drawPath(edge, paint)
-        } finally { paint.style = oldStyle }
+        } finally { paint.style = oldStyle; paint.strokeWidth = oldWidth }
         return true
     }
 
     fun draw(canvas: Canvas, edge: Path, paint: Paint, shader: RuntimeShader, density: Float, dark: Boolean,
         lightEnabled: Boolean, transparency: Float = this.transparency, blackOutline: Boolean = true,
-        outlineProgress: Float = 1f, outlineStrokeDp: Float = BLACK_HAIRLINE_STROKE_DP) {
+        outlineProgress: Float = 1f, outlineStrokeDp: Float = BLACK_HAIRLINE_STROKE_DP, parentClips: Boolean = false) {
         if (!canvas.isHardwareAccelerated || edge.isEmpty) return
         val save = canvas.save()
         val originalWidth = paint.strokeWidth
@@ -126,7 +134,7 @@ internal object GlassEdgeHighlight {
         val originalBlend = paint.blendMode
         val originalStyle = paint.style
         try {
-            canvas.clipPath(edge)
+            if (!parentClips) canvas.clipPath(edge)
             paint.style = Paint.Style.STROKE
             if (lightEnabled) {
                 paint.shader = shader
@@ -156,9 +164,11 @@ internal object GlassEdgeHighlight {
 }
 
 /** For independent surfaces that previously had a flat contour stroke. */
-internal class NativeGlassEdge {
+internal class NativeGlassEdge(private val animatedContour: Boolean = false) {
     private val effect by lazy(LazyThreadSafetyMode.NONE) {
-        runCatching { GlassEdgeHighlight.shader() }.getOrNull()?.apply {
+        runCatching {
+            if (animatedContour) GlassEdgeHighlight.animatedPanelShader(boundedStroke = true) else GlassEdgeHighlight.shader()
+        }.getOrNull()?.apply {
             setColorUniform("strokeColor", Color.WHITE)
             setFloatUniform("strokeAlphaMul", .12f)
             setFloatUniform("lightDir1", -.7071068f, -.7071068f, -.05f)
@@ -172,7 +182,8 @@ internal class NativeGlassEdge {
     private val origin = Matrix()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    fun draw(canvas: Canvas, path: Path, density: Float, dark: Boolean, alpha: Float, width: Float = 1f) {
+    fun draw(canvas: Canvas, path: Path, density: Float, dark: Boolean, alpha: Float, width: Float = 1f,
+        parentClips: Boolean = false) {
         if (!canvas.isHardwareAccelerated || path.isEmpty) return
         val shader = effect ?: return
         path.computeBounds(bounds, true)
@@ -182,6 +193,6 @@ internal class NativeGlassEdge {
         shader.setFloatUniform("halfView", bounds.width() * .5f, bounds.height() * .5f)
         shader.setFloatUniform("highlightAlpha", alpha.coerceAtMost(1f))
         paint.strokeWidth = density * width
-        GlassEdgeHighlight.draw(canvas, path, paint, shader, density, dark, alpha > 0f)
+        GlassEdgeHighlight.draw(canvas, path, paint, shader, density, dark, alpha > 0f, parentClips = parentClips)
     }
 }

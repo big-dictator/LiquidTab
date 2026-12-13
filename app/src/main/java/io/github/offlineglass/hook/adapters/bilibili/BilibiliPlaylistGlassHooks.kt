@@ -263,6 +263,7 @@ internal object BilibiliPlaylistGlassHooks {
         var source = pager
         private val node = RenderNode("Bili-playlist-glass")
         private val ambient = RenderNode("Bili-playlist-shadow")
+        private val glasmio = io.github.offlineglass.hook.glasmio.GlasmioControls()
         private val lens = PostureGlass.shader(GlassHostLayout.ROUNDED_RECT_REFRACTION_SHADER)
         private val path = Path(); private val rect = RectF(); private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private val glassEdge = io.github.offlineglass.rendering.NativeGlassEdge()
@@ -287,6 +288,30 @@ internal object BilibiliPlaylistGlassHooks {
             val config = this.config
             val w = bounds.width(); val h = bounds.height(); val dp = host.resources.displayMetrics.density
             val dark = host.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            if (config.glassmioEnabled && config.liquidGlassEnabled && !config.solidBarEnabled) {
+                if (ambient.hasDisplayList()) {
+                    ambient.discardDisplayList()
+                    invalidateShadow()
+                }
+                PostureGlass.track(host, false)
+                if (key.isNotEmpty()) {
+                    node.setRenderEffect(null)
+                    key = ""
+                }
+                node.setPosition(0, 0, w, h)
+                val frame = node.beginRecording()
+                try {
+                    matrix.reset(); inverse.reset()
+                    source.transformMatrixToGlobal(matrix)
+                    host.transformMatrixToGlobal(inverse)
+                    if (inverse.invert(inverse)) {
+                        matrix.postConcat(inverse)
+                        frame.concat(matrix)
+                        source.draw(frame)
+                    }
+                } finally { node.endRecording() }
+                if (glasmio.draw(host, canvas, config, dark, node, 0f, 0f, w, h)) return
+            } else glasmio.release()
             val radius = h / 2f; val pad = NativeBackdropBlur.padding(minOf(config.blurRadius, 8f) * dp, 28f * dp * config.refractionPaddingScale).toInt()
             val width = w + 2 * pad; val height = h + 2 * pad
             rect.set(0f, 0f, w.toFloat(), h.toFloat()); path.setBottomBarSquircle(rect, radius, -1f)
@@ -317,10 +342,12 @@ internal object BilibiliPlaylistGlassHooks {
                 val blur = NativeBackdropBlur.effect(minOf(config.blurRadius, 8f) * dp)
                 node.setRenderEffect(if (config.liquidGlassEnabled && !config.solidBarEnabled)
                     RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(lens, "content"), blur) else blur)
-                ambient.setPosition(-pad, -pad, w + pad, h + pad)
-                val shade = ambient.beginRecording(); shade.translate(pad.toFloat(), pad.toFloat())
-                paint.color = if (dark) 0x20FFFFFF else 0x38000000; paint.style = Paint.Style.FILL; shade.drawPath(path, paint); ambient.endRecording()
-                ambient.setRenderEffect(RenderEffect.createBlurEffect(8f * dp, 8f * dp, Shader.TileMode.DECAL))
+                if (config.glassmioEnabled) ambient.discardDisplayList() else {
+                    ambient.setPosition(-pad, -pad, w + pad, h + pad)
+                    val shade = ambient.beginRecording(); shade.translate(pad.toFloat(), pad.toFloat())
+                    paint.color = if (dark) 0x20FFFFFF else 0x38000000; paint.style = Paint.Style.FILL; shade.drawPath(path, paint); ambient.endRecording()
+                    ambient.setRenderEffect(RenderEffect.createBlurEffect(8f * dp, 8f * dp, Shader.TileMode.DECAL))
+                }
                 invalidateShadow()
             }
             if (!config.solidBarEnabled) {
@@ -341,7 +368,7 @@ internal object BilibiliPlaylistGlassHooks {
             if (config.liquidGlassEnabled && flash > 0f) { paint.color = Color.argb((flash * 65).toInt(), 255, 255, 255); canvas.drawPath(path, paint) }
         }
         fun shadow(canvas: Canvas, root: View) {
-            if (!host.isShown || !ambient.hasDisplayList()) return
+            if (config.glassmioEnabled || !host.isShown || !ambient.hasDisplayList()) return
             matrix.reset(); inverse.reset(); host.transformMatrixToGlobal(matrix); root.transformMatrixToGlobal(inverse)
             if (!inverse.invert(inverse)) return
             matrix.postConcat(inverse)
@@ -365,7 +392,7 @@ internal object BilibiliPlaylistGlassHooks {
                 start()
             }
         }
-        fun release() { animation?.cancel(); host.scaleX = 1f; host.scaleY = 1f; PostureGlass.track(host, false); node.discardDisplayList(); ambient.discardDisplayList() }
+        fun release() { glasmio.release(); animation?.cancel(); host.scaleX = 1f; host.scaleY = 1f; PostureGlass.track(host, false); node.discardDisplayList(); ambient.discardDisplayList() }
         override fun setAlpha(alpha: Int) = Unit
         override fun setColorFilter(filter: ColorFilter?) = Unit
         @Deprecated("Deprecated") override fun getOpacity() = PixelFormat.TRANSLUCENT

@@ -54,7 +54,21 @@ internal class DouyinVideoSampler(
     private var currentHost: View? = null
     private var pageAllowed = false
     private var blocked = false
-    private val captureWakeup = Runnable { requestCurrent() }
+    private var wakeupPending = false
+    private val captureWakeup = Runnable {
+        wakeupPending = false
+        requestCurrent()
+    }
+
+    private fun cancelWakeup() {
+        if (!wakeupPending) return
+        mainHandler.removeCallbacks(captureWakeup)
+        wakeupPending = false
+    }
+
+    private fun scheduleWakeup(delay: Long) {
+        if (!wakeupPending) wakeupPending = mainHandler.postDelayed(captureWakeup, delay)
+    }
     private var captureGeneration = 0L
     private var nativeTextureActive = false
     private var lastFrameGeometryLog = 0L
@@ -338,7 +352,7 @@ internal class DouyinVideoSampler(
                 backdrop = null
                 douyinVideoDiag("path=native-texture GPU scene; capture suspended")
             }
-            mainHandler.removeCallbacks(captureWakeup)
+            cancelWakeup()
             return
         }
         if (nativeTextureActive) {
@@ -375,11 +389,10 @@ internal class DouyinVideoSampler(
 
         val remaining = DOUYIN_VIDEO_COPY_INTERVAL_MS - (now - lastDouyinVideoCopy)
         if (remaining > 0L) {
-            mainHandler.removeCallbacks(captureWakeup)
-            mainHandler.postDelayed(captureWakeup, remaining)
+            scheduleWakeup(remaining)
             return
         }
-        mainHandler.removeCallbacks(captureWakeup)
+        cancelWakeup()
 
         lastDouyinVideoCopy = now
 
@@ -574,7 +587,7 @@ internal class DouyinVideoSampler(
                             frame?.recycle()
                             douyinVideoDiag("async capture failed status=$status ${failure.orEmpty()}")
                             resetDouyinVideoProbe("async status=$status")
-                            mainHandler.postDelayed(captureWakeup, 16L)
+                            scheduleWakeup(16L)
                         }
                     }
                 }
@@ -596,7 +609,7 @@ internal class DouyinVideoSampler(
                     douyinVideoCopyStartedAt = 0L
                     douyinVideoDiag("async submit failed ${error.javaClass.simpleName}: ${error.message}")
                     resetDouyinVideoProbe("submit failure")
-                    mainHandler.postDelayed(captureWakeup, 16L)
+                    scheduleWakeup(16L)
                 }
             }
         }
@@ -698,7 +711,7 @@ internal class DouyinVideoSampler(
 
     fun dispose() {
         captureGeneration++
-        mainHandler.removeCallbacks(captureWakeup)
+        cancelWakeup()
         currentHost = null
         pageAllowed = false
         douyinVideoHolderWatched?.holder?.removeCallback(douyinVideoHolderCallback)

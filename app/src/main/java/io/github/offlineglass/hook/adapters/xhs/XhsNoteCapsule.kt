@@ -44,7 +44,7 @@ internal class XhsNoteCapsule(private val owner: View, name: String) {
                 if (tint ushr 24 == 255) tint else sceneBase, dark, density, config.outlineEnabled)
             return
         }
-        if ((!dark || shadowColor != DEFAULT_SHADOW) && canvas.isHardwareAccelerated)
+        if (!config.glassmioEnabled && (!dark || shadowColor != DEFAULT_SHADOW) && canvas.isHardwareAccelerated)
             drawShadow(canvas, rect, config, density, shadowColor)
         val save = canvas.save()
         canvas.clipPath(clip)

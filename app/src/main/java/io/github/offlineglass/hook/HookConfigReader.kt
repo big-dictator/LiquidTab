@@ -7,7 +7,13 @@ import io.github.offlineglass.config.ConfigContract
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.config.GlassMaterialMode
 import io.github.offlineglass.config.materialDefaultsFor
+import io.github.offlineglass.config.withStoredSystemUiSettings
 import io.github.offlineglass.config.SystemNavigationMode
+import io.github.offlineglass.config.DESKTOP_WIDGET_SETTINGS_PACKAGE
+import io.github.offlineglass.config.withDesktopWidgetAppearance
+import io.github.offlineglass.config.assistantDesktopScalePercent
+import io.github.offlineglass.config.assistantBackdropBlurPercent
+import io.github.offlineglass.config.assistantWidgetTintPercent
 import io.github.offlineglass.targets.AppCatalog
 import io.github.offlineglass.hook.adapters.TargetAdapterRegistry
 
@@ -56,6 +62,10 @@ object HookConfigReader {
 
     private data class Cached(val packageName: String, val config: GlassConfig, val time: Long)
     @Volatile private var cached: Cached? = null
+
+    /** Read an available snapshot without polling the provider or disk. */
+    fun cachedSnapshot(packageName: String): GlassConfig? =
+        pushedConfig(packageName) ?: cached?.takeIf { it.packageName == packageName }?.config
 
     /**
      * When the module's SettingsProvider is not running (the usual case for a
@@ -324,19 +334,36 @@ object HookConfigReader {
         } else {
             defaults
         }
-        val value = config.copy(
+        val systemUi = canonicalPackage == "com.android.systemui"
+        val scoped = config.copy(
             enabled = p.getBoolean("app_$canonicalPackage", true),
             blurRadius = if (independentMaterial) config.blurRadius else global.blurRadius,
             cornerRadiusPercent = 50f,
-            cornerSmoothing = global.cornerSmoothing,
-            barHeight = global.barHeight,
+            cornerSmoothing = if (systemUi) config.cornerSmoothing else global.cornerSmoothing,
+            glassmioEnabled = global.glassmioEnabled && !independentMaterial && global.liquidGlassEnabled && !global.solidBarEnabled,
+            barHeight = if (global.glassmioEnabled && !independentMaterial && global.liquidGlassEnabled && !global.solidBarEnabled)
+                global.glasmioBarHeight else global.barHeight,
+            glasmioBarHeight = global.glasmioBarHeight,
+            glasmioTransparency = global.glasmioTransparency,
+            fullBarSideMarginPercent = global.fullBarSideMarginPercent,
+            bottomBarMarginPercent = global.bottomBarMarginPercent,
             feedScrollCollapse = global.feedScrollCollapse,
-            lightAlpha = global.lightAlpha,
-            darkAlpha = global.darkAlpha,
+            lightAlpha = if (systemUi) config.lightAlpha else global.lightAlpha,
+            darkAlpha = if (systemUi) config.darkAlpha else global.darkAlpha,
             darkBarHighlightStrength = global.darkBarHighlightStrength,
             highlightTransparency = global.highlightTransparency,
             bottomGradientBlurEnabled = false,
         ).normalized(canonicalPackage)
+        val value = if (canonicalPackage == io.github.offlineglass.hook.adapters.personalassistant.AssistantGlass.PACKAGE) {
+            val desktop = DESKTOP_WIDGET_SETTINGS_PACKAGE
+            val defaults = global.materialDefaultsFor(desktop)
+            val home = if (p.getBoolean("appcfg_${desktop}_override", false)) {
+                readConfig(p, "appcfg_${desktop}_", defaults)
+            } else defaults
+            scoped.copy(assistantBackdropBlurPercent = p.assistantBackdropBlurPercent(),
+                assistantDesktopScalePercent = p.assistantDesktopScalePercent(), assistantWidgetTintPercent = p.assistantWidgetTintPercent())
+                .withDesktopWidgetAppearance(home.normalized(desktop))
+        } else scoped
         if (commitStartup) {
             val accepted = acceptPushedConfig(packageName, value, revision = revision)
             startupPreferenceStatus = "accepted=$accepted revision=$revision enabled=${value.enabled} " +
@@ -354,10 +381,10 @@ object HookConfigReader {
         indicatorInteractionLightEnabled = p.getBoolean(GLOBAL + ConfigContract.KEY_INDICATOR_INTERACTION_LIGHT, true),
         simplifyTabSwitch = p.getBoolean(GLOBAL + ConfigContract.KEY_SIMPLIFY_TAB_SWITCH, true),
         liquidViscosity = p.getFloat(GLOBAL + ConfigContract.KEY_LIQUID_VISCOSITY, 25f),
-        refractionStrength = p.getFloat(GLOBAL + ConfigContract.KEY_REFRACTION_STRENGTH, 100.937164f),
+        refractionStrength = p.getFloat(GLOBAL + ConfigContract.KEY_REFRACTION_STRENGTH, 100f),
         flowHorizontalStrength = p.getFloat(GLOBAL + ConfigContract.KEY_FLOW_HORIZONTAL, 100f),
         flowVerticalStrength = p.getFloat(GLOBAL + ConfigContract.KEY_FLOW_VERTICAL, 100f),
-        classicNavigation = if (prefix == GLOBAL) p.getBoolean(GLOBAL + ConfigContract.KEY_CLASSIC_NAVIGATION, false) else defaults.classicNavigation,
+        classicNavigation = false,
         bottomBarIconOnly = p.getBoolean(GLOBAL + ConfigContract.KEY_BOTTOM_BAR_ICON_ONLY, true),
         enabled = defaults.enabled,
         themeMode = p.getInt(prefix + ConfigContract.KEY_THEME_MODE, defaults.themeMode),
@@ -369,11 +396,14 @@ object HookConfigReader {
         homeMenuTintOpacity = p.getFloat(prefix + ConfigContract.KEY_HOME_MENU_TINT_OPACITY, defaults.homeMenuTintOpacity),
         homeMenuDimAmount = p.getFloat(prefix + ConfigContract.KEY_HOME_MENU_DIM_AMOUNT, defaults.homeMenuDimAmount),
         homeLiquidGlassEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_LIQUID_GLASS_ENABLED, defaults.homeLiquidGlassEnabled),
-        homeWidgetGlassEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_WIDGET_GLASS_ENABLED, defaults.homeWidgetGlassEnabled),
-        homeWidgetTintStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_WIDGET_TINT_STRENGTH, defaults.homeWidgetTintStrength),
+        homeDockEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_DOCK_ENABLED, defaults.homeDockEnabled),
+        homeNativeDockBlur = p.getFloat(prefix + ConfigContract.KEY_HOME_NATIVE_DOCK_BLUR, defaults.homeNativeDockBlur),
+        homeNativeFolderBlur = p.getFloat(prefix + ConfigContract.KEY_HOME_NATIVE_FOLDER_BLUR, defaults.homeNativeFolderBlur),
+        homeNativeWidgetBlur = p.getFloat(prefix + ConfigContract.KEY_HOME_NATIVE_WIDGET_BLUR, defaults.homeNativeWidgetBlur),
         homeDockHeightPercent = p.getFloat(prefix + ConfigContract.KEY_HOME_DOCK_HEIGHT_PERCENT, defaults.homeDockHeightPercent),
-        homeGlassHighlightStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, defaults.homeGlassHighlightStrength),
         homeGlassTintOpacity = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_TINT_OPACITY, defaults.homeGlassTintOpacity),
+        homeWidgetTintStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_WIDGET_TINT_STRENGTH, defaults.homeWidgetTintStrength),
+        homeGlassHighlightStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, defaults.homeGlassHighlightStrength),
         homeGlassBlurRadius = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_BLUR_RADIUS, defaults.homeGlassBlurRadius),
         homeDockRadiusPercent = p.getFloat(prefix + ConfigContract.KEY_HOME_DOCK_RADIUS_PERCENT, defaults.homeDockRadiusPercent),
         homeDockCurvePercent = p.getFloat(prefix + ConfigContract.KEY_HOME_DOCK_CURVE_PERCENT, defaults.homeDockCurvePercent),
@@ -384,6 +414,10 @@ object HookConfigReader {
         cornerRadiusPercent = p.getFloat(prefix + ConfigContract.KEY_CORNER_RADIUS_PERCENT, defaults.cornerRadiusPercent),
         cornerSmoothing = p.getFloat(prefix + ConfigContract.KEY_CORNER_SMOOTHING, defaults.cornerSmoothing),
         barHeight = p.getFloat(prefix + ConfigContract.KEY_BAR_HEIGHT, defaults.barHeight),
+        glasmioBarHeight = p.getFloat(GLOBAL + ConfigContract.KEY_GLASMIO_BAR_HEIGHT, defaults.glasmioBarHeight),
+        glasmioTransparency = p.getFloat(GLOBAL + ConfigContract.KEY_GLASMIO_TRANSPARENCY, defaults.glasmioTransparency),
+        fullBarSideMarginPercent = p.getFloat(GLOBAL + ConfigContract.KEY_FULL_BAR_SIDE_MARGIN_PERCENT, 100f),
+        bottomBarMarginPercent = p.getFloat(GLOBAL + ConfigContract.KEY_BOTTOM_BAR_MARGIN_PERCENT, 100f),
         lightAlpha = p.getFloat(prefix + ConfigContract.KEY_LIGHT_ALPHA, defaults.lightAlpha),
         darkAlpha = p.getFloat(prefix + ConfigContract.KEY_DARK_ALPHA, defaults.darkAlpha),
         darkBarHighlightStrength = p.getFloat(prefix + ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH, defaults.darkBarHighlightStrength),
@@ -395,29 +429,26 @@ object HookConfigReader {
         showPostButton = p.getBoolean(prefix + ConfigContract.KEY_SHOW_POST, defaults.showPostButton),
         detachedPublish = p.getBoolean(prefix + ConfigContract.KEY_DETACHED_PUBLISH, defaults.detachedPublish),
         meituanDetachedXiaotuan = p.getBoolean(prefix + ConfigContract.KEY_MEITUAN_DETACHED_XIAOTUAN, defaults.meituanDetachedXiaotuan),
-        bilibiliTopBar = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_TOP_BAR, defaults.bilibiliTopBar),
-        bilibiliEdgeToEdgeFeed = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_EDGE_TO_EDGE_FEED, defaults.bilibiliEdgeToEdgeFeed),
         bilibiliInDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_DETACHED_SEARCH, defaults.bilibiliInDetachedSearch),
         bilibiliDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_DETACHED_SEARCH, defaults.bilibiliDetachedSearch),
         bilibiliInVideoAmbient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_VIDEO_AMBIENT, defaults.bilibiliInVideoAmbient),
         bilibiliVideoAmbient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_VIDEO_AMBIENT, defaults.bilibiliVideoAmbient),
-        douyinTopBar = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_TOP_BAR, defaults.douyinTopBar),
-        hongguoTopBar = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_TOP_BAR, defaults.hongguoTopBar),
         hongguoDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_DETACHED_SEARCH, defaults.hongguoDetachedSearch),
         hongguoAutoCollapse = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_AUTO_COLLAPSE, defaults.hongguoAutoCollapse),
         hongguoCollapseSeconds = p.getInt(prefix + ConfigContract.KEY_HONGGUO_COLLAPSE_SECONDS, defaults.hongguoCollapseSeconds),
         douyinDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_DETACHED_SEARCH, defaults.douyinDetachedSearch),
-        tiktokTopBar = p.getBoolean(prefix + ConfigContract.KEY_TIKTOK_TOP_BAR, defaults.tiktokTopBar),
-        xhsTopBar = p.getBoolean(prefix + ConfigContract.KEY_XHS_TOP_BAR, defaults.xhsTopBar),
+        tiktokDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_TIKTOK_DETACHED_SEARCH, defaults.tiktokDetachedSearch),
         xhsScrollCollapse = p.getBoolean(prefix + ConfigContract.KEY_XHS_SCROLL_COLLAPSE, defaults.xhsScrollCollapse),
         feedScrollCollapse = p.getBoolean(prefix + ConfigContract.KEY_FEED_SCROLL_COLLAPSE, defaults.feedScrollCollapse),
         douyinAutoCollapse = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_AUTO_COLLAPSE, defaults.douyinAutoCollapse),
         douyinCollapseSeconds = p.getInt(prefix + ConfigContract.KEY_DOUYIN_COLLAPSE_SECONDS, defaults.douyinCollapseSeconds),
         xhsDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_XHS_DETACHED_SEARCH, defaults.xhsDetachedSearch),
-        xhsEdgeToEdgeFeed = p.getBoolean(prefix + ConfigContract.KEY_XHS_EDGE_TO_EDGE_FEED, defaults.xhsEdgeToEdgeFeed),
         weiboHomeTopBar = p.getBoolean(prefix + ConfigContract.KEY_WEIBO_HOME_TOP_BAR, defaults.weiboHomeTopBar),
-        managerEnglishNavigationLabels = if (p.contains("manager_language"))
-            io.github.offlineglass.config.ManagerLanguage.fromValue(p.getString("manager_language", null)) ==
+        glassmioEnabled = p.getBoolean(ConfigContract.KEY_GLASSMIO, false),
+        managerLanguage = io.github.offlineglass.config.ManagerLanguage.fromValue(
+            p.getString(ConfigContract.KEY_MANAGER_LANGUAGE, null)),
+        managerEnglishNavigationLabels = if (p.contains(ConfigContract.KEY_MANAGER_LANGUAGE))
+            io.github.offlineglass.config.ManagerLanguage.fromValue(p.getString(ConfigContract.KEY_MANAGER_LANGUAGE, null)) ==
                 io.github.offlineglass.config.ManagerLanguage.ENGLISH
         else p.getBoolean(GLOBAL + ConfigContract.KEY_MANAGER_ENGLISH_LABELS, false),
         tiktokPinnedTabs = p.getString(prefix + ConfigContract.KEY_TIKTOK_PINNED_TABS, defaults.tiktokPinnedTabs).orEmpty(),
@@ -431,11 +462,10 @@ object HookConfigReader {
         selectedAccent = p.getBoolean(prefix + ConfigContract.KEY_SELECTED_ACCENT, defaults.selectedAccent),
         spotifyBarOpacity = p.getFloat(prefix + ConfigContract.KEY_SPOTIFY_BAR_OPACITY, defaults.spotifyBarOpacity),
         shortVideoBarOpacity = p.getFloat(prefix + ConfigContract.KEY_SHORT_VIDEO_BAR_OPACITY, defaults.shortVideoBarOpacity),
+        shortVideoBarCustom = p.getBoolean(prefix + ConfigContract.KEY_SHORT_VIDEO_BAR_CUSTOM, defaults.shortVideoBarCustom),
         spotifyProgressFill = p.getBoolean(prefix + ConfigContract.KEY_SPOTIFY_PROGRESS_FILL, defaults.spotifyProgressFill),
-        wechatFoldPlanB = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_FOLD_PLAN_B, defaults.wechatFoldPlanB),
-        wechatTopBarReconstruction = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BAR_RECONSTRUCTION, defaults.wechatTopBarReconstruction),
+        wechatDetachedFoldButton = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_DETACHED_FOLD_BUTTON, defaults.wechatDetachedFoldButton),
         appleMusicClassicAccent = p.getBoolean(prefix + ConfigContract.KEY_APPLE_MUSIC_CLASSIC_ACCENT, defaults.appleMusicClassicAccent),
-        wechatTopBlurGradient = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BLUR_GRADIENT, defaults.wechatTopBlurGradient),
         xAutoHideBar = p.getBoolean(prefix + ConfigContract.KEY_X_AUTO_HIDE_BAR, defaults.xAutoHideBar),
         miHealthSimplifyMine = p.getBoolean(prefix + ConfigContract.KEY_MI_HEALTH_SIMPLIFY_MINE, defaults.miHealthSimplifyMine),
         miHealthIosIcons = p.getBoolean(prefix + ConfigContract.KEY_MI_HEALTH_IOS_ICONS, defaults.miHealthIosIcons),
@@ -446,7 +476,7 @@ object HookConfigReader {
         bottomGradientBlurEnabled = defaults.bottomGradientBlurEnabled,
         solidBarEnabled = defaults.solidBarEnabled,
         outlineEnabled = defaults.outlineEnabled,
-    ).normalized()
+    ).withStoredSystemUiSettings(p, prefix, defaults).normalized()
 
     private const val MODULE_PACKAGE = "io.github.offlineglass"
     private const val QQ_PACKAGE = "com.tencent.mobileqq"

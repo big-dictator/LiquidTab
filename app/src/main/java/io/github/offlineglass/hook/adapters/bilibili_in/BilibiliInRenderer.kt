@@ -96,7 +96,7 @@ internal object BilibiliInRenderer {
             if (caption > 0f) {
                 labelPaint.color = if (selected) ACCENT else unselectedColor
                 labelPaint.alpha = (255f * caption).toInt()
-                val label = if (managerEnglishLabels) NavigationLabelLocalization.toEnglish("bilibili_in", labels[index]) else labels[index]
+                val label = if (managerEnglishLabels) NavigationLabelLocalization.localize("bilibili_in", labels[index]) else labels[index]
                 canvas.drawText(label, centerX, labelBaseline, labelPaint)
             }
             canvas.restoreToCount(savedSlot)

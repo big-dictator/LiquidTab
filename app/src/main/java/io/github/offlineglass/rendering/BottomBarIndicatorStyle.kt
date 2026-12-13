@@ -18,10 +18,11 @@ internal object BottomBarIndicatorStyle {
     const val PRESS_GROWTH_GAIN = 1.08f
     // Reference five-tab bar: 497dpi app geometry on a 520dpi display.
     // Screen-relative conversion prevents per-app density overrides changing height.
-    fun compactBarHeightPx(heightDp: Float, fallbackDensity: Float): Int {
+    fun compactBarHeightPx(heightDp: Float, fallbackDensity: Float, glasmio: Boolean = false): Int {
         val screenDensity = android.content.res.Resources.getSystem().configuration.densityDpi
             .takeIf { it > 0 }?.div(160f) ?: fallbackDensity
-        return BottomBarHeightPolicy.heightPx(heightDp, screenDensity)
+        return if (glasmio) BottomBarHeightPolicy.glasmioHeightPx(heightDp, screenDensity)
+        else BottomBarHeightPolicy.heightPx(heightDp, screenDensity)
     }
     const val COMPACT_TAB_PRESS_SCALE_X = 1.32f
     /** Wider slots need less horizontal growth; vertical optics stay unchanged. */

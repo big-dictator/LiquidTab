@@ -34,6 +34,19 @@ internal class HomePanelHalo(context: Context) : View(context) {
 
         fun bind(hosts: List<GlassHostLayout>, smoothing: Float, dark: Boolean, enabled: Boolean,
             searchWidth: Int = 0, searchHeight: Int = 0) {
+            if (!enabled || !dark || hosts.any { it.config.glassmioEnabled }) {
+                if (this.enabled) {
+                    this.enabled = false
+                    this.hosts = emptyList()
+                    bindingSignature = Long.MIN_VALUE
+                    entries.forEach {
+                        it.node.discardDisplayList()
+                        it.signature = ""
+                    }
+                }
+                visibility = View.GONE
+                return
+            }
             var signature = smoothing.toBits().toLong()
             signature = signature * 31 + if (dark) 1 else 0
             signature = signature * 31 + if (enabled) 1 else 0

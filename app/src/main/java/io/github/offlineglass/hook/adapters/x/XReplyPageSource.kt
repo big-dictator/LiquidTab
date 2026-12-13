@@ -11,13 +11,15 @@ internal class XReplyPageSource(private val bridge: XComposeBridge) {
     private val recording=requireNotNull(bridge.bindings.fields["hazeAreaRecording"])
     private val layer=requireNotNull(bridge.bindings.methods["hazeAreaLayer"])
     private val areaType=layer.declaringClass
-    private val coordinates=bridge.fields(areaType).single { it.type==bridge.coordinateType }
+    private val coordinates=bridge.bindings.fields["hazeAreaCoordinate"]
+        ?: bridge.fields(areaType).single { it.type==bridge.coordinateType }
     private val nativePaths=mutableMapOf<Class<*>,List<Field>?>()
     var diagnostic="awaiting native Haze areas"
         private set
     init {
         require(selection.declaringClass==bridge.drawMethod.declaringClass && selection.type==List::class.java)
         require(recording.declaringClass==areaType && recording.type==Boolean::class.javaPrimitiveType)
+        require(coordinates.declaringClass==areaType && coordinates.type==bridge.coordinateType)
         require(layer.parameterCount==0 && layer.returnType.name.startsWith("androidx.compose.ui.graphics.layer."))
     }
 

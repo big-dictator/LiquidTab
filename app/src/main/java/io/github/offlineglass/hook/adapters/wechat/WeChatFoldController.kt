@@ -1,23 +1,33 @@
 package io.github.offlineglass.hook.adapters.wechat
 
+import android.animation.ValueAnimator
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import io.github.offlineglass.hook.GlassHostLayout
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.compat.XposedBridge
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Owns the folded-pinned-chats lift and touch proxy for one WeChat host. */
 internal class WeChatFoldController {
-    private var fullWidth = 0
+    private val tabIndices = listOf(0, 1, 2, 3)
+    private val visibleBounds = Rect()
+    private val rootPosition = IntArray(2)
+    private val hostPosition = IntArray(2)
+    private var detachedProgress = 0f
+    private var detachedTarget = false
+    private var widthAnimation: ValueAnimator? = null
+    private var tabLayout: AdapterBarLayout? = null
     private val weChatFoldBarBaseTranslations = java.util.WeakHashMap<View, Float>()
     private var managedRoot = java.lang.ref.WeakReference<View>(null)
 
     private fun nativeVisible(view: View): Boolean {
-        if (!view.isShown || !view.getGlobalVisibleRect(Rect())) return false
+        if (!view.isShown || !view.getGlobalVisibleRect(visibleBounds)) return false
         var ancestor: View? = view
         while (ancestor != null) {
             if (ancestor.alpha <= 0.05f || ancestor.visibility != View.VISIBLE) return false
@@ -33,19 +43,27 @@ internal class WeChatFoldController {
     private var lastWeChatFoldBarProbe = 0L
     private var weChatFoldInteractionHoldUntil = 0L
     private companion object {
-        const val FOLD_TO_GLASS_GAP_DP = -1f
         const val FOLD_BAR_PROBE_INTERVAL_MS = 120L
-        const val FOLD_BAR_MIN_HEIGHT_DP = 32f
-        const val FOLD_BAR_MAX_HEIGHT_DP = 64f
         const val FOLD_INTERACTION_SETTLE_MS = 420L
-
+        const val DETACHED_GAP_DP = 12f
     }
 
-    fun adjust(host: View, source: ViewGroup?, selected: Int, density: Float, recentVisible: Boolean) {
-        (host as? io.github.offlineglass.hook.GlassHostLayout)?.let { glass ->
-            val parent = glass.parent as? View
-            if (parent != null) fullWidth = io.github.offlineglass.hook.symmetricGlassHostWidthPx(
-                parent, density, glass.config, 4)
+    fun layout(width: Int, height: Int): AdapterBarLayout? {
+        if (detachedProgress == 0f || height <= 0 || width <= 0) return null
+        val reserved = height + DETACHED_GAP_DP * (managedRoot.get()?.resources?.displayMetrics?.density ?: 1f)
+        val mainWidth = (width - reserved * detachedProgress).coerceAtLeast(1f)
+        return tabLayout?.takeIf { it.mainWidth == mainWidth && it.actionLeft == width.toFloat() }
+            ?: AdapterBarLayout(mainWidth, width.toFloat(), 0f, -1, tabIndices, localMainOptics = true,
+                indicatorPressSlots = tabIndices.size + 1).also { tabLayout = it }
+    }
+
+    fun adjust(host: GlassHostLayout, selected: Int, density: Float, recentVisible: Boolean) {
+        if (!host.config.enabled) {
+            if (managedRoot.get() != null) {
+                dispose()
+                host.refreshAnimatedBarGeometry()
+            }
+            return
         }
         if (managedRoot.get() !== host.rootView) {
             managedRoot.get()?.let(WeChatFoldPresentation::release)
@@ -54,36 +72,44 @@ internal class WeChatFoldController {
         }
 
         if (host.width <= 0 || host.height <= 0) return
-        val planB = (host as? io.github.offlineglass.hook.GlassHostLayout)?.config?.wechatFoldPlanB == true
-        val showPlanBButton = planB && selected == 0
+        val useDetachedButton = host.config.wechatDetachedFoldButton &&
+            host.width > host.height * 2 + DETACHED_GAP_DP * density
+        val showDetachedButton = useDetachedButton && selected == 0
+        if (showDetachedButton != detachedTarget) {
+            if (host.isShown && !recentVisible && host.isSelectionMotionRunning()) {
+                host.postInvalidateOnAnimation()
+            } else {
+                animateWidth(host, showDetachedButton)
+            }
+        }
         if (!host.isShown || host.alpha <= 0.05f || recentVisible) {
             restoreAllWeChatFoldBarTranslations()
             hideWeChatFoldTouchProxy()
             return
         }
 
-        if (showPlanBButton && host is io.github.offlineglass.hook.GlassHostLayout) {
+        if (detachedTarget) {
             val root = host.rootView as? ViewGroup ?: return
             restoreAllWeChatFoldBarTranslations()
             weChatFoldBarTarget = null
             val action = WeChatFoldPresentation.nativeAction(root)
             val proxy = obtainProxy(root)
             proxy.setPlanB(true)
-            proxy.configure(host, null)
+            proxy.configure(host, null, WeChatFoldPresentation.nativeFeed(root))
             proxy.clickTarget = null
             proxy.beforeClick = null
             val collapsed = action?.state()
             proxy.setFoldState(collapsed)
-            proxy.togglePinnedChats = if (collapsed != null) action::toggle else null
+            proxy.togglePinnedChats = if (selected == 0 && collapsed != null) action.onToggle else null
             positionButton(host, proxy)
             proxy.showAnimated()
-            proxy.isEnabled = collapsed != null
+            proxy.isEnabled = proxy.togglePinnedChats != null
             return
         }
 
         val now = SystemClock.uptimeMillis()
 
-        if (selected != 0 || planB) {
+        if (selected != 0 || detachedProgress > 0f || useDetachedButton) {
 
             restoreAllWeChatFoldBarTranslations()
 
@@ -119,9 +145,7 @@ internal class WeChatFoldController {
 
         val root = host.rootView as? ViewGroup ?: return
 
-        val hostRect = Rect()
-
-        if (!host.getGlobalVisibleRect(hostRect)) return
+        if (!host.getGlobalVisibleRect(visibleBounds)) return
 
         // Throttle the expensive view-tree search, but update the translation
 
@@ -161,7 +185,7 @@ internal class WeChatFoldController {
 
         if (target != null &&
 
-            (!hasWeChatFoldEdgeControls(target, root.width) || containsChatItemAvatar(target, density))
+            !isFoldBanner(target, density)
 
         ) {
 
@@ -224,6 +248,20 @@ internal class WeChatFoldController {
 
     }
 
+    private fun animateWidth(host: GlassHostLayout, show: Boolean) {
+        detachedTarget = show
+        widthAnimation?.cancel()
+        widthAnimation = ValueAnimator.ofFloat(detachedProgress, if (show) 1f else 0f).apply {
+            duration = WeChatFoldTouchProxy.DETACHED_DURATION_MS
+            interpolator = WeChatFoldTouchProxy.detachedInterpolator
+            addUpdateListener {
+                detachedProgress = it.animatedValue as Float
+                host.refreshAnimatedBarGeometry()
+            }
+            start()
+        }
+    }
+
     private fun restoreWeChatFoldBarTranslation(view: View?) {
 
         if (view == null) return
@@ -254,6 +292,7 @@ internal class WeChatFoldController {
 
     fun restoreAllWeChatFoldBarTranslations() {
 
+        if (weChatFoldBarBaseTranslations.isEmpty()) return
         val tracked = weChatFoldBarBaseTranslations.entries
 
             .map { (view, base) -> view to base }
@@ -309,10 +348,10 @@ internal class WeChatFoldController {
         proxy.togglePinnedChats = null
         proxy.clickTarget = WeChatFoldTouchProxy.findClickTarget(bar)
         if (proxy.clickTarget == null) { hideWeChatFoldTouchProxy(); return }
-        proxy.configure(glass, bar)
-        proxy.setPlanB(glass.config.wechatFoldPlanB)
+        proxy.configure(glass, bar, WeChatFoldPresentation.nativeFeed(root))
+        proxy.setPlanB(false)
 
-        proxy.beforeClick = {
+        if (proxy.beforeClick == null) proxy.beforeClick = {
 
             // Native fold/unfold recycles several rows asynchronously. Restore
 
@@ -358,131 +397,45 @@ internal class WeChatFoldController {
 
     private fun positionButton(host: io.github.offlineglass.hook.GlassHostLayout, proxy: WeChatFoldTouchProxy) {
         val root = proxy.parent as? View ?: return
-        val origin = IntArray(2).also(root::getLocationInWindow)
-        val location = IntArray(2).also(host::getLocationInWindow)
+        root.getLocationInWindow(rootPosition)
+        host.getLocationInWindow(hostPosition)
         val d = root.resources.displayMetrics.density
         val b = proxy.planB
-        val w = if (b) host.height else fullWidth
+        val w = if (b) host.height else host.width
         val h = if (b) host.height else (48f * d).roundToInt()
         val padding = proxy.shadowInset
         val params = proxy.layoutParams
         if (params.width != w + padding * 2 || params.height != h + padding * 2) {
             params.width = w + padding * 2; params.height = h + padding * 2; proxy.layoutParams = params
         }
-        val window = host.rootView
-        val windowLocation = IntArray(2).also(window::getLocationInWindow)
-        val screenLeft = windowLocation[0] + (window.width - fullWidth) / 2
-        // Same placement as X's publish button: right-aligned to the full
-        // bar, with a 24 dp gap above it. Shadow padding is not part of the gap.
-        proxy.translationX = screenLeft - origin[0] + (if (b) fullWidth - w else 0) - padding.toFloat() - proxy.left
-        proxy.translationY = location[1] - origin[1] - h - (if (b) 24f else 8f) * d - padding - proxy.top
-    }
-
-    private fun hasWeChatFoldEdgeControls(group: ViewGroup, rootWidth: Int): Boolean {
-
-        // Only use text as the detection signal. The fold bar always
-
-        // displays "置顶"/"折叠"/"个聊�? text; chat items never do.
-
-        // Edge-control matching was removed because chat items also have
-
-        // small icons near screen edges, causing false positives.
-
-        return containsFoldBarText(group)
-
-    }
-
-    private fun containsFoldBarText(group: ViewGroup): Boolean {
-
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        for (index in group.childCount - 1 downTo 0) stack += group.getChildAt(index) to 0
-
-        while (stack.isNotEmpty()) {
-
-            val (view, depth) = stack.removeLast()
-
-            if (view is TextView) {
-
-                val text = view.text?.toString().orEmpty()
-
-                // "个聊天" (not "置顶聊天"): the pinned-chats folder row at the
-
-                // top of the conversation list is also labelled "置顶聊天";
-
-                // matching on it drags that row down onto the liquid bar.
-
-                if (text.contains("折叠") || text.contains("个聊天")) return true
-
-            }
-
-            if (view is ViewGroup && depth < 5) {
-
-                for (index in view.childCount - 1 downTo 0) {
-
-                    stack += view.getChildAt(index) to (depth + 1)
-
-                }
-
-            }
-
+        // Both presentations use the measured bar edges, including the configured side margins.
+        val x = hostPosition[0] - rootPosition[0] + (if (b) host.width - w else 0) - padding.toFloat() - proxy.left
+        val y = hostPosition[1] - rootPosition[1] - (if (b) 0f else h + 8f * d) - padding - proxy.top
+        if (proxy.translationX != x || proxy.translationY != y) {
+            proxy.translationX = x
+            proxy.translationY = y
+            proxy.invalidateBackdrop()
         }
-
-        return false
-
     }
 
-
-
-    /**
-
-     * Chat list items have a large avatar (>= 40dp) on the left side.
-
-     * The fold bar has no such avatar. This negative signal reliably
-
-     * excludes chat items from being mistaken for the fold bar.
-
-     */
-
-    private fun containsChatItemAvatar(group: ViewGroup, density: Float): Boolean {
-
-        val avatarMinPx = (40f * density).roundToInt()
-
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        for (index in group.childCount - 1 downTo 0) stack += group.getChildAt(index) to 0
-
-        while (stack.isNotEmpty()) {
-
-            val (view, depth) = stack.removeLast()
-
-            if (view is ImageView && view.visibility == View.VISIBLE &&
-
-                view.width >= avatarMinPx && view.height >= avatarMinPx
-
-            ) {
-
-                return true
-
-            }
-
-            if (view is ViewGroup && depth < 5) {
-
-                for (index in view.childCount - 1 downTo 0) {
-
-                    stack += view.getChildAt(index) to (depth + 1)
-
+    private fun isFoldBanner(group: ViewGroup, density: Float): Boolean {
+        val avatarMin = (40f * density).roundToInt()
+        var hasFoldText = false
+        fun containsAvatar(parent: ViewGroup, depth: Int): Boolean {
+            for (index in 0 until parent.childCount) {
+                val view = parent.getChildAt(index)
+                if (view is ImageView && view.visibility == View.VISIBLE &&
+                    view.width >= avatarMin && view.height >= avatarMin) return true
+                if (!hasFoldText && view is TextView) {
+                    val text = view.text?.toString().orEmpty()
+                    hasFoldText = text.contains("折叠") || text.contains("个聊天")
                 }
-
+                if (view is ViewGroup && depth < 5 && containsAvatar(view, depth + 1)) return true
             }
-
+            return false
         }
-
-        return false
-
+        return !containsAvatar(group, 0) && hasFoldText
     }
-
-
 
     /**
 
@@ -557,10 +510,16 @@ internal class WeChatFoldController {
     }
 
     fun dispose() {
+        widthAnimation?.cancel()
+        widthAnimation = null
+        detachedTarget = false
+        detachedProgress = 0f
+        tabLayout = null
         managedRoot.get()?.let(WeChatFoldPresentation::release)
         managedRoot.clear()
         weChatFoldBarTouchProxy?.let { proxy ->
             proxy.clickTarget = null
+            proxy.togglePinnedChats = null
             proxy.beforeClick = null
             (proxy.parent as? ViewGroup)?.removeView(proxy)
         }

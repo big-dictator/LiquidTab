@@ -23,6 +23,7 @@ import kotlin.math.abs
 /** Fitness must wait for the real main_tl_bottom rather than a device-list row. */
 internal object MiHealthAdapter : TargetAdapter {
     override val key = "mi_health"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override val ownsNavigationFinding = true
     override val ownsNavigationTap = true
     override val ownsNavigationDrawing = true
@@ -236,9 +237,9 @@ internal object MiHealthAdapter : TargetAdapter {
         }
     }
 
-    private const val CONTENT_SCALE = 1.10f
-    private const val ICON_SCALE = 1.416f
-    private const val ICON_ENLARGE = 1.12f
+    const val CONTENT_SCALE = 1.10f
+    const val ICON_SCALE = 1.416f
+    const val ICON_ENLARGE = 1.12f
     private const val SPACING_COMPENSATION_DP = 1.25f
     private const val GROUP_OFFSET_DP = 2f
 }

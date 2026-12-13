@@ -7,12 +7,13 @@ import android.view.View
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /** Native XYSkinManager theme, independent of system uiMode and top chrome layout. */
 internal object XhsTopTheme {
     private var contextSkin: java.lang.reflect.Method? = null
-    private val roots = WeakHashMap<View, Boolean>()
+    private val roots = WeakHashMap<View, WeakReference<Runnable>?>()
     fun install(loader: ClassLoader) {
         runCatching {
             // BaseActivity keeps this public contract across obfuscation. Derive
@@ -29,15 +30,30 @@ internal object XhsTopTheme {
                     it.parameterTypes.contentEquals(arrayOf(skin))
             }) XposedBridge.hookMethod(method, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    roots.keys.toList().forEach { root ->
-                        root.post { if (root.isAttachedToWindow) root.postInvalidateOnAnimation() }
-                    }
+                    notifyWatchers()
                 }
             })
         }.onFailure { android.util.Log.w("LiquidTabXhsTop", "native skin binding unavailable", it) }
     }
-    fun watch(root: View) { roots[root] = true }
-    fun unwatch(root: View) { roots.remove(root) }
+    fun watch(root: View, onChange: Runnable? = null) {
+        synchronized(roots) { roots[root] = onChange?.let(::WeakReference) }
+    }
+
+    fun unwatch(root: View) {
+        synchronized(roots) { roots.remove(root) }
+    }
+
+    private fun notifyWatchers() {
+        val watchers = synchronized(roots) { roots.map { (root, callback) -> root to callback } }
+        watchers.forEach { (root, callback) ->
+            root.post {
+                if (root.isAttachedToWindow) {
+                    callback?.get()?.run()
+                    root.postInvalidateOnAnimation()
+                }
+            }
+        }
+    }
     fun statusGradient(dark: Boolean): GradientDrawable {
         val rgb = if (dark) 0x0018181B else 0x00FFFFFF
         val colors = IntArray(17) { index ->

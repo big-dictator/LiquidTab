@@ -11,6 +11,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -29,6 +30,10 @@ import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 // Manager-only state: never included in target-app rendering configuration.
 internal val LocalIosStyle = staticCompositionLocalOf { false }
 internal val LocalIosDark = staticCompositionLocalOf { false }
+internal val LocalIosAccentColor = staticCompositionLocalOf<Color?> { null }
+
+internal fun managerGlassTintAlpha(lightAlpha: Float): Float = lightAlpha.coerceIn(0f, 0.80f)
+
 internal val LocalIosSmoothing = staticCompositionLocalOf { -1f }
 internal val LocalIosCardBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 internal class IosCaptureState {
@@ -108,12 +113,15 @@ internal fun ManagerStyleCard(
     val cardContent: @Composable ColumnScope.() -> Unit = {
         CompositionLocalProvider(LocalCardFeedbackPolicies provides policies) { content() }
     }
-    if (!LocalIosStyle.current) {
+    val demo = LocalDemoScene.current != null
+    if (demo && !LocalIosStyle.current) {
+        Column(feedbackModifier.clip(demoCardShape).background(colors.color), content = cardContent)
+    } else if (!LocalIosStyle.current) {
         top.yukonga.miuix.kmp.basic.Card(modifier = feedbackModifier, colors = colors, content = cardContent)
     } else {
         // Exactly the shared bar's continuous path, not merely a round-rect.
         val smoothing = LocalIosSmoothing.current
-        val shape = remember(smoothing) { BottomBarSquircleShape(CornerSize(22.dp), smoothing) }
+        val shape = if (demo) demoCardShape else remember(smoothing) { BottomBarSquircleShape(CornerSize(22.dp), smoothing) }
         // Capture the full opaque card background separately from the controls.
         // Sampling a 6dp track leaves the enlarged glass thumb mostly outside
         // its source texture, producing black/transparent regions on press.
@@ -196,8 +204,8 @@ internal fun ManagerSliderGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun ManagerSliderFrame(content: @Composable ColumnScope.() -> Unit) {
-    if (LocalIosStyle.current) ManagerStyleCard(Modifier.fillMaxWidth(), allowTilt = false) { ExcludeControlCardTilt(); content() }
+internal fun ManagerSliderFrame(inCard: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    if (LocalIosStyle.current && !inCard) ManagerStyleCard(Modifier.fillMaxWidth(), allowTilt = false) { ExcludeControlCardTilt(); content() }
     else Column(content = content)
 }
 
@@ -223,18 +231,24 @@ internal fun ManagerStyleSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     showKeyPoints: Boolean = false,
     detents: List<SliderDetent> = emptyList(),
+    trackAccent: Color? = null,
 ) {
     ExcludeControlCardTilt()
     if (!LocalIosStyle.current) {
         top.yukonga.miuix.kmp.basic.Slider(
             value = value, onValueChange = onValueChange, onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange, showKeyPoints = showKeyPoints,
+            colors = if (trackAccent != null)
+                top.yukonga.miuix.kmp.basic.SliderDefaults.sliderColors(foregroundColor = trackAccent)
+            else top.yukonga.miuix.kmp.basic.SliderDefaults.sliderColors(),
             modifier = Modifier.managerSliderGesture().sliderDetentTicks(detents, valueRange, value, 10f),
         )
     } else {
-        LiquidSlider(value = { value }, onValueChange = onValueChange, valueRange = valueRange,
-            visibilityThreshold = (valueRange.endInclusive - valueRange.start) * 0.001f,
-            modifier = Modifier.managerSliderGesture().sliderDetentTicks(detents, valueRange, value, 20f),
-            onValueChangeFinished = onValueChangeFinished)
+        CompositionLocalProvider(LocalIosAccentColor provides (trackAccent ?: LocalIosAccentColor.current)) {
+            LiquidSlider(value = { value }, onValueChange = onValueChange, valueRange = valueRange,
+                visibilityThreshold = (valueRange.endInclusive - valueRange.start) * 0.001f,
+                modifier = Modifier.managerSliderGesture().sliderDetentTicks(detents, valueRange, value, 20f),
+                onValueChangeFinished = onValueChangeFinished)
+        }
     }
 }

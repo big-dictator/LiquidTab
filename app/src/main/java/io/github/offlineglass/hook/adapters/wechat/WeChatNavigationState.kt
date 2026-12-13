@@ -4,12 +4,15 @@ import android.graphics.Canvas
 import android.view.View
 import android.view.ViewGroup
 import io.github.offlineglass.hook.adapters.AppNavigationState
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
+import kotlin.math.roundToInt
 
 /** Mutable WeChat resources belong to one host, not the process-wide adapter. */
 internal class WeChatNavigationState : AppNavigationState {
     override val persistentRestingIndicatorFill = true
     override val retainHiddenSourceFillWhileExpanded = false
     private val tabsRenderer = WeChatTabsRenderer()
+    private val sceneResume = WeChatGlassSceneResume()
     private var managerEnglishLabels = false
     private var selectedArtwork = false
     private var artworkDark = false
@@ -50,9 +53,13 @@ internal class WeChatNavigationState : AppNavigationState {
     private val frostController = WeChatNativeFrostController()
     private val miniProgramDetector = WeChatMiniProgramDetector()
     private val foldController = WeChatFoldController()
+
+    override fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? =
+        foldController.layout(width, height) ?: base
     private val contentTargetProbe = WeChatContentTargetProbe()
     private val veilController = WeChatVeilController()
     private val visualOrchestrator = WeChatVisualOrchestrator()
+    private val contactsEndLayout = WeChatContactsEndLayout()
     private val recentDrawerDetector = WeChatRecentDrawerDetector()
     private var currentNavigationSource: ViewGroup? = null
     private var recentBackdropHeld = false
@@ -87,11 +94,13 @@ internal class WeChatNavigationState : AppNavigationState {
         // the regular adapter draw(frame) callback. Refresh the language here
         // on the shared host's live pre-draw path so the switch takes effect
         // without restarting WeChat.
-        managerEnglishLabels =
-            (host as? io.github.offlineglass.hook.GlassHostLayout)
-                ?.config?.managerEnglishNavigationLabels
-                ?: managerEnglishLabels
+        val glass = host as? io.github.offlineglass.hook.GlassHostLayout
+        val config = glass?.config
+        glass?.let { sceneResume.update(it, enabled, source?.parent as? View) }
+        managerEnglishLabels = config?.localizeNavigationLabels ?: managerEnglishLabels
         currentNavigationSource = source
+        val page = selected()
+        contactsEndLayout.update(host, source, enabled, density)
         var context = host.context
         while (context is android.content.ContextWrapper && context !is android.app.Activity) {
             context = context.baseContext
@@ -109,7 +118,7 @@ internal class WeChatNavigationState : AppNavigationState {
             refreshBackdropUntil = now + 800L
         }
         if (now < refreshBackdropUntil && host.isShown) host.postInvalidateOnAnimation()
-        foldController.adjust(host, source, selected(), density, recentVisible)
+        glass?.let { foldController.adjust(it, page, density, recentVisible) }
         visualOrchestrator.update(
             host, source, selected, enabled, density,
             foldController, contentTargetProbe, veilController, surfaceColor,
@@ -122,7 +131,13 @@ internal class WeChatNavigationState : AppNavigationState {
         foldController.hideWeChatFoldTouchProxy()
     }
 
+    override fun onHostWindowFocusChanged(hasFocus: Boolean) {
+        if (hasFocus) artworkHost.get()?.let(sceneResume::wake) else sceneResume.suspend()
+    }
+
     override fun onHostDetached() {
+        sceneResume.suspend()
+        contactsEndLayout.clear()
         foldController.dispose()
         contentTargetProbe.clear()
         veilController.clearContacts()
@@ -183,10 +198,15 @@ internal class WeChatNavigationState : AppNavigationState {
         managerEnglishLabels = frame.managerEnglishLabels
         val source = currentNavigationSource ?: return
         canvas.save()
-        canvas.scale(frame.extraScale, frame.extraScale, frame.width / 2f, frame.height / 2f)
+        val mainWidth = if (frame.glasmio) frame.width.toFloat()
+            else frame.barLayout?.mainWidth ?: frame.width.toFloat()
+        val inset = if (frame.glasmio) 4f * frame.density else 0f
+        canvas.translate((frame.barLayout?.mainLeft ?: 0f) + inset, 0f)
+        canvas.scale(frame.extraScale, frame.extraScale, mainWidth / 2f, frame.height / 2f)
         tabsRenderer.draw(canvas, source, frame.density, frame.iconScale * 1.15f,
             frame.hideSelectedForOptics || selectedArtwork, frame.darkGlass, frame.managerEnglishLabels,
-            iconOnly = frame.iconOnly, hostHeight = frame.height.toFloat(), hostWidth = frame.width)
+            iconOnly = frame.iconOnly, hostHeight = frame.height.toFloat(), hostWidth = (mainWidth - 2f * inset).roundToInt(),
+            iconPixels = if (frame.glasmio) frame.glasmioIconPx else null)
         canvas.restore()
     }
 }

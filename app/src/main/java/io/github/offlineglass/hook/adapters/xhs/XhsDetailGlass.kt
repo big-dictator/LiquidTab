@@ -1,8 +1,11 @@
 package io.github.offlineglass.hook.adapters.xhs
 
 
+import io.github.offlineglass.hook.isWindowClipBoundary
 import android.app.Activity
 import android.content.res.Configuration
+import io.github.offlineglass.hook.glasmio.GlasmioButton
+import io.github.offlineglass.hook.glasmio.GlasmioFirstContent
 import android.graphics.*
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.ColorDrawable
@@ -110,7 +113,9 @@ internal object XhsDetailGlass {
         var extending = false
             private set
         private var previousExtending: Boolean? = null
-        @Volatile private var latestConfig = GlassConfig()
+        @Volatile private var latestConfig = HookConfigReader.cachedSnapshot(activity.packageName) ?: GlassConfig()
+        val usesGlasmio get() = latestConfig.glassmioEnabled
+        private var configReadAt = -1000L
         private val configReading = java.util.concurrent.atomic.AtomicBoolean(false)
         private val buttonSkins = ArrayList<VerticalButtonSkin>()
         private var compactActions: List<View> = emptyList()
@@ -126,6 +131,7 @@ internal object XhsDetailGlass {
         private val touchOrigin = IntArray(2)
         private val touchRoot = IntArray(2)
         fun observeTouch(event: android.view.MotionEvent) {
+            if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) firstContent.finish()
             val target = row?.takeIf { it.isShown } ?: run {
                 if (observingTouch) pressFeedback?.reset()
                 observingTouch = false
@@ -146,8 +152,9 @@ internal object XhsDetailGlass {
             if (event.actionMasked == android.view.MotionEvent.ACTION_UP || event.actionMasked == android.view.MotionEvent.ACTION_CANCEL)
                 observingTouch = false
         }
+        private val firstContent = GlasmioFirstContent()
+        private var pendingRowLayout = false
         private val listener = ViewTreeObserver.OnPreDrawListener {
-            val previousRow = row
             val now = SystemClock.uptimeMillis()
             // Initial post-resume may run before the toolbar has dimensions.
             // Retry at the first drawable frame instead of waiting 600ms.
@@ -158,6 +165,7 @@ internal object XhsDetailGlass {
             updateViewport()
             row?.let { allowShadowOverflow(it) }
             compactButtons()
+            skin?.syncButtons()
             buttonSkins.forEach { it.refresh(now) }
             if (buttonSkins.size == 3 && buttonSkins.all { it.isBound && it.hasGlyph }) {
                 buttonSkins.forEach { it.activate() }
@@ -172,7 +180,10 @@ internal object XhsDetailGlass {
             }
             // The initial viewport extension requests a measure/layout pass.
             // Do not present its old native geometry in that transitional frame.
-            if (row != null && row !== previousRow) {
+            val toolbar = row
+            val settling = usesGlasmio && toolbar != null && firstContent.needsLayout(viewport, toolbar)
+            if (toolbar != null && (pendingRowLayout || settling)) {
+                pendingRowLayout = false
                 root.postInvalidateOnAnimation()
                 false
             } else true
@@ -183,7 +194,7 @@ internal object XhsDetailGlass {
                 root.viewTreeObserver.addOnPreDrawListener(listener)
                 listening = true
             }
-            root.post { update() }
+            root.post { if (listening) update() }
         }
         private fun clear(view: View) {
             if (!original.containsKey(view)) original[view] = view.background
@@ -191,7 +202,9 @@ internal object XhsDetailGlass {
         }
         private fun update() {
             // Provider IPC can stall; never wait for it inside a drawing traversal.
-            if (configReading.compareAndSet(false, true)) {
+            val now = SystemClock.uptimeMillis()
+            if ((!usesGlasmio || now - configReadAt >= 600L) && configReading.compareAndSet(false, true)) {
+                configReadAt = now
                 val context = root.context.applicationContext
                 configWorker.execute {
                     try {
@@ -211,6 +224,8 @@ internal object XhsDetailGlass {
             if (row !== candidate || comment !== label || compactActions != actions) {
                 restore()
                 row = candidate
+                // The posted initial bind can run *before* this frame's pre-draw.
+                pendingRowLayout = true
                 originalRowTranslation = candidate.translationY
                 comment = label
                 commentColors = label.textColors
@@ -268,7 +283,7 @@ internal object XhsDetailGlass {
             // The native 56dp toolbar only leaves 4dp around a 48dp capsule,
             // so its ancestors must not clip the 10dp ambient shadow.
             var container: ViewGroup? = toolbar
-            while (container != null) {
+            while (container != null && !container.isWindowClipBoundary()) {
                 if (!originalClipping.containsKey(container)) {
                     originalClipping[container] = Triple(
                         container.clipChildren, container.clipToPadding, container.clipToOutline)
@@ -648,14 +663,44 @@ internal object XhsDetailGlass {
         private val row: ViewGroup, private val label: View, private val actionCapsule: RectF,
     ) : Drawable() {
         var feedback: XhsPressFeedback? = null
-        private val capsules = List(2) { XhsNoteCapsule(row, "detail-$it") }
+        private val capsules = lazy(LazyThreadSafetyMode.NONE) { List(2) { XhsNoteCapsule(row, "detail-$it") } }
         private val location = IntArray(2)
         private val rowLocation = IntArray(2)
         private var config = GlassConfig()
+        private var glass: XhsNoteButtons? = null
+        fun syncButtons() {
+            val layer = glass ?: return
+            val h = minOf(48f * row.resources.displayMetrics.density, row.height.toFloat())
+            val y = (row.height - h) / 2f
+            layer.sync(listOf(
+                GlasmioButton(RectF(label.left.toFloat(), y, label.right.toFloat(), y + h), feedback?.scale(0) ?: 1f),
+                GlasmioButton(RectF(actionCapsule), feedback?.actionScale() ?: 1f),
+            ), backdropChanged())
+        }
+        // Match the disjoint siblings actually replayed by recordBackdrop.
+        // Counting this layer's own invalidation would keep it drawing forever.
+        private fun backdropChanged(): Boolean {
+            var branch: View = row
+            while (true) {
+                val parent = branch.parent as? ViewGroup ?: return false
+                for (i in 0 until parent.childCount) {
+                    val sibling = parent.getChildAt(i)
+                    if (sibling === branch) break
+                    if (sibling.isShown && XhsSceneDamage.dirty(sibling)) return true
+                }
+                branch = parent
+            }
+        }
         private var trackingTilt = false
         fun update(value: GlassConfig) {
             if (config != value) { config = value; invalidateSelf() }
-            val track = value.enabled && value.liquidGlassEnabled && !value.solidBarEnabled &&
+            val useGlass = value.glassmioEnabled && value.liquidGlassEnabled && !value.solidBarEnabled
+            if (useGlass && glass == null) glass = XhsNoteButtons(row) { canvas ->
+                canvas.drawColor(pageTint(isDarkPage()))
+                recordBackdrop(canvas)
+            }
+            if (!useGlass) { glass?.release(); glass = null }
+            val track = !useGlass && value.enabled && value.liquidGlassEnabled && !value.solidBarEnabled &&
                 value.postureEffectsEnabled && row.isShown && row.windowVisibility == View.VISIBLE
             if (track != trackingTilt) {
                 trackingTilt = track
@@ -664,6 +709,7 @@ internal object XhsDetailGlass {
         }
         override fun draw(canvas: Canvas) {
             if (!canvas.isHardwareAccelerated || !row.isShown) return
+            glass?.let { it.drawMaterial(canvas); return }
             val density = row.resources.displayMetrics.density
             // Kyant0 catalog LiquidButton: height(48.dp), capsule shape.
             val height = minOf(48f * density, row.height.toFloat())
@@ -680,7 +726,7 @@ internal object XhsDetailGlass {
                 val page = pageTint(dark)
                 val alpha = if (config.solidBarEnabled) 255 else (config.lightAlpha * 255).toInt()
                 val tint = (page and 0x00ffffff) or (alpha shl 24)
-                capsules[index].draw(canvas, rect, config, dark, tint, page,
+                capsules.value[index].draw(canvas, rect, config, dark, tint, page,
                     recordBackdrop = ::recordBackdrop,
                     drawPress = { feedback?.drawLight(it, rect, index) })
                 canvas.restoreToCount(feedbackSave)
@@ -750,7 +796,7 @@ internal object XhsDetailGlass {
             if (trackingTilt) BloomTiltTracker.unregister(row)
             trackingTilt = false
         }
-        fun release() { pause(); capsules.forEach { it.release() } }
+        fun release() { glass?.release(); glass = null; pause(); if (capsules.isInitialized()) capsules.value.forEach { it.release() } }
         override fun setAlpha(alpha: Int) = Unit
         override fun setColorFilter(colorFilter: ColorFilter?) = Unit
         @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT

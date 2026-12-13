@@ -15,6 +15,7 @@ internal class WeChatNativeFoldAction(owner: View, helper: Any) {
     @Volatile private var access: Access? = null
     private var started = false
     private var nextRead = 0L
+    val onToggle: () -> Boolean = ::toggle
     private var lastClick = 0L
     private var collapsed: Boolean? = null
 

@@ -61,6 +61,11 @@ private suspend fun rootStatus(): String? = withContext(Dispatchers.IO) {
     }
 }
 
+internal data class ManagerConfirmation(val title: String, val body: String, val confirm: () -> Unit)
+internal val LocalManagerConfirmation = androidx.compose.runtime.staticCompositionLocalOf<(ManagerConfirmation) -> Unit> { {} }
+internal val LocalDialogSettings = androidx.compose.runtime.staticCompositionLocalOf<io.github.offlineglass.config.ManagerSettings?> { null }
+internal val LocalManagerControlPrimary = androidx.compose.runtime.staticCompositionLocalOf<Color?> { null }
+
 @Composable
 internal fun RootPermissionNotice(backdrop: Backdrop, dark: Boolean, blurRadius: Float,
     suppressed: Boolean = false,
@@ -118,39 +123,53 @@ internal fun ManagerGlassDialog(
 ) {
     BackHandler(onBack = onDismiss)
     val localizedTitle = managerText(accessibilityTitle)
-    val ink = if (dark) Color.White else Color.Black
+    val settings = LocalDialogSettings.current
+    val solid = settings?.solidBarEnabled == true || settings?.let { !it.liquidGlassEnabled && blurRadius <= 0f } == true
+    val liquid = !solid && settings?.liquidGlassEnabled != false
+    val monet = settings?.dynamicColor == true
+    val scheme = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+    val material = androidx.compose.material3.MaterialTheme.colorScheme
+    val useMaterial = settings?.uiMode == io.github.offlineglass.config.UiMode.MATERIAL
+    val surface = if (useMaterial) material.surface else scheme.surface
+    val secondary = if (useMaterial) material.surfaceContainer else scheme.surfaceContainer
+    val ink = if (monet) (if (useMaterial) material.onSurface else scheme.onSurface)
+        else if (dark) Color.White else Color.Black
     val shape = BottomBarSquircleShape(CornerSize(48.dp), -1f)
     val dialogEdge = remember { ManagerGlassEdge() }
-    val container = if (dark) Color(0xFF121212).copy(alpha = 0.4f) else Color(0xFFFAFAFA).copy(alpha = 0.6f)
-    val accent = if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
+    val container = (if (monet) surface else if (dark) Color(0xFF121212) else Color(0xFFFAFAFA))
+        .copy(alpha = if (solid) 1f else if (dark) .4f else .6f)
+    val accent = if (monet) LocalManagerControlPrimary.current ?: scheme.primary
+        else if (dark) Color(0xFF0091FF) else Color(0xFF0088FF)
+    val confirmInk = if (monet) (if (useMaterial) material.onPrimary else scheme.onPrimary) else Color.White
     // Same-window modal: avoids the cross-window backdrop coordinate mismatch.
     Box(Modifier.fillMaxSize().background(if (dark) Color(0xFF121212).copy(alpha = 0.56f) else Color(0xFF29293A).copy(alpha = 0.23f))
         .clickable(onClick = onDismiss), contentAlignment = Alignment.Center) {
         Column(Modifier.padding(40.dp).widthIn(max = 400.dp).fillMaxWidth()
             .semantics { paneTitle = localizedTitle }
-            .drawBackdrop(backdrop = backdrop, shape = { shape }, effects = {
-                val blurPx = blurRadius.coerceAtLeast(0f).dp.toPx()
+            .then(if (solid) Modifier.background(container, shape) else Modifier.drawBackdrop(backdrop = backdrop, shape = { shape }, effects = {
+                val blurPx = 2.dp.toPx()
                 renderEffect = io.github.offlineglass.rendering.NativeBackdropBlur.effect(blurPx).asComposeRenderEffect()
                 downscaleFactor = 1
                 padding = io.github.offlineglass.rendering.NativeBackdropBlur.padding(blurPx, padding)
-                if (isRuntimeShaderSupported()) runtimeShaderEffect(
+                if (liquid && isRuntimeShaderSupported()) runtimeShaderEffect(
                     key = "RootDialogColorControls", shaderString = DIALOG_COLOR_SHADER, uniformShaderName = "content"
                 ) { setFloatUniform("brightness", if (dark) 0f else 0.2f) }
-                managerLens(24.dp.toPx(), 48.dp.toPx(), depthEffect = true)
+                if (liquid) managerLens(24.dp.toPx(), 48.dp.toPx(), depthEffect = true)
             }, highlight = { iosIndicatorSpecular.copy(alpha = 0f) }, onDrawSurface = {
                 drawRect(container)
-                dialogEdge.draw(this, shape, dark, (if (dark) .30f else .40f) * 2f * highlightStrength)
-            })
+                if (liquid) dialogEdge.draw(this, shape, dark, (if (dark) .30f else .40f) * 2f * highlightStrength)
+            })).clip(shape)
             .clickable {}.padding(24.dp)) {
             Text(title, color = ink, fontSize = 24.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(16.dp))
             Text(body, color = ink.copy(alpha = 0.68f), fontSize = 15.sp)
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                RootGlassButton(cancelLabel, backdrop, blurRadius, Color(0xFFE5E5E5), Color(0xFF242424),
-                    Modifier.weight(1f), highlightStrength = highlightStrength, onClick = onDismiss)
-                RootGlassButton(confirmLabel, backdrop, blurRadius,
-                    accent, Color.White, Modifier.weight(1f), enabled = confirmEnabled,
+                RootGlassButton(cancelLabel, backdrop, if (monet) secondary else Color(0xFFE5E5E5),
+                    if (monet) ink else Color(0xFF242424),
+                    Modifier.weight(1f), solid = solid, liquid = liquid, highlightStrength = highlightStrength, onClick = onDismiss)
+                RootGlassButton(confirmLabel, backdrop,
+                    accent, confirmInk, Modifier.weight(1f), enabled = confirmEnabled, solid = solid, liquid = liquid,
                     highlightStrength = highlightStrength, onClick = onConfirm)
             }
         }
@@ -160,8 +179,9 @@ internal fun ManagerGlassDialog(
 /** Catalog LiquidButton's 48dp lens surface and spring press enlargement. */
 @Composable
 private fun RootGlassButton(
-    label: String, backdrop: Backdrop, blurRadius: Float, tint: Color, ink: Color,
-    modifier: Modifier = Modifier, enabled: Boolean = true, highlightStrength: Float, onClick: () -> Unit,
+    label: String, backdrop: Backdrop, tint: Color, ink: Color,
+    modifier: Modifier = Modifier, enabled: Boolean = true, solid: Boolean, liquid: Boolean,
+    highlightStrength: Float, onClick: () -> Unit,
 ) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -171,13 +191,13 @@ private fun RootGlassButton(
     val view = LocalView.current
     val buttonEdge = remember { ManagerGlassEdge() }
     val dark = LocalIosDark.current
-    Box(modifier.height(48.dp).drawBackdrop(
+    Box(modifier.height(48.dp).then(if (solid) Modifier.background(tint, shape) else Modifier.drawBackdrop(
         backdrop = backdrop, shape = { shape }, effects = {
-            val px = blurRadius.coerceAtLeast(0f).dp.toPx()
+            val px = 2.dp.toPx()
             renderEffect = io.github.offlineglass.rendering.NativeBackdropBlur.effect(px).asComposeRenderEffect()
             downscaleFactor = 1
             padding = io.github.offlineglass.rendering.NativeBackdropBlur.padding(px, padding)
-            managerLens(12.dp.toPx(), 24.dp.toPx())
+            if (liquid) managerLens(12.dp.toPx(), 24.dp.toPx())
         }, highlight = { iosIndicatorSpecular.copy(alpha = 0f) },
         layerBlock = {
             val scale = 1f + (4.dp.toPx() / size.height) * progress
@@ -188,9 +208,9 @@ private fun RootGlassButton(
             if (progress > 0.001f) drawRect(Brush.radialGradient(
                 listOf(Color.White.copy(alpha = 0.22f * progress.coerceIn(0f, 1f)), Color.Transparent),
                 Offset(size.width / 2f, size.height / 2f), size.maxDimension * 0.7f))
-            buttonEdge.draw(this, shape, dark, (.06f + .10f * progress) * 2f * highlightStrength)
+            if (liquid) buttonEdge.draw(this, shape, dark, (.06f + .10f * progress) * 2f * highlightStrength)
         }
-    ).clip(shape).clickable(interactionSource = source, indication = null,
+    )).clip(shape).clickable(interactionSource = source, indication = null,
         enabled = enabled, role = Role.Button) {
         view.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
         onClick()

@@ -20,6 +20,7 @@ import io.github.offlineglass.targets.TargetSpec
 /** Tieba-only native chrome and feed prompt hooks. */
 internal object TiebaAdapter : TargetAdapter {
     override val key = "tieba"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     const val TAB_ICON_SCALE = 1.15f
     override val sourceIconScale = TAB_ICON_SCALE
     override val sourceTextTranslationDp = -0.75f

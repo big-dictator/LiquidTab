@@ -22,7 +22,8 @@ import kotlin.math.roundToInt
 internal class JdArtwork {
     private data class Caption(val text: String, val bounds: Rect)
     private data class Item(val icon: Bitmap, val slotWidth: Int, val labelPaint: Paint,
-                            val label: Caption, val englishLabel: Caption)
+                            val label: Caption, var translated: Caption = label,
+                            var language: io.github.offlineglass.config.ManagerLanguage? = null)
     private data class Frame(val rowType: Class<*>, val width: Int, val height: Int,
                              val items: List<Item?>)
     private data class Badge(val bitmap: Bitmap, val bounds: RectF, val slotWidth: Int, val rowHeight: Int)
@@ -104,8 +105,7 @@ internal class JdArtwork {
                 }
                 if (paint.textSize <= 0f) return null
                 fun caption(text: String) = Caption(text, Rect().also { paint.getTextBounds(text, 0, text.length, it) })
-                items[index] = Item(icon, width, paint, caption(title),
-                    caption(NavigationLabelLocalization.toEnglish("jd", title)))
+                items[index] = Item(icon, width, paint, caption(title))
             }
             return Frame(source.javaClass, source.width, candidate.height, items.toList()).also { published = true }
         } finally {
@@ -209,7 +209,12 @@ internal class JdArtwork {
             val selected = index == bar.selectedIndex
             val color = if (selected) 0xFFE02E24.toInt() else if (bar.darkGlass) Color.WHITE else 0xFF424242.toInt()
             val baseScale = min(bar.slotWidth / item.slotWidth, bar.height.toFloat() / current.height) * itemScale
-            val label = if (bar.managerEnglishLabels) item.englishLabel else item.label
+            if (bar.managerEnglishLabels && item.language != NavigationLabelLocalization.language) {
+                val text = NavigationLabelLocalization.localize("jd", item.label.text)
+                item.translated = Caption(text, Rect().also { item.labelPaint.getTextBounds(text, 0, text.length, it) })
+                item.language = NavigationLabelLocalization.language
+            }
+            val label = if (bar.managerEnglishLabels) item.translated else item.label
             val iconScale = baseScale * ICON_ENLARGEMENT
             val textScale = baseScale * CAPTION_SCALE
             val gap = if (bar.iconOnly) 0f else CAPTION_GAP_DP * bar.density
@@ -238,6 +243,8 @@ internal class JdArtwork {
                 val originY = badgeCenterY - badge.rowHeight * scale / 2f
                 resources.bounds.set(left + badge.bounds.left * scale, originY + badge.bounds.top * scale,
                     left + badge.bounds.right * scale, originY + badge.bounds.bottom * scale)
+                if (resources.bounds.top < bar.badgeTopLimit)
+                    resources.bounds.offset(0f, bar.badgeTopLimit - resources.bounds.top)
                 resources.iconPaint.colorFilter = null
                 resources.iconPaint.alpha = 255
                 canvas.drawBitmap(badge.bitmap, null, resources.bounds, resources.iconPaint)

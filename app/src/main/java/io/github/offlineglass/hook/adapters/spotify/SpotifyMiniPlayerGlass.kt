@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.spotify
 
+import io.github.offlineglass.hook.isWindowClipBoundary
 import io.github.offlineglass.rendering.setFloatUniformExact
 
 import android.graphics.*
@@ -162,7 +163,8 @@ internal class SpotifyMiniPlayerGlass {
         dock: SpotifyPlayerDock?) {
         hasDockGeometry = false
         val id = resourceId(host, "now_playing_view_container")
-        val shell = host.rootView.findViewById<ViewGroup>(id) ?: return
+        val shell = geometryShell.get()?.takeIf { it.isAttachedToWindow && it.rootView === host.rootView && it.id == id }
+            ?: host.rootView.findViewById<ViewGroup>(id) ?: return
         val params = shell.layoutParams as? ViewGroup.MarginLayoutParams ?: return
         if (geometryShell.get() != null && geometryShell.get() !== shell) restoreShellGeometry()
         if (originalMargins == null) {
@@ -185,8 +187,11 @@ internal class SpotifyMiniPlayerGlass {
         // are disabled. Player width is independent of the visible tab count.
         val root = host.rootView
         root.getLocationInWindow(rootLocation)
-        val fixedWidth = io.github.offlineglass.hook.glassHostWidthPx(root, 5,
-            host.config, root.resources.displayMetrics.density)
+        val density = root.resources.displayMetrics.density
+        val baseline = io.github.offlineglass.hook.glassHostWidthPx(root, 5, host.config, density)
+        val fixedWidth = io.github.offlineglass.hook.fullBottomBarAdjustedWidthPx(
+            baseline, root.width, density, host.config.fullBarSideMarginPercent,
+        )
         val fixedLeft = rootLocation[0] + (root.width - fixedWidth) / 2
         val left = (fixedLeft - parentLocation[0] - insetLeft).coerceAtLeast(0)
         val right = (parent.width - (fixedLeft - parentLocation[0] + fixedWidth) - insetRight).coerceAtLeast(0)
@@ -225,7 +230,7 @@ internal class SpotifyMiniPlayerGlass {
         if (kotlin.math.abs(shell.translationX - wantedX) > 0.5f) shell.translationX = wantedX
         if (kotlin.math.abs(shell.translationY - wanted) > 0.5f) shell.translationY = wanted
         var ancestor: View? = candidate
-        while (ancestor != null && ancestor !== host.rootView) {
+        while (ancestor != null && !ancestor.isWindowClipBoundary()) {
             if (ancestor is ViewGroup) {
                 val group = ancestor
                 clipping.getOrPut(group) { Triple(group.clipChildren, group.clipToPadding, group.clipToOutline) }
@@ -455,6 +460,18 @@ internal class SpotifyMiniPlayerGlass {
         private var glowDensity = Float.NaN
         private var glowOpacity = -1
         private var opacity = 255
+        private val glass = io.github.offlineglass.hook.glasmio.GlasmioPlayer { canvas ->
+            canvas.drawColor(0xFF121212.toInt())
+            val source = scene.get()
+            val player = target.get()
+            val input = source?.let { nodeField.get(it) as? RenderNode }
+            if (source != null && player != null && input?.hasDisplayList() == true) {
+                canvas.concat(updateTransform(source, player))
+                io.github.offlineglass.hook.glasmio.SurfaceSafeScene.run {
+                    draw(canvas, source, input, paths(source))
+                }
+            }
+        }
         private var dockWidth = 0
         fun setDockWidth(width: Int) {
             if (dockWidth == width) return
@@ -467,6 +484,7 @@ internal class SpotifyMiniPlayerGlass {
             config = options
             val player = target.get() ?: return
             if (changed) invalidateSelf()
+            if (glass.update(player, view, options, host.get()?.isDarkGlass() ?: true, dockWidth)) return
             if (options.solidBarEnabled || !player.isShown || !player.hasWindowFocus()) return
             val sourceNode = nodeField.get(view) as? RenderNode
             val ready = view.isShown && sourceNode?.hasDisplayList() == true
@@ -490,7 +508,7 @@ internal class SpotifyMiniPlayerGlass {
         fun bindProgress(bar: android.widget.ProgressBar?, cover: android.widget.ImageView?, enabled: Boolean) {
             progressFill.bind(bar, cover, enabled)
         }
-        fun release() { progressFill.release(); scene.clear(); recordedSource=null; node.discardDisplayList() }
+        fun release() { glass.release(); progressFill.release(); scene.clear(); recordedSource=null; node.discardDisplayList() }
         override fun draw(canvas: Canvas) {
             val player = target.get() ?: return
             if (bounds.isEmpty) return
@@ -506,6 +524,10 @@ internal class SpotifyMiniPlayerGlass {
             if (pathKey != newPathKey) {
                 path.setBottomBarSquircle(rect, radius, config.cornerSmoothing)
                 pathKey = newPathKey
+            }
+            if (glass.paint(canvas)) {
+                progressFill.draw(canvas, rect, path, opacity, density)
+                return
             }
             if (config.solidBarEnabled) {
                 if (node.hasDisplayList()) node.discardDisplayList()
@@ -603,7 +625,8 @@ internal class SpotifyMiniPlayerGlass {
             canvas.restoreToCount(saved)
             val tint=config.surfaceTintColor(true)
             surfacePaint.color=tint
-            surfacePaint.alpha=(Color.alpha(tint)*config.spotifyBarOpacity*opacity/255f).roundToInt().coerceIn(0,255)
+            val faceAlpha = if (config.shortVideoBarCustom) 255f * config.shortVideoBarOpacity else Color.alpha(tint) * config.spotifyBarOpacity
+            surfacePaint.alpha=(faceAlpha*opacity/255f).roundToInt().coerceIn(0,255)
             canvas.drawPath(path,surfacePaint)
             progressFill.draw(canvas, rect, path, opacity, density)
             val highlightSave = if (opacity == 255) canvas.save() else canvas.saveLayerAlpha(rect, opacity)

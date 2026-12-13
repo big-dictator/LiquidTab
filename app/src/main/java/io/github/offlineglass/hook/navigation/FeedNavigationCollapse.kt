@@ -20,8 +20,12 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.abs
 
-/** A verified page can choose an idle timer or the shared scroll gesture. */
-internal data class FeedCollapsePage(val key: Any, val dwellMs: Long? = null)
+/** A verified page can use the idle timer, the scroll gesture, or both. */
+internal data class FeedCollapsePage(
+    val key: Any,
+    val dwellMs: Long? = null,
+    val collapseOnScroll: Boolean = dwellMs == null,
+)
 
 /** One non-consuming window observer, with gesture state owned by the active main bar. */
 internal class FeedNavigationCollapse(
@@ -58,7 +62,7 @@ internal class FeedNavigationCollapse(
     private val collapseAfterDwell = Runnable {
         val page = if (pageMode != null) pageMode.invoke()?.takeIf { it.dwellMs != null } else dwellPage?.invoke()
         if (enabled() && eligible() && hasGestureWindow() && currentDwellPage != null &&
-            page == currentDwellPage) move(true) else update()
+            page == currentDwellPage) move(true, timed = true) else update()
     }
     private var tap = false
     private var tapX = 0f
@@ -114,18 +118,16 @@ internal class FeedNavigationCollapse(
             if (page != currentDwellPage) {
                 currentDwellPage = page
                 unbindInput()
-                host.removeCallbacks(collapseAfterDwell)
                 move(false)
-                page?.dwellMs?.let { host.postDelayed(collapseAfterDwell, it) }
+                restartDwell()
             }
-            if (page != null && page.dwellMs == null) bindInput(current) else unbindInput()
+            if (page?.collapseOnScroll == true) bindInput(current) else unbindInput()
         } else if (dwellPage != null) {
             val page = if (eligible()) dwellPage.invoke() else null
             if (page != currentDwellPage) {
                 currentDwellPage = page
-                host.removeCallbacks(collapseAfterDwell)
                 move(false)
-                if (page != null) host.postDelayed(collapseAfterDwell, dwellDelayMs())
+                restartDwell()
             }
             if (page == null) move(false)
         } else if (eligible()) {
@@ -157,12 +159,20 @@ internal class FeedNavigationCollapse(
         }
     }
 
-    private fun move(collapsed: Boolean) {
+    private fun restartDwell() {
+        host.removeCallbacks(collapseAfterDwell)
+        val delay = (currentDwellPage as? FeedCollapsePage)?.dwellMs
+            ?: if (pageMode == null && dwellPage != null && currentDwellPage != null) dwellDelayMs() else null
+        if (delay != null) host.postDelayed(collapseAfterDwell, delay)
+    }
+
+    private fun move(collapsed: Boolean, timed: Boolean = false) {
         if (!session.motion.request(collapsed)) return
+        if (collapsed) host.removeCallbacks(collapseAfterDwell)
         if (BuildConfig.DEBUG && pageMode != null && Trace.isEnabled()) {
             val marker = when {
                 !collapsed -> "LiquidTab.FeedExpand"
-                (currentDwellPage as? FeedCollapsePage)?.dwellMs != null -> "LiquidTab.FeedCollapseTimed"
+                timed -> "LiquidTab.FeedCollapseTimed"
                 else -> "LiquidTab.FeedCollapseScroll"
             }
             Trace.beginSection(marker)
@@ -205,12 +215,7 @@ internal class FeedNavigationCollapse(
                 tap = false
                 if (abs(event.x - tapX) <= slop && abs(event.y - tapY) <= slop) {
                     move(false)
-                    val delay = (currentDwellPage as? FeedCollapsePage)?.dwellMs
-                        ?: if (dwellPage != null && currentDwellPage != null) dwellDelayMs() else null
-                    if (delay != null) {
-                        host.removeCallbacks(collapseAfterDwell)
-                        host.postDelayed(collapseAfterDwell, delay)
-                    }
+                    restartDwell()
                 }
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> tap = false
@@ -256,7 +261,9 @@ internal class FeedNavigationCollapse(
                 if (wantCollapse != (session.motion.target > 0f) &&
                     (!wantCollapse || gestureScene != null || source.canScrollVertically(1))) {
                     if (!hasGestureWindow() || !enabled() || !eligible()) { unbindInput(); return }
+                    if (pageMode != null && pageMode.invoke() != currentDwellPage) { update(); return }
                     move(wantCollapse)
+                    if (!wantCollapse) restartDwell()
                 }
                 origin = y
             }

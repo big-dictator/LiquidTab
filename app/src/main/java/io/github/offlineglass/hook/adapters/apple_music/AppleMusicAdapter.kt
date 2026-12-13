@@ -23,6 +23,7 @@ import androidx.core.graphics.ColorUtils
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.NavigationCandidate
+import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.TargetAdapter
@@ -32,6 +33,7 @@ import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage
 import io.github.offlineglass.targets.TargetSpec
 import java.util.WeakHashMap
+import kotlin.math.roundToInt
 
 internal object AppleMusicAdapter : TargetAdapter {
     private val toolbars = WeakHashMap<Activity, AppleMusicOverflowGlass>()
@@ -174,17 +176,20 @@ private class NavigationBinding(
         private var artworkSource: Drawable? = null
         private var artwork: Drawable? = null
         private var artworkTint: Int? = null
+        private var artworkAlpha = -1
 
-        fun drawIcon(canvas: Canvas, color: Int, accented: Boolean, fallbackPaint: Paint) {
+        fun drawIcon(canvas: Canvas, color: Int, accented: Boolean, fallbackPaint: Paint, alpha: Int = 255) {
             val native = icon.drawable
             if (artworkSource !== native) {
                 artworkSource = native
                 artwork = native?.constantState?.newDrawable(icon.resources, icon.context.theme)?.mutate()
                 artworkTint = null
+                artworkAlpha = -1
             }
             val drawable = artwork
             if (drawable == null) {
                 fallbackPaint.colorFilter = BlendModeColorFilter(color, BlendMode.SRC_IN)
+                fallbackPaint.alpha = alpha
                 val layer = canvas.saveLayer(0f, 0f, icon.width.toFloat(), icon.height.toFloat(), fallbackPaint)
                 icon.draw(canvas)
                 canvas.restoreToCount(layer)
@@ -194,6 +199,10 @@ private class NavigationBinding(
             if (artworkTint != color) {
                 drawable.setTint(color)
                 artworkTint = color
+            }
+            if (artworkAlpha != alpha) {
+                drawable.alpha = alpha
+                artworkAlpha = alpha
             }
             drawable.setBounds(0, 0, icon.width, icon.height)
             drawable.draw(canvas)
@@ -261,6 +270,22 @@ private class AppleMusicNavigationState(
     private val compactBar = AppleMusicCompactBar(host, ::drawCompactIcon, ::clickCompact) { artist.pageTintFraction }
     private class IconOrigin(var x: Float, var y: Float, var size: Float, var color: Int)
     private val compactOrigins = HashMap<Int, IconOrigin>(5)
+    private val glasmioOrigins = HashMap<Int, IconOrigin>(5)
+    private data class GlyphState(
+        val tab: NavigationBinding.Tab,
+        val drawable: Drawable?,
+        val tint: android.content.res.ColorStateList?,
+        val labels: android.content.res.ColorStateList,
+        val width: Int,
+        val height: Int,
+        val checked: Boolean,
+    )
+    private data class GlasmioArtworkKey(
+        val glyphs: List<GlyphState>,
+        val lifted: Boolean,
+        val followsNativeColors: Boolean,
+        val classicAccent: Boolean,
+    )
     private val artist = AppleMusicArtistGlass(host)
     private val settings = AppleMusicSettingsGlass(host)
     private val labelPaint = TextPaint(TextPaint.ANTI_ALIAS_FLAG).apply {
@@ -380,7 +405,11 @@ private class AppleMusicNavigationState(
 
     override fun allowsHostTouch(): Boolean = chrome != null && compactBar.progress < .65f
 
-    override fun pauseBackdropWork(host: View) = compactBar.progress >= 1f && host.alpha == 0f
+    override fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int) = compactBar.barLayout ?: base
+
+    override fun selectionVisibilityAlpha() = expandedArtworkAlpha()
+
+    private fun expandedArtworkAlpha() = 1f - compactBar.progress.coerceIn(0f, 1f)
 
     private fun compactTab(search: Boolean): NavigationBinding.Tab? {
         val current = binding ?: return null
@@ -401,7 +430,9 @@ private class AppleMusicNavigationState(
         val tab = compactTab(search) ?: return
         val icon = tab.icon
         if (icon.width <= 0 || icon.height <= 0) return
-        val origin = compactOrigins[tab.item.itemId]
+        val origin = if (host.config.glassmioEnabled)
+            glasmioOrigins[tab.item.itemId] ?: compactOrigins[tab.item.itemId]
+        else compactOrigins[tab.item.itemId]
         val targetSize = minOf(origin?.size ?: (28.8f * host.resources.displayMetrics.density), sideHeight * .65f)
         val size = origin?.let { it.size + (targetSize - it.size) * fraction } ?: targetSize
         val centerX = origin?.let { it.x + (x - it.x) * fraction } ?: x
@@ -414,7 +445,8 @@ private class AppleMusicNavigationState(
         val state = if (checked) checkedState else uncheckedState
         val color = if (nativeColors) AppleMusicClassicAccent.tint((icon.imageTintList ?: colors)
             .getColorForState(state, colors.defaultColor))
-            else ColorUtils.setAlphaComponent(origin?.color ?: targetColor, 255)
+            else ColorUtils.setAlphaComponent(
+                if (host.config.glassmioEnabled) targetColor else origin?.color ?: targetColor, 255)
         val save = canvas.save()
         canvas.translate(centerX - size / 2f, centerY - size / 2f)
         canvas.scale(size / icon.width, size / icon.height)
@@ -448,6 +480,15 @@ private class AppleMusicNavigationState(
     override fun drawForeground(
         canvas: Canvas, frame: AdapterNavigationFrame, selectionPath: Path, drawSource: () -> Unit,
     ): Boolean {
+        if (compactBar.ownsMovingIcons) {
+            if (expandedArtworkAlpha() > 0f) {
+                val save = canvas.save()
+                canvas.clipPath(host.clipPath)
+                drawSource()
+                canvas.restoreToCount(save)
+            }
+            return true
+        }
         val mix = frame.navigationOpticalMix
         if (mix <= 0f || selectionPath.isEmpty) {
             drawSource()
@@ -480,15 +521,53 @@ private class AppleMusicNavigationState(
         canvas.restoreToCount(saved)
     }
 
+    override val glasmioTabLabels get() = binding?.tabs?.map { it.item.title.toString() }
+
+    override fun glasmioSelectedAccent(): Int? {
+        if (host.config.appleMusicClassicAccent) return 0xfffa2d48.toInt()
+        val current = binding ?: return null
+        val colors = current.tabs.getOrNull(current.selectedIndex())?.smallLabel?.textColors ?: return null
+        return AppleMusicClassicAccent.tint(colors.getColorForState(checkedState, colors.defaultColor))
+    }
+
+    override fun drawGlasmioFoldArtwork(canvas: Canvas) {
+        compactBar.drawGlasmioFoldArtwork(canvas)
+    }
+
+    override val tracksGlasmioIconCenters = true
+    override fun onGlasmioIconCenter(index: Int, x: Float, y: Float) {
+        if (compactBar.shapeTransitionActive) return
+        val tab = binding?.tabs?.getOrNull(index) ?: return
+        val size = host.height * (28f / 58f)
+        glasmioOrigins[tab.item.itemId] = IconOrigin(x, y, size, 0)
+    }
+
+    override fun glasmioArtworkKey(): Any? {
+        val tabs = binding?.tabs ?: return null
+        // The layer records native drawables directly when no stable clone is available.
+        // Such a drawable can animate in place and must remain live.
+        if (tabs.any { it.icon.drawable?.constantState == null ||
+                it.icon.drawable is android.graphics.drawable.Animatable }) return null
+        return GlasmioArtworkKey(tabs.map { tab ->
+            GlyphState(tab, tab.icon.drawable, tab.icon.imageTintList, tab.smallLabel.textColors,
+                tab.icon.width, tab.icon.height, tab.item.isChecked)
+        }, compactBar.ownsMovingIcons, artist.pageTintFraction < 1f, host.config.appleMusicClassicAccent)
+    }
     override fun drawsPanelAmbientShadow() = !compactBar.ownsMovingIcons
 
     override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
         val tabs = binding?.tabs ?: return
         val left = compactTab(false)
         val right = compactTab(true)
+        // The common Glasmio row already fades the expanded cells during folding.
+        val artworkAlpha = if (frame.glasmio) 255 else (expandedArtworkAlpha() * 255f).roundToInt()
+        // The icon overlay starts at the expanded slots, even while the glass narrows.
+        val slotWidth = frame.barLayout?.let {
+            ((it.expandedMainWidth - 8f * frame.density).coerceAtLeast(1f) / frame.enabledIndices.size.coerceAtLeast(1))
+        } ?: frame.slotWidth
         frame.enabledIndices.forEachIndexed { visualIndex, index ->
             val tab = tabs.getOrNull(index) ?: return@forEachIndexed
-            val center = frame.density * 4f + (visualIndex + 0.5f) * frame.slotWidth
+            val center = frame.density * 4f + (visualIndex + 0.5f) * slotWidth
             val icon = tab.icon
             if (icon.width <= 0 || icon.height <= 0) return@forEachIndexed
 
@@ -513,8 +592,8 @@ private class AppleMusicNavigationState(
             val gap = if (frame.iconOnly) 0f else 2f * frame.density
             val textHeight = if (frame.iconOnly) 0f else labelPaint.descent() - labelPaint.ascent()
             val iconSize = minOf(
-                28.8f * frame.density * frame.iconScale * frame.extraScale,
-                frame.slotWidth * 0.8f,
+                if (frame.glasmio) frame.glasmioIconPx else 28.8f * frame.density * frame.iconScale * frame.extraScale,
+                slotWidth * 0.8f,
                 frame.height - textHeight - gap - 4f * frame.density,
             ).coerceAtLeast(0f)
             val contentHeight = iconSize + gap + textHeight
@@ -530,13 +609,14 @@ private class AppleMusicNavigationState(
                 val saved = canvas.save()
                 canvas.translate(center - iconSize / 2f, top)
                 canvas.scale(iconSize / icon.width, iconSize / icon.height)
-                tab.drawIcon(canvas, iconColor, activeWeight >= 0.5f, iconFallbackPaint)
+                tab.drawIcon(canvas, iconColor, activeWeight >= 0.5f, iconFallbackPaint, artworkAlpha)
                 canvas.restoreToCount(saved)
             }
 
             if (!frame.iconOnly) {
+                labelPaint.alpha = (Color.alpha(color) * artworkAlpha + 127) / 255
                 val title = frame.localizeNavigationLabel(tab.item.title?.toString().orEmpty())
-                val available = (frame.slotWidth - 4f * frame.density).coerceAtLeast(1f)
+                val available = (slotWidth - 4f * frame.density).coerceAtLeast(1f)
                 val text = TextUtils.ellipsize(title, labelPaint, available, TextUtils.TruncateAt.END)
                 canvas.drawText(text, 0, text.length, center,
                     top + iconSize + gap - labelPaint.ascent(), labelPaint)
@@ -547,6 +627,7 @@ private class AppleMusicNavigationState(
     override fun onHostDetached() {
         compactBar.clear()
         compactOrigins.clear()
+        glasmioOrigins.clear()
         restoreChrome()
         overflow.detachHost(host)
         miniPlayer.clear()

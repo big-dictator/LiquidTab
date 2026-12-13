@@ -58,10 +58,15 @@ internal object DouyinAdapter : TargetAdapter {
             DouyinLongPressInsets.install(lpparam.classLoader)
             DouyinSeekMaskHooks.install()
             DouyinCommentLayoutHooks.install(lpparam.classLoader)
+            DouyinChatInsets.installInputDiscovery(lpparam.classLoader)
         }
         DouyinPlayerTextureHooks.install(lpparam)
     }
     override val key = "douyin"
+    // The two artwork passes draw only bundled icons and paths. Badges and
+    // video are independent of the tab display lists.
+    override val staticGlasmioArtwork = true
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override fun pageFeedCollapseEnabled(config: io.github.offlineglass.config.GlassConfig) =
         config.feedScrollCollapse
     override val acceptsVersionedStartupPreferences = true
@@ -70,6 +75,7 @@ internal object DouyinAdapter : TargetAdapter {
         DouyinPlayerTextureHooks.prepare(context)
         if (param.processName == param.packageName) {
             DouyinSplashHooks.prepare(context)
+            DouyinChatInsets.install(context)
             (context as? android.app.Activity)?.window?.decorView?.let { root ->
                 root.post { DouyinTopBar.recoverAttachedRow(root) }
             }
@@ -82,6 +88,7 @@ internal object DouyinAdapter : TargetAdapter {
         }
     }
     override val releaseOutlineClipping = true
+    override val usesShortVideoTint = true
     override fun surfaceOpacityScale(config: io.github.offlineglass.config.GlassConfig) = config.shortVideoBarOpacity
     override fun glassSurfaceFillColor(dark: Boolean, selectedIndex: Int, defaultColor: Int): Int =
         when {

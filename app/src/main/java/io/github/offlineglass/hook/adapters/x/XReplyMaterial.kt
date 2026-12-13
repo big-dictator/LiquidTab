@@ -3,6 +3,8 @@ package io.github.offlineglass.hook.adapters.x
 import io.github.offlineglass.rendering.setFloatUniformExact
 
 import android.graphics.*
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asAndroidPath
 import android.view.View
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.BloomTiltTracker
@@ -23,6 +25,7 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
         const val EXPANDED_LENS_AMOUNT_DP=34f
     }
     private val halo=XReplyHalo(anchor,bridge)
+    private val glasmio = io.github.offlineglass.hook.glasmio.GlasmioControls()
     private var exteriorVisible=false
     private var sample=RenderNode("LiquidTab-X-reply-glass-front")
     private var staging=RenderNode("LiquidTab-X-reply-glass-staging")
@@ -38,24 +41,47 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
     private var sceneRecords=0L
     private var sceneIssue=""
     private var shaderFailure=""
-    private val shader=runCatching { PostureGlass.shader(XReplyOptics.source) }.getOrElse {
-        shaderFailure=it.stackTraceToString();null
+    private val shader by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching { PostureGlass.shader(XReplyOptics.source) }.getOrElse {
+            shaderFailure=it.stackTraceToString();null
+        }
     }
-    private val highlight=runCatching { io.github.offlineglass.rendering.GlassEdgeHighlight.shader() }.getOrNull()
+    private val highlight by lazy(LazyThreadSafetyMode.NONE) {
+        runCatching { io.github.offlineglass.rendering.GlassEdgeHighlight.shader() }.getOrNull()
+    }
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     val contour=Path()
     private var geometry=""
+    private var usingGlass = false
+    private var glassShape: androidx.compose.ui.graphics.Shape? = null
+    fun prepareEmbeddedFrame() = glasmio.prepareEmbeddedFrame(anchor)
     private var effectKey=""
     var diagnostic="native fallback"
         private set
-    fun prepareContour(frame: XComposeBridge.Frame,shape: XComposeBridge.Shape): Path {
+    private fun replyRadius(shape: XComposeBridge.Shape, height: Float, density: Float): Float {
+        val half = height * .5f
+        val native = shape.radius
+        // A percentage capsule resolved after expansion is not a fixed corner.
+        return if (native > 0f && native < half - .5f) native else min(28f * density, half)
+    }
+    fun prepareContour(frame: XComposeBridge.Frame,shape: XComposeBridge.Shape, continuous: Boolean = false): Path {
         val density=anchor.resources.displayMetrics.density
-        val radius=if(shape.radius>0) min(shape.radius,frame.height/2f) else min(28f*density,frame.height/2f)
-        val next="${frame.width}/${frame.height}/$radius"
+        val radius=if (continuous) min(28f*density, frame.height*.5f) else replyRadius(shape,frame.height,density)
+        val next="${frame.width}/${frame.height}/$radius/$continuous"
         if(geometry!=next) {
             geometry=next
-            contour.setBottomBarSquircle(RectF(0f,0f,frame.width,frame.height),radius,-1f)
-            shader?.let { ContinuousControlOptics.bind(it,contour,radius) }
+            if (continuous) {
+                val metrics = androidx.compose.ui.unit.Density(density)
+                val surface = com.kyant.capsule.ContinuousRoundedRectangle(with(metrics) { radius.toDp() })
+                val outline = surface.createOutline(androidx.compose.ui.geometry.Size(frame.width, frame.height),
+                    androidx.compose.ui.unit.LayoutDirection.Ltr, metrics)
+                contour.set(androidx.compose.ui.graphics.Path().apply { addOutline(outline) }.asAndroidPath())
+                glassShape = surface
+            } else {
+                glassShape = null
+                contour.setBottomBarSquircle(RectF(0f,0f,frame.width,frame.height),radius,-1f)
+            }
+            effectKey=""
         }
         return contour
     }
@@ -68,13 +94,22 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
 
     fun draw(canvas: Canvas,node: Any,coordinate: Any,frame: XComposeBridge.Frame,shape: XComposeBridge.Shape): Boolean {
         val cfg=HookConfigReader.read(anchor.context,XAdapter.PACKAGE_NAME)
+        val useGlasmio = cfg.enabled && cfg.glassmioEnabled && cfg.liquidGlassEnabled && !cfg.solidBarEnabled && cfg.backdropCapture
+        if (usingGlass != useGlasmio) {
+            usingGlass = useGlasmio
+            effectKey=""
+            if (useGlasmio) {
+                halo.hide()
+                PostureGlass.track(anchor,false)
+            } else glasmio.release()
+        }
         if (!cfg.enabled) { halo.hide();return false }
         val density=anchor.resources.displayMetrics.density
         val w=frame.width;val h=frame.height
-        val radius=if(shape.radius>0) min(shape.radius,h/2f) else min(28f*density,h/2f)
+        val radius=replyRadius(shape,h,density)
         val next="$w/$h/$radius"
-        val lens=shader
-        prepareContour(frame,shape)
+        val lens=if(useGlasmio) null else shader
+        prepareContour(frame,shape,useGlasmio)
         val dark=anchor.resources.configuration.uiMode and 0x30==0x20
         val base=if(dark) Color.rgb(32,32,34) else Color.WHITE
         if (cfg.solidBarEnabled) {
@@ -91,7 +126,7 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
         val blend=expansion*expansion*(3f-2f*expansion)
         val lensHeight=(LENS_HEIGHT_DP+(EXPANDED_LENS_HEIGHT_DP-LENS_HEIGHT_DP)*blend)*density
         val lensAmount=(LENS_AMOUNT_DP+(EXPANDED_LENS_AMOUNT_DP-LENS_AMOUNT_DP)*blend)*density
-        val pad=ceil(NativeBackdropBlur.padding(blur,lensAmount * cfg.refractionPaddingScale)).toInt()
+        val pad=if (useGlasmio) 0 else ceil(NativeBackdropBlur.padding(blur,lensAmount * cfg.refractionPaddingScale)).toInt()
         val width=ceil(w+pad*2).toInt();val height=ceil(h+pad*2).toInt()
         // Publish complete recordings atomically. A temporary native source
         // gap must not erase the last valid material or reveal native styling.
@@ -116,8 +151,20 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
             }
             liveFrames++
         } else if(sample.hasDisplayList()) retainedFrames++ else waitingFrames++
+        if (useGlasmio) {
+            if (sampleEffect != null || recorded) {
+                sample.setRenderEffect(null)
+                sampleEffect = null
+            }
+            if (glasmio.draw(anchor, canvas, cfg, dark, sample, -samplePadding, -samplePadding,
+                    ceil(w).toInt(), ceil(h).toInt(), signature = sceneRecords.toLong(), contour = glassShape)) {
+                if (diagnostic != geometry) diagnostic=geometry
+                return true
+            }
+        }
         val key="$next/$blur/$pad/$lensHeight/$lensAmount/${cfg.liquidGlassEnabled}/${cfg.postureEffectsEnabled}:${cfg.refractionStrength}"
         if(effectKey!=key || cfg.postureEffectsEnabled) {
+            if(effectKey!=key) lens?.let { ContinuousControlOptics.bind(it,contour,radius) }
             effectKey=key
             val optical=if(cfg.liquidGlassEnabled) lens?.let {
                 it.setFloatUniform("size",w,h)
@@ -141,7 +188,7 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
             sample.setRenderEffect(currentEffect)
             sampleEffect=currentEffect
         }
-        if(exteriorVisible) halo.update(coordinate,contour,w,h,density,dark,next)
+        if(exteriorVisible && !useGlasmio) halo.update(coordinate,contour,w,h,density,dark,next)
         paint.color=base
         // The complete native pass is clipped to this same contour upstream.
         // No rectangular refill may reintroduce the old native boundary.
@@ -198,6 +245,8 @@ internal class XReplyMaterial(private val anchor: View,private val source: XRepl
         return true
     }
     fun close() {
+        usingGlass=false
+        glasmio.release()
         halo.close();sample.discardDisplayList();staging.discardDisplayList()
         sampleWidth=0f;sampleHeight=0f;samplePadding=0f;sampleInputs=null;sampleEffect=null;effectKey=""
         PostureGlass.track(anchor,false)

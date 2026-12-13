@@ -6,7 +6,7 @@ import java.util.function.Predicate;
 
 /** Relations, rather than resource numbers or private controller symbols. */
 public final class WeChatMomentsBindingContract {
-    public record Binding<T>(T frost, T source, T header, T toolbar) {}
+    public record Binding<T>(T frost, T source, T feed, T header, T toolbar) {}
 
     public static <T> Binding<T> resolve(List<T> views, Function<T, T> parent,
             Predicate<T> frost, Predicate<T> feed, Predicate<T> overlay,
@@ -33,7 +33,7 @@ public final class WeChatMomentsBindingContract {
             T bar = headers.get(0);
             List<T> bars = views.stream().filter(toolbar).filter(v -> parent.apply(v) == bar).toList();
             if (bars.size() != 1 || result != null) return null;
-            result = new Binding<>(surface, source, bar, bars.get(0));
+            result = new Binding<>(surface, source, feeds.get(0), bar, bars.get(0));
         }
         return result;
     }

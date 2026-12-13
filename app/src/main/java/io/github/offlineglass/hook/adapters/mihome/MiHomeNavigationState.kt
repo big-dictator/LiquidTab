@@ -6,15 +6,68 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
 import android.view.ViewGroup
-import android.widget.TextView
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.localizeNavigationLabel
 
 /** Mi Home's APK-owned icon views and labels, drawn without scaling its native row. */
 internal class MiHomeNavigationState : AppNavigationState {
-    private var activeHost: io.github.offlineglass.hook.GlassHostLayout? = null
-    private var items: List<View> = emptyList()
+    private var bar: MiHomeBar? = null
+    private var tintAnimator: android.animation.ValueAnimator? = null
+    private var tintTarget: Float? = null
+    private var tintFraction = 1f
+
+    override fun surfaceTintFraction(): Float = tintFraction
+    override val appliesPageTintToSolidFill = true
+    override fun panelShadowOpacity(): Float =
+        HOME_SHADOW_OPACITY + (1f - HOME_SHADOW_OPACITY) * tintFraction
+
+    private fun updatePageTint(host: View, nativeIndex: Int) {
+        val target = if (nativeIndex == 0) 0f else 1f
+        if (tintTarget == target) return
+        val initial = tintTarget == null
+        tintTarget = target
+        tintAnimator?.cancel()
+        tintAnimator = null
+        if (initial || tintFraction == target) {
+            applyPageTint(host, target)
+            return
+        }
+        tintAnimator = android.animation.ValueAnimator.ofFloat(tintFraction, target).apply {
+            duration = 220L
+            interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                applyPageTint(host, it.animatedValue as Float)
+            }
+            start()
+        }
+    }
+
+    private fun applyPageTint(host: View, fraction: Float) {
+        tintFraction = fraction
+        host.invalidateOutline()
+        host.invalidate()
+    }
+    private var observedRoot: View? = null
+    private var editor: MiHomeDeviceEditor? = null
+    private var editorLayoutChanged = true
+    private val editorLayout = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+        editorLayoutChanged = true
+    }
+
+    private fun observeEditor(root: View) {
+        if (observedRoot === root) return
+        stopObservingEditor()
+        observedRoot = root
+        root.viewTreeObserver.addOnGlobalLayoutListener(editorLayout)
+    }
+
+    private fun stopObservingEditor() {
+        observedRoot?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(editorLayout)
+        observedRoot = null
+        editor = null
+        editorLayoutChanged = true
+    }
     private val edgeMask = android.graphics.Path()
     private val edgeBounds = RectF()
     private val edgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -50,26 +103,26 @@ internal class MiHomeNavigationState : AppNavigationState {
          density: Float, barHeightPx: Int,
         surfaceColor: () -> Int,
     ) {
-        activeHost = host as? io.github.offlineglass.hook.GlassHostLayout
-        val navigation = findBottomNavigation(source, host.rootView) ?: return
-        // The native indicator may wrap its tab views; prefer its own ordered list.
-        val reflected = runCatching {
-            io.github.offlineglass.hook.compat.XposedHelpers.callMethod(navigation, "getTabViewList") as? List<*>
-        }.getOrNull()?.filterIsInstance<View>().orEmpty()
-        if (reflected.size in 4..5) {
-            items = reflected
-            return
+        if (bar?.source !== source || bar?.isCurrent() != true) {
+            bar = source?.let(MiHomeBar::bind)
         }
-        val fresh = ArrayList<View>(5)
-        for (index in 0 until navigation.childCount) {
-            val child = navigation.getChildAt(index)
-            if (readField(child, "mImageView") is View || readField(child, "mAnimView") is View) fresh += child
-        }
-        if (fresh.size in 4..5) items = fresh
+        bar?.selectedIndex()?.let { updatePageTint(host, it) }
     }
 
     override fun suppressNativeChrome(source: ViewGroup?) {
-        activeHost?.suppressNativeMiHomeBottomBar(source)
+        val binding = bar?.takeIf { it.source === source && it.isCurrent() } ?: return
+        binding.source.alpha = 0f
+    }
+
+    override fun onHostDetached() = dispose()
+
+    override fun dispose() {
+        stopObservingEditor()
+        tintAnimator?.cancel()
+        tintAnimator = null
+        tintTarget = null
+        tintFraction = 1f
+        bar = null
     }
 
     override fun adjustFloatingActions(host: View, source: ViewGroup?) {
@@ -79,28 +132,36 @@ internal class MiHomeNavigationState : AppNavigationState {
     // Runs on the root pre-draw even while the bar is GONE; no stale host or visibility timer.
     override fun hostPageAllowsNavigation(
         host: io.github.offlineglass.hook.GlassHostLayout, root: View?,
-    ): Boolean = !host.isMiHomeDeviceEditMode()
+    ): Boolean {
+        val window = root ?: return true
+        observeEditor(window)
+        if (editorLayoutChanged || editor?.isVisible() == false) {
+            editorLayoutChanged = false
+            editor = MiHomeDeviceEditor.find(window)
+        }
+        return editor?.isVisible() != true
+    }
 
-    override fun dispose() { activeHost = null; items = emptyList() }
 
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
-        val item = items.getOrNull(index)
-        val clicked = item?.performClick() == true
-        val switched = clicked || findBottomNavigation(source, host.rootView)?.let { navigation ->
-            runCatching {
-                io.github.offlineglass.hook.compat.XposedHelpers.callMethod(navigation, "setCurrentItem", index)
-                true
-            }.getOrDefault(false)
-        } == true
-        if (switched) host.postInvalidateOnAnimation()
-        return switched
+        val binding = bar?.takeIf { it.source === source && it.isCurrent() } ?: return false
+        val tab = binding.tabs.getOrNull(index)?.view ?: return false
+        // The native item listener handles both switching and tapping the current tab again.
+        if (!tab.isEnabled || !tab.performClick()) return false
+        host.postInvalidateOnAnimation()
+        return true
     }
 
     override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? {
-        val navigation = findBottomNavigation(source, source?.rootView ?: return null) ?: return null
-        return runCatching {
-            (io.github.offlineglass.hook.compat.XposedHelpers.callMethod(navigation, "getSelectedTabIndex") as? Number)?.toInt()
-        }.getOrNull()?.takeIf { it in 0 until slotCount }
+        val binding = bar?.takeIf { it.source === source && it.isCurrent() } ?: return null
+        return binding.selectedIndex()
+    }
+
+    override fun glasmioArtworkAccent(index: Int, dark: Boolean): Int? {
+        val current = bar?.takeIf { it.isCurrent() } ?: return null
+        val tab = current.tabs.getOrNull(current.selectedIndex() ?: return null) ?: return null
+        val tint = tab.icon.imageTintList
+        return tint?.getColorForState(tab.icon.drawableState, tint.defaultColor) ?: tab.label.currentTextColor
     }
 
     override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
@@ -113,14 +174,11 @@ internal class MiHomeNavigationState : AppNavigationState {
         val normalColor = if (frame.darkGlass) 0xFFE5E5E5.toInt() else 0xFF8A8A8A.toInt()
         labelPaint.textSize = 11f * frame.scaledDensity
         frame.enabledIndices.forEachIndexed { visualIndex, index ->
-            val item = items.getOrNull(index)
+            val item = bar?.tabs?.getOrNull(index)
             val centerX = horizontalPadding + (visualIndex + .5f) * frame.slotWidth
             canvas.save(); canvas.scale(frame.iconScale * frame.extraScale, frame.iconScale * frame.extraScale,
                 centerX, frame.height / 2f)
-            val image = item?.let { readField(it, "mImageView") } as? View
-            val animation = item?.let { readField(it, "mAnimView") } as? View
-            val icon = animation?.takeIf { it.visibility == View.VISIBLE && it.width > 0 && it.height > 0 }
-                ?: image?.takeIf { it.width > 0 && it.height > 0 }
+            val icon = item?.icon?.takeIf { it.width > 0 && it.height > 0 }
             if (icon != null) {
                 val destination = RectF(centerX - iconSize / 2f, iconCenterY - iconSize / 2f,
                     centerX + iconSize / 2f, iconCenterY + iconSize / 2f)
@@ -136,7 +194,7 @@ internal class MiHomeNavigationState : AppNavigationState {
                     canvas.restoreToCount(save)
                 }
             }
-            val text = item?.let { readField(it, "mText") } as? TextView
+            val text = item?.label
             val label = text?.text?.toString()?.trim().orEmpty().ifEmpty { labels.getOrElse(index) { "" } }
             labelPaint.color = text?.currentTextColor ?: if (index == frame.selectedIndex) 0xFF2587E8.toInt() else normalColor
             if (!frame.iconOnly || icon == null) canvas.drawText(frame.localizeNavigationLabel(label), centerX, labelBaseline, labelPaint)
@@ -144,34 +202,8 @@ internal class MiHomeNavigationState : AppNavigationState {
         }
     }
 
-    private fun findBottomNavigation(source: ViewGroup?, root: View): ViewGroup? {
-        var ancestor: View? = source
-        repeat(6) {
-            if (ancestor?.javaClass?.name == BOTTOM_NAV_CLASS) return ancestor as? ViewGroup
-            ancestor = ancestor?.parent as? View
-        }
-        val stack = ArrayDeque<Pair<View, Int>>(); stack += root to 0
-        while (stack.isNotEmpty()) {
-            val (view, depth) = stack.removeLast()
-            if (view is ViewGroup && view.javaClass.name == BOTTOM_NAV_CLASS) return view
-            if (view is ViewGroup && depth < 12) for (index in 0 until view.childCount) stack += view.getChildAt(index) to depth + 1
-        }
-        return null
-    }
-
-    private fun readField(instance: Any, name: String): Any? = runCatching {
-        var type: Class<*>? = instance.javaClass
-        while (type != null) {
-            runCatching { type.getDeclaredField(name) }.getOrNull()?.let { field ->
-                field.isAccessible = true; return field.get(instance)
-            }
-            type = type.superclass
-        }
-        null
-    }.getOrNull()
-
     private companion object {
-        const val BOTTOM_NAV_CLASS = "com.xiaomi.smarthome.newui.buttomtab.TabPageIndicatorNew"
+        const val HOME_SHADOW_OPACITY = 0.15f
         val LABELS_FOUR = arrayOf("米家", "智能", "产品", "我的")
         val LABELS_FIVE = arrayOf("米家", "智能", "产品", "商城", "我的")
     }

@@ -400,7 +400,29 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
    model=candidate;
   }
   if(!model)return {};
-  return {(x>>12)&511u,(y>>12)&511u,model};
+  HomeMaterialRoleSites::WidgetGrid result{(x>>12)&511u,(y>>12)&511u,model,0};
+  const char* gadget="GadgetWidgetContainer.buildWidget";
+  const char* width="WidgetContainerWidget.widgetContainerWidth";
+  const char* height="WidgetContainerWidget.widgetContainerHeight";
+  std::unordered_map<std::string,Definition> shared;
+  metadata.definitions({gadget,width,height},shared);
+  if(shared.size()!=3)return result;
+  for(const auto& def:shared)if(def.second.kind!=2||def.second.size>8192||
+     !verified(def.second.address,def.second.size))return result;
+  for(const auto* axis:{width,height}){
+   const auto body=shared.at(axis);
+   const auto built=shared.at(gadget);
+   unsigned model_reads=0,spans=0,callers=0;
+   const auto gadget_model=next.widget_owners.model_fields[1];
+   for(auto pc=body.address;pc+8<=body.address+body.size;pc+=4){
+    if(read(pc)==(0xb8400020|(gadget_model<<12))&&read(pc+4)==0x8b1c8000)++model_reads;
+    if(read(pc)==(x&~0x20u)&&read(pc+4)==(y&~0x20u))++spans;
+   }
+   for(const auto& call:calls(built.address,built.size))callers+=call.target==body.address;
+   if(model_reads<2||!spans||callers!=1)return result;
+  }
+  result.gadget_model=next.widget_owners.model_fields[1];
+  return result;
  }();
  next.large_folder=[&]()->HomeMaterialRoleSites::LargeFolder{
   const char* predicate="FolderIconWidget.is1x1Folder";
@@ -580,6 +602,7 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
   if(payload_spill>=-8||payload_spill<-1024||payload_spill%8||package_field==layout_field)return result;
   const auto origin=image.at(inner);
   unsigned boxes=0,mint=0;
+  uintptr_t mint_allocator=0;
   for(auto pc=origin.address;pc+44<=resources;pc+=4){
    if(read(pc)!=retained||read(pc+4)!=0xf8316ba2||read(pc+8)!=(0xb8000040|(package_field<<12))||
       read(pc+20)!=0x937f7860||read(pc+24)!=0xeb80047f||read(pc+28)!=0x54000060||
@@ -591,17 +614,24 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
    if(!verified(stub,40)||(lo&0xffe0001f)!=0xd2800001||(hi&0xffe0001f)!=0xf2a00001||
       read(stub+32)!=0xf81ff001||read(stub+36)!=0xd65f03c0)continue;
    mint=((lo>>5&65535u)|(hi>>5&65535u)<<16)>>12;++boxes;
+   mint_allocator=stub;
   }
   if(boxes!=1||!mint)return result;
+  result.mint_cid=mint;
   // Both the prederived entry and the live typed-array lookup feed the
   // same unboxed resource ID here, before boxing and the drawable cache key.
   const auto lookup=edge(drawable,resource_id),cached=edge(drawable,cache),uncached=edge(drawable,loader);
   if(!lookup||!cached||!uncached||lookup>=uncached||uncached>=cached)return result;
   const auto lookup_body=image.at(drawable);
-  if(lookup-44<lookup_body.address||lookup+24>lookup_body.address+lookup_body.size||
-     read(lookup+4)!=0xaa0003e3||read(lookup+8)!=0xf85703a2||
-     read(lookup+12)!=0xf81983a3||read(lookup+16)!=0x937f7860||
+  if(lookup-44<lookup_body.address||lookup+32>lookup_body.address+lookup_body.size||
+     read(lookup+4)!=0xaa0003e3||(read(lookup+8)&0xfff07fffu)!=0xf85003a2||
+     (read(lookup+12)&0xfff07fffu)!=0xf81003a3||read(lookup+16)!=0x937f7860||
      read(lookup+20)!=0xeb80047f)return result;
+  const auto receiver_reload=read(lookup+8);
+  const auto resource_spill=read(lookup+12);
+  if((receiver_reload&0x001ff000u)==(resource_spill&0x001ff000u)||
+     read(lookup+24)!=0x54000060||
+     !home_dock_app::call_to(read(lookup+28),lookup+28,mint_allocator))return result;
   const auto prederived=read(lookup-36);
   if(read(lookup-40)!=0xaa0003e3||prederived>>26!=5||
      uintptr_t(home_engine::destination(prederived,lookup-36))!=lookup+8)return result;
@@ -610,27 +640,89 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
   result.inflate_begin=origin.address;result.inflate_end=origin.address+origin.size;
   result.image_begin=init.address;result.image_end=init.address+init.size;
   result.payload_spill=payload_spill;result.package_field=package_field;
-  result.layout_field=layout_field;result.mint_cid=mint;
+  result.layout_field=layout_field;
   return result;
  }();
  const auto& decoration=next.widget_decoration;
+ next.remote_view_identity=[&]()->HomeMaterialRoleSites::RemoteViewIdentity{
+  const char* id="FlutterView.viewId";
+  const char* tag="ViewWidgetConverter.createViewFromTag";
+  const char* context="FlutterViewController.setResourceContext";
+  std::unordered_map<std::string,Definition> native;
+  metadata.definitions({id,tag,context},native);
+  if(native.size()!=3)return {};
+  for(const auto& row:native)if(row.second.kind!=2||row.second.size<32||
+     row.second.size>8192||row.second.size%4||!verified(row.second.address,row.second.size))return {};
+  const auto view_id=native.at(id).address;
+  const auto controller=read(view_id),view_field=read(view_id+20);
+  if((controller&0xffe00fff)!=0xb8400022||read(view_id+4)!=0x8b1c8042||
+     (view_field&0xffe00fff)!=0xb8400040||read(view_id+24)!=0x8b1c8000||
+     read(view_id+28)!=0xd65f03c0)return {};
+  const unsigned controller_field=(controller>>12)&511u;
+  const auto body=native.at(tag);
+  const auto ctx=native.at(context).address;
+  uintptr_t site=0;
+  for(const auto& edge:calls(body.address,body.size))if(edge.target==ctx){
+   if(site||edge.at<body.address+28)return {};
+   site=edge.at;
+  }
+  const auto package=read(ctx+16);
+  if(!site||read(site-28)!=(0xb8400001|(controller_field<<12))||read(site-24)!=0x8b1c8021||
+     (read(site-16)&0xffe00fff)!=0xb8400082||read(site-12)!=0x8b1c8042||
+     read(ctx+8)!=0xaa0203e0||read(ctx+12)!=0xaa0103e4||(package&0xffe00fff)!=0xb8000080)return {};
+  return {controller_field,(package>>12)&511u,(view_field>>12)&511u};
+ }();
+ const auto& identity=next.remote_view_identity;
+ next.step_background_setter=[&]()->uintptr_t{
+  if(!identity||!decoration.string_cid||!decoration.mint_cid)return 0;
+  const char* set="FlutterViewController.setBackgroundResource";
+  const char* theme="FlutterViewController._resolveResourceTheme";
+  const char* cache="DrawableInflateCache.getOrLoad";
+  const char* set_runtime="FlutterViewController.setBackgroundAtRuntime";
+  std::unordered_map<std::string,Definition> methods;
+  metadata.definitions({set,theme,cache,set_runtime},methods);
+  if(!methods.count(set)||!methods.count(theme)||!methods.count(cache))return 0;
+  const auto body=methods.at(set);
+  const auto minimum=body.address;
+  if(body.kind!=2||body.size<64||body.size>8192||body.size%4||!verified(minimum,body.size)||
+     read(minimum)!=0xa9bf79fd||read(minimum+4)!=0xaa0f03fd||
+     read(minimum+12)!=0xf81f83a1||read(minimum+16)!=0xf81f03a2)return 0;
+  unsigned theme_calls=0,load_calls=0,clear_paths=0,package_reads=0;
+  for(const auto& edge:calls(minimum,body.size)){
+   theme_calls+=edge.target==methods.at(theme).address;
+   load_calls+=edge.target==methods.at(cache).address;
+  }
+  const auto runtime=methods.find(set_runtime);
+  const bool runtime_verified=runtime!=methods.end()&&runtime->second.kind==2&&
+    runtime->second.size>=16&&runtime->second.size<=8192&&verified(runtime->second.address,runtime->second.size);
+  for(auto pc=minimum;pc+40<=minimum+body.size;pc+=4){
+   package_reads+=read(pc)==(0xb8400001|(identity.package_name<<12))&&read(pc+4)==0x8b1c8021;
+   if(read(pc)!=0x6b16007f||read(pc+4)!=0x54000040||
+      (read(pc+8)&0xff00001f)!=0x35000003)continue;
+   // A zero resource clears this view's backdrop either through its Dart
+   // dispatch slot or by calling the explicit runtime-background setter.
+   const bool dispatch=read(pc+12)==0xf85f83a4&&read(pc+16)==0xf85ff080&&read(pc+20)==0xd34c7c00;
+   const bool direct=runtime_verified&&read(pc+12)==0xf85f83a1&&read(pc+16)==0xaa1603e2&&
+     home_dock_app::call_to(read(pc+20),pc+20,runtime->second.address)&&
+     read(pc+24)==0xaa1603e0&&read(pc+36)==0xd65f03c0;
+   clear_paths+=dispatch||direct;
+  }
+  return theme_calls==1&&load_calls==1&&package_reads==1&&clear_paths==1?minimum:0;
+ }();
  next.calendar_tint=[&]()->HomeMaterialRoleSites::CalendarTint{
-  if(!decoration.string_cid||!decoration.mint_cid)return {};
+  if(!identity||!decoration.string_cid||!decoration.mint_cid)return {};
   const char* apply="AppWidgetHostViewState._applyBlurOnViews";
   const char* from_default="ColorStateList.getDefaultColor";
   const char* opaque="DrawableDecoration.isOpaqueBackground";
-  const char* tag="ViewWidgetConverter.createViewFromTag";
-  const char* context="FlutterViewController.setResourceContext";
-  const char* id="FlutterView.viewId";
   const char* child="FlutterViewGroup.getChildAt";
   const char* bind="FlutterViewGroup._bindChildViewHierarchy";
   const char* progress="_srcAtopProgressBarTint";
   const char* alpha8="_progressBarAlpha8";
   const char* channels[]={"Color.a","Color.r","Color.g","Color.b"};
   std::unordered_map<std::string,Definition> native;
-  metadata.definitions({apply,from_default,opaque,tag,context,id,child,bind,progress,alpha8,
+  metadata.definitions({apply,from_default,opaque,child,bind,progress,alpha8,
                         channels[0],channels[1],channels[2],channels[3]},native);
-  if(native.size()!=14)return {};
+  if(native.size()!=11)return {};
   for(const auto& row:native)if(row.second.kind!=2||row.second.size<8||
      row.second.size>8192||row.second.size%4||!verified(row.second.address,row.second.size))return {};
   auto unique_call=[&](const char* from,const char* to){
@@ -643,18 +735,6 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
    return found;
   };
   HomeMaterialRoleSites::CalendarTint result{};
-  const auto view_id=native.at(id).address;
-  const auto controller=read(view_id),view_field=read(view_id+20);
-  if((controller&0xffe00fff)!=0xb8400022||read(view_id+4)!=0x8b1c8042||
-     (view_field&0xffe00fff)!=0xb8400040||read(view_id+24)!=0x8b1c8000||
-     read(view_id+28)!=0xd65f03c0)return {};
-  result.controller=(controller>>12)&511u;result.view_id=(view_field>>12)&511u;
-  const auto site=unique_call(tag,context),ctx=native.at(context).address;
-  const auto package=read(ctx+16);
-  if(!site||read(site-28)!=(0xb8400001|(result.controller<<12))||read(site-24)!=0x8b1c8021||
-     (read(site-16)&0xffe00fff)!=0xb8400082||read(site-12)!=0x8b1c8042||
-     read(ctx+8)!=0xaa0203e0||read(ctx+12)!=0xaa0103e4||(package&0xffe00fff)!=0xb8000080)return {};
-  result.package_name=(package>>12)&511u;
   for(size_t i=0;i<4;++i){
    const auto getter=native.at(channels[i]).address;
    const auto load=read(getter);
@@ -681,21 +761,25 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
    result.list_data=(read(pc)>>12)&511u;result.array_start=(read(pc+12)>>12)&511u;++arrays;
   }
   if(groups!=1||lists!=1||arrays!=1||result.group_count>32||
-     read(children.address+20)!=(0xb8400024|(result.controller<<12)))return {};
+     read(children.address+20)!=(0xb8400024|(identity.controller<<12)))return {};
   // Follow the same LayoutChild wrappers that the native hierarchy binder
   // removes when connecting child controllers to their parent.
   const auto hierarchy=native.at(bind);
   uintptr_t join=0;
   for(auto pc=hierarchy.address;pc+24<=hierarchy.address+hierarchy.size;pc+=4){
    const auto move=read(pc),load=read(pc+12),branch=read(pc+20);
-   if((move&0xffe0001f)!=0xd2800011||read(pc+4)!=0xeb11003f||
-      read(pc+8)!=0x54000081||(load&0xffe00fff)!=0xb8400043||
-      read(pc+16)!=0x8b1c8063||branch>>26!=5)continue;
+   const auto receiver=load&31u;
+   if((move&0xffe0001f)!=0xd2800011||(read(pc+4)&0xfffffc1f)!=0xeb11001f||
+      read(pc+8)!=0x54000081||(load&0xffe00c00)!=0xb8400000||
+      read(pc+16)!=(0x8b1c8000u|receiver<<5|receiver)||branch>>26!=5)continue;
    const auto target=uintptr_t(home_engine::destination(branch,pc+20));
    if(join&&target!=join)continue;
-   if(target<=pc||target+24>hierarchy.address+hierarchy.size||
-      read(target)!=0xf85ff064||read(target+4)!=0xd34c7c84||
-      (read(target+8)&0xffe0001f)!=0x92800011||read(target+12)!=0x8b110090||
+   if(target<=pc||target+24>hierarchy.address+hierarchy.size)continue;
+   const auto tag_register=read(target)&31u;
+   if(read(target)!=(0xf85ff000u|receiver<<5|tag_register)||
+      read(target+4)!=(0xd34c7c00u|tag_register<<5|tag_register)||
+      (read(target+8)&0xffe0001f)!=0x92800011||
+      read(target+12)!=(0x8b110010u|tag_register<<5)||
       (read(target+16)&0xffc003ff)!=0xf100021f||
       (read(target+20)&0xff00001f)!=0x54000009)continue;
    join=target;
@@ -710,7 +794,8 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
   // The host's blur target lookup uses the same growable-list representation.
   const auto body=native.at(apply);
   const auto origin=body.address,end=origin+body.size;
-  if(!unique_call(apply,from_default)||!unique_call(apply,opaque)||
+  const auto opaque_check=unique_call(apply,opaque);
+  if(!unique_call(apply,from_default)||!opaque_check||
      read(origin)!=0xa9bf79fd||read(origin+4)!=0xaa0f03fd||
      (read(origin+12)&0xffe00fff)!=0xf80003a2||
      read(origin+16)!=0xd2800000||(read(origin+20)&0xffe00fff)!=0xf80003a0||
@@ -718,7 +803,7 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
      read(origin+40)!=(0xb8400041|(result.list_data<<12))||
      read(origin+44)!=0x8b1c8021||read(origin+48)!=0x8b000830||
      read(origin+52)!=(0xb8400203|(result.array_start<<12))||
-     read(origin+56)!=0x8b1c8063||read(origin+60)!=(0xb8400061|(result.controller<<12)))return {};
+     read(origin+56)!=0x8b1c8063||read(origin+60)!=(0xb8400061|(identity.controller<<12)))return {};
   auto spill=[](uint32_t word){return int((word>>12)&511u)-512;};
   result.list_spill=spill(read(origin+12));result.index_spill=spill(read(origin+20));
   auto pool=[&](uintptr_t pc,unsigned reg){
@@ -747,7 +832,10 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
    const auto target=pc+20+4*((read(pc+20)>>5)&16383u);
    if(target<=pc||target+8>end||pool(target,4)!=fallback||
       (read(pc+32)&0xffe00fff)!=0xf84003a3||read(pc+56)!=0xaa0303e1||
-      read(pc+68)!=0x9108e81e||read(pc+76)!=0xd63f03c0)continue;
+      (read(pc+68)&0xffc003ffu)!=0x9100001e||read(pc+72)!=0xf87e7abe||
+      read(pc+76)!=0xd63f03c0||opaque_check+56>end||
+      read(opaque_check+44)!=read(pc+68)||read(opaque_check+48)!=read(pc+72)||
+      read(opaque_check+52)!=read(pc+76))continue;
    result.color_spill=spill(read(pc+32));result.route=pc;++routes;
   }
   if(routes!=1)return {};
@@ -755,7 +843,7 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
   return result;
  }();
  auto& clock=next.clock_widget;
- auto clock_methods=[&](const std::unordered_set<std::string>& names){
+ auto verified_methods=[&](const std::unordered_set<std::string>& names){
   std::unordered_map<std::string,Definition> defs;
   metadata.definitions(names,defs);
   if(defs.size()!=names.size())return decltype(defs){};
@@ -766,11 +854,234 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
   }
   return defs;
  };
+ next.maml_radius=[&]()->HomeMaterialRoleSites::MamlRadius{
+  const char* publish="MamlWidgetGetxController._pushWidgetRadius";
+  const char* compute="MamlWidgetGetxController.computeRoundedCornersRadius";
+  const char* density="DeviceConfig.systemDensity";
+  const char* set="MamlController.putVariableNumber";
+  const char* run="MamlController._checkAndRun";
+  const auto defs=verified_methods({publish,compute,density,set,run});
+  if(defs.empty())return {};
+  const auto producer=defs.at(publish),setter=defs.at(set);
+  // The widget host converts its logical radius to MAML pixels before
+  // submitting the variable. Leave all other putVariableNumber callers alone.
+  if(read(setter.address)!=0xa9bf79fd||read(setter.address+4)!=0xaa0f03fd||
+     read(setter.address+20)!=0xfc1e83a0)return {};
+  const auto writes=calls(setter.address,setter.size);
+  if(std::count_if(writes.begin(),writes.end(),[&](const Call& edge){
+   return edge.target==defs.at(run).address;
+  })!=1)return {};
+  uintptr_t measured=0,density_read=0,write=0;
+  for(const auto& edge:calls(producer.address,producer.size)){
+   if(edge.target==defs.at(compute).address){
+    if(measured)return {};
+    measured=edge.at;
+   }
+   if(edge.target==defs.at(density).address){
+    if(density_read)return {};
+    density_read=edge.at;
+   }
+   if(edge.target==setter.address){
+    if(write||edge.at<producer.address+12||read(edge.at-12)!=0x4ea21c40||
+       (read(edge.at-8)&0xffc003ff)!=0x91400362||
+       (read(edge.at-4)&0xffc003ff)!=0xf9400042)return {};
+    write=edge.at;
+   }
+  }
+  if(!measured||measured>=density_read||density_read>=write)return {};
+  unsigned pixels=0;
+  for(auto pc=density_read+4;pc<write;pc+=4)pixels+=read(pc)==0x1e600822;
+  const unsigned variable_pool=(((read(write-8)>>10)&4095u)<<12)+
+                               (((read(write-4)>>10)&4095u)*8);
+  return pixels==1&&variable_pool?
+   HomeMaterialRoleSites::MamlRadius{setter.address,write+4,variable_pool}:HomeMaterialRoleSites::MamlRadius{};
+ }();
+ next.widget_stack_background=[&]()->HomeMaterialRoleSites::WidgetStackBackground{
+  const char* wrap="WidgetContainerWidget.wrapWithStackBackground";
+  const char* maml="MamlWidgetContainer._mamlWidget";
+  const char* phone="MiuiWidgetContainer._buildPhoneWidgetContainer";
+  const char* pad="MiuiWidgetContainer._buildPadWidgetContainer";
+  const char* pad_scale="MiuiWidgetContainer._wrapPadHostViewWithFullSizeScale";
+  const char* maml_radius="MamlWidgetGetxController.computeRoundedCornersRadius";
+  const char* miui_radius="MiuiWidgetGetxController.computeRoundedCornersRadius";
+  const char* miui_view="MiuiWidgetGetxController.buildAppWidgetView";
+  std::unordered_map<std::string,Definition> functions;
+  metadata.definitions({wrap,maml,phone,pad,pad_scale,maml_radius,miui_radius,miui_view},functions);
+  if(!functions.count(wrap))return {};
+  const auto wrapper=functions.at(wrap);
+  const auto entry=wrapper.address;
+  if(wrapper.kind!=2||wrapper.size<88||wrapper.size>1024||!verified(entry,wrapper.size)||
+     read(entry)!=0xa9bf79fd||read(entry+4)!=0xaa0f03fd||read(entry+12)!=0xaa0303e0||
+     (read(entry+24)&0xffe00fff)!=0xf80003a3||(read(entry+28)&0xffe00fff)!=0xf80003a5)return {};
+  // Match the branch that returns the original foreground before building
+  // the native stack background and its opacity/filter wrappers.
+  if(read(entry+60)!=(read(entry+28)^0x00400007u)||
+     (read(entry+64)&0xfff8001f)!=0x36200002||
+     read(entry+68)!=(read(entry+24)^0x00400003u)||
+     read(entry+72)!=0xaa1d03ef||read(entry+76)!=0xa8c179fd||read(entry+80)!=0xd65f03c0)return {};
+  HomeMaterialRoleSites::WidgetStackBackground result{};
+  unsigned count=0;
+  for(const auto* factory:{maml,phone,pad}){
+   const bool is_maml=factory==maml;
+   const auto producer=functions.find(factory),radius=functions.find(is_maml?maml_radius:miui_radius);
+   const auto view=functions.find(miui_view);
+   if(producer==functions.end()||radius==functions.end()||(!is_maml&&view==functions.end()))continue;
+   const auto body=producer->second;
+   if(body.kind!=2||!body.size||body.size>4096||!verified(body.address,body.size))continue;
+   // AOT places the Obx render closure just after its named factory. Verify
+   // the entire route from the native radius/view producers through the
+   // backdrop call. Placeholder-only factories never participate here.
+   const auto begin=body.address+body.size;
+   if(read(begin)!=0xa9bf79fd||read(begin+4)!=0xaa0f03fd||read(begin+12)!=0xf9400ba0)continue;
+   uintptr_t call_site=0;
+   bool uses_radius=false,uses_view=is_maml;
+   for(const auto& call:calls(begin,1024)){
+    uses_radius|=call.target==radius->second.address;
+    if(!is_maml)uses_view|=call.target==view->second.address;
+    if(call.target!=entry)continue;
+    if(call_site||!uses_radius||!uses_view){call_site=0;break;}
+    // Child in x3 and the native unboxed radius in d0 must reach the wrapper.
+    const auto child=read(call.at-8),radius_arg=read(call.at-4);
+    const bool direct_child=(child&0xffe00fff)==0xf84003a3;
+    const bool maml_child=is_maml&&read(call.at-20)==0xaa0103e3&&read(call.at+4)==0xaa0003e1;
+    const auto scale=functions.find(pad_scale);
+    const auto scale_call=read(call.at-24);
+    const bool pad_child=factory==pad&&scale!=functions.end()&&(scale_call>>26)==37&&
+     uintptr_t(home_engine::destination(scale_call,call.at-24))==scale->second.address&&
+     read(call.at-12)==0xaa0003e3;
+    if(!direct_child&&!maml_child&&!pad_child)continue;
+    if((radius_arg&0xffe00fff)!=0xfc4003a0&&(read(call.at-8)&0xffe00fff)!=0xfc4003a0)continue;
+    call_site=call.at;
+   }
+   if(call_site&&verified(begin,call_site+8-begin))result.live_callers[count++]=call_site+4;
+  }
+  if(count)result.entry=entry;
+  return result;
+ }();
+ next.widget_clip=[&]()->HomeMaterialRoleSites::WidgetClip{
+  if(!next.widget_owners)return {};
+  const char* render="RenderObjectElement.renderObject";
+  const char* layer="RenderObject.layer";
+  const char* set_engine="Layer.engineLayer=";
+  const char* dispose="_NativeEngineLayer._dispose$Method$FfiNative";
+  const char* create_element="SingleChildRenderObjectWidget.createElement";
+  const auto base=verified_methods({render,layer,set_engine,dispose,create_element});
+  if(base.empty())return {};
+  auto field=[](uint32_t instruction){return (instruction>>12)&511u;};
+  auto& element=base.at(render);
+  auto& getter=base.at(layer);
+  if((read(element.address)&0xffe00fff)!=0xb8400020||read(element.address+4)!=0x8b1c8000||
+     (read(getter.address)&0xffe00fff)!=0xb8400022||read(getter.address+4)!=0x8b1c8042||
+     (read(getter.address+8)&0xffe00fff)!=0xb8400040||read(getter.address+12)!=0x8b1c8000||
+     read(getter.address+16)!=0xd65f03c0)return {};
+  HomeMaterialRoleSites::WidgetClip result{};
+  const auto create_element_body=base.at(create_element);
+  unsigned element_allocations=0;
+  for(const auto& edge:calls(create_element_body.address,create_element_body.size))if(const auto cid=tag(edge.target)){
+   result.element_type=cid;++element_allocations;
+  }
+  if(element_allocations!=1)return {};
+  result.render_field=field(read(element.address));
+  result.handle_field=field(read(getter.address));
+  result.layer_field=field(read(getter.address+8));
+  const auto setter=base.at(set_engine);
+  unsigned setters=0;
+  for(auto pc=setter.address;pc+56<=setter.address+setter.size;pc+=4){
+   if((read(pc)&0xffe00fff)!=0xb8400041||read(pc+4)!=0x8b1c8021||
+      (read(pc+16)&0xffe00fff)!=0xb8400023||read(pc+20)!=0x8b1c8063||
+      (read(pc+28)&0xffe00fff)!=0xb8400061||read(pc+32)!=0x8b1c8021||
+      (read(pc+44)&0xffe00fff)!=0xf8400024||read(pc+48)!=0xf9400081)continue;
+   const auto engine_field=field(read(pc));
+   bool store=false,dispose_call=false;
+   for(auto p=pc+52;p<setter.address+setter.size;p+=4)
+    store|=read(p)==(0xb8000040|(engine_field<<12));
+   for(const auto& call:calls(pc+52,setter.address+setter.size-pc-52))
+    dispose_call|=call.target==base.at(dispose).address;
+   if(!store||!dispose_call)continue;
+   result.engine_field=engine_field;result.native_ref_field=field(read(pc+16));
+   result.holder_field=field(read(pc+28));result.peer_field=field(read(pc+44));++setters;
+  }
+  if(setters!=1)return {};
+  const char* create[]={"ClipRRect.createRenderObject","ClipRSuperellipse.createRenderObject"};
+  const char* paint[]={"RenderClipRRect.paint","RenderClipRSuperellipse.paint"};
+  const char* push[]={"PaintingContext.pushClipRRectImage","PaintingContext.pushClipRSuperellipse"};
+  const char* scene[]={"ClipRRectLayer.addToScene","ClipRSuperellipseLayer.addToScene"};
+  const char* scene_push[]={"_NativeSceneBuilder.pushClipRRect","_NativeSceneBuilder.pushClipRSuperellipse"};
+  for(unsigned i=0;i<2;++i){
+   const auto defs=verified_methods({create[i],paint[i],push[i],scene[i],scene_push[i]});
+   if(defs.empty())continue;
+   const auto a=defs.at(create[i]),b=defs.at(paint[i]),c=defs.at(scene[i]);
+   unsigned render_cls=0,layer_cls=0,allocs=0,layer_matches=0,pushes=0,scene_matches=0;
+   for(const auto& call:calls(a.address,a.size))if(const unsigned cid=tag(call.target)){
+    render_cls=cid;++allocs;
+   }
+   for(const auto& call:calls(b.address,b.size))pushes+=call.target==defs.at(push[i]).address;
+   for(auto pc=b.address;pc+52<=b.address+b.size;pc+=4){
+    if(read(pc)!=(0xb8400067|(result.handle_field<<12))||read(pc+4)!=0x8b1c80e7||
+       read(pc+12)!=(0xb84000e8|(result.layer_field<<12))||read(pc+16)!=0x8b1c8108||
+       read(pc+40)!=0xd34c7c84||(read(pc+44)&0xffe0001f)!=0xd2800011||
+       read(pc+48)!=0xeb11009f)continue;
+    layer_cls=(read(pc+44)>>5)&65535u;++layer_matches;
+   }
+   for(const auto& call:calls(c.address,c.size))
+    if(call.target==defs.at(scene_push[i]).address&&call.at+16<=c.address+c.size&&
+       read(call.at+8)==0xaa0003e2&&
+       (read(call.at+12)>>26)==0x25&&
+       uintptr_t(home_engine::destination(read(call.at+12),call.at+12))==setter.address)
+     ++scene_matches;
+   if(allocs==1&&pushes==1&&layer_matches==1&&scene_matches==1){
+    result.render_types[i]=render_cls;result.layer_types[i]=layer_cls;
+   }
+  }
+  if(result.render_types[0]||result.render_types[1]){
+   if(read(setter.address)!=0xa9bf79fd||read(setter.address+4)!=0xaa0f03fd)return {};
+   result.mount=setter.address;
+  }
+  // The home container owns the card clip above ScrollAwareMamlWidget.
+  // Confirm the native content branch computes a card radius, then find
+  // the container allocated by the builder and given to the thumbnail manager.
+  const char* builder="WidgetMamlBuilder.build";
+  const char* container="MamlWidgetContainer._buildContentWidget";
+  const char* content="MamlWidgetContainer._mamlWidget";
+  const char* radius="MamlWidgetGetxController.computeRoundedCornersRadius";
+  const char* thumbnail="WidgetSnapshotManager.buildWidgetForThumbnail";
+  const auto maml=verified_methods({builder,container,content,radius,thumbnail});
+  if(maml.empty())return result;
+  const auto widget=maml.at(builder),outer=maml.at(container),inner=maml.at(content);
+  const auto outer_calls=calls(outer.address,outer.size),inner_calls=calls(inner.address,inner.size);
+  const auto invokes=[](const auto& edges,uintptr_t target){
+   return std::any_of(edges.begin(),edges.end(),[&](const Call& edge){return edge.target==target;});
+  };
+  if(!invokes(outer_calls,inner.address)||!invokes(inner_calls,maml.at(radius).address))return result;
+  const auto built=calls(widget.address,widget.size);
+  const auto snapshot=maml.at(thumbnail).address;
+  unsigned owner=0;
+  uintptr_t constructor=0;
+  for(size_t i=0;i+2<built.size();++i){
+   const auto candidate=tag(built[i].target);
+   if(!candidate||read(built[i+1].at-16)!=0xaa0003e1)continue;
+   const auto consumer=std::find_if(built.begin()+i+2,built.end(),[&](const Call& call){
+    return call.target==snapshot;
+   });
+   if(consumer==built.end()||consumer->at-built[i+1].at>80)continue;
+   // The first consumer constructs the allocated container. The snapshot
+   // consumer reloads that same object from the allocation's frame slot.
+   const auto save=read(built[i].at+4),load=read(consumer->at-12);
+   if((save&0xffe00fff)!=0xf80003a0||(load&0xffe00fff)!=0xf84003a2||
+      (save&0x001ff000)!=(load&0x001ff000))continue;
+   if(!verified(built[i+1].target,12)||(owner&&(owner!=candidate||constructor!=built[i+1].target)))return result;
+   owner=candidate;
+   constructor=built[i+1].target;
+  }
+  if(owner&&std::find(std::begin(next.widget_owners.containers),std::end(next.widget_owners.containers),owner)==
+            std::end(next.widget_owners.containers))result.maml_container=owner;
+  return result;
+ }();
  const char* create_clock="GadgetClock.createState";
  const char* update_clock="_GadgetClock.didUpdateWidget";
  const char* build_clock="_GadgetClock.build";
  const char* maml_from_zip="MamlAppWidget.fromZip";
- const auto gadget=clock_methods({create_clock,update_clock,build_clock,maml_from_zip});
+ const auto gadget=verified_methods({create_clock,update_clock,build_clock,maml_from_zip});
  if(!gadget.empty()){
   const auto create=gadget.at(create_clock),update=gadget.at(update_clock),build=gadget.at(build_clock);
   unsigned state=0,widget=0,allocators=0,checks=0,hosts=0;
@@ -785,13 +1096,63 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
   for(const auto& call:calls(build.address,build.size))hosts+=call.target==gadget.at(maml_from_zip).address;
   if(allocators==1&&checks==1&&hosts==1){clock.gadget_state=state;clock.gadget_widget=widget;}
  }
+ // The backdrop can be an ancestor of GadgetClock. Resolve the container's
+ // own model discriminator and confirm its clock arm allocates that child.
+ if(clock.gadget_widget&&next.widget_owners){
+  const char* container_build="GadgetWidgetContainer.buildWidget";
+  const char* resize="GadgetGetxController.getResizeScale";
+  const auto defs=verified_methods({container_build,resize});
+  if(!defs.empty()){
+   const auto body=defs.at(container_build);
+   const auto model=next.widget_owners.model_fields[1];
+   uintptr_t clock_child=0;unsigned clock_children=0;
+   for(const auto& call:calls(body.address,body.size))if(tag(call.target)==clock.gadget_widget){
+    clock_child=call.at;++clock_children;
+   }
+   auto branch_target=[&](uintptr_t pc){
+    const int32_t delta=(read(pc)>>5)&0x7ffff;
+    return pc+4*(delta-(delta&0x40000?0x80000:0));
+   };
+   HomeMaterialRoleSites::ClockWidget candidate{};
+   unsigned matches=0;
+   for(auto pc=body.address;clock_children==1&&model&&pc+108<=clock_child;pc+=4){
+    const auto field=read(pc+12);
+    if(read(pc)!=(0xb8400003|(model<<12))||read(pc+4)!=0x8b1c8063||
+       (field&0xffe0001f)!=0xd2800011||read(pc+16)!=0xb8716861||read(pc+24)!=0x93417c22)continue;
+    const auto begin=pc+36;
+    const auto cmp_max=read(begin),cmp_min=read(begin+8),cmp_low=read(begin+16);
+    const auto cmp_exact=read(begin+24),cmp_last=read(begin+40);
+    if((cmp_max&0xffc003ff)!=0xf100005f||(cmp_min&0xffc003ff)!=0xf100005f||
+       (cmp_low&0xffc003ff)!=0xf100005f||(cmp_last&0xffc003ff)!=0xf100005f||
+       (cmp_exact&0xffc003ff)!=0x7100003f)continue;
+    const auto arm=begin+56;
+    if((read(begin+4)&0xff00001f)!=0x5400000c||(read(begin+12)&0xff00001f)!=0x5400000c||
+       (read(begin+20)&0xff00001f)!=0x5400000c||(read(begin+28)&0xff00001f)!=0x54000000||
+       (read(begin+44)&0xff00001f)!=0x5400000a||branch_target(begin+12)!=arm||
+       branch_target(begin+28)!=arm||branch_target(begin+44)!=arm||
+       (read(arm)&0xffe00fff)!=0xb8400004||(read(clock_child+12)&0xffe00fff)!=0xb8000020)continue;
+    const unsigned min=(cmp_min>>10)&4095u,max=(cmp_max>>10)&4095u,exact=((cmp_exact>>10)&4095u)/2;
+    if(!exact||exact!=((cmp_low>>10)&4095u)||((cmp_exact>>10)&1u)||
+       min!=((cmp_last>>10)&4095u)||exact>=min||min>max)continue;
+    unsigned resize_calls=0;
+    for(const auto& call:calls(arm,clock_child-arm))resize_calls+=call.target==defs.at(resize).address;
+    if(resize_calls!=1)continue;
+    candidate.gadget_type_field=(field>>5)&65535u;
+    candidate.gadget_type_exact=exact;candidate.gadget_type_min=min;candidate.gadget_type_max=max;++matches;
+   }
+   if(matches==1){
+    clock.gadget_type_field=candidate.gadget_type_field;clock.gadget_type_exact=candidate.gadget_type_exact;
+    clock.gadget_type_min=candidate.gadget_type_min;clock.gadget_type_max=candidate.gadget_type_max;
+   }
+  }
+ }
  if(next.widget_owners&&decoration.string_cid){
   const char* title="_ScrollAwareMamlWidgetState.mamlTitle";
   const char* attach="_ScrollAwareMamlWidgetState._attachController";
   const char* registration="WidgetControllerLifecycle._registerMamlController";
   const char* predicate="MamlWidgetUtils.isClock";
   const char* catalog="MamlWidgetUtils.clockMamls";
-  const auto defs=clock_methods({title,attach,registration,predicate,catalog});
+  const auto defs=verified_methods({title,attach,registration,predicate,catalog});
   if(!defs.empty()){
    const auto pool_slot=[&](uintptr_t pc,unsigned reg){
     const auto hi=read(pc),lo=read(pc+4);
@@ -876,15 +1237,21 @@ bool resolve(const Elf& elf,const Elf& metadata,Compare&& compare,HomeMaterialRo
   }
   if(!result.filter_field)return {};
   const auto add=layer.at(scene);
-  unsigned reads=0,pushes=0;
+  unsigned reads=0,pushes=0,identities=0;
   for(auto pc=add.address;pc+16<=add.address+add.size;pc+=4){
    if((read(pc)&load_mask)==0xb8400064&&field(read(pc))==result.filter_field&&
       read(pc+4)==0x8b1c8084&&read(pc+8)==0xf81e03a4&&read(pc+12)==0x6b16009f)++reads;
    if((read(pc)>>26)==0x25&&uintptr_t(home_engine::destination(read(pc),pc))==layer.at(push).address&&
-      pc>=add.address+16&&read(pc-16)==0xf85e03a2)++pushes;
+      pc>=add.address+16&&read(pc-16)==0xf85e03a2){
+    ++pushes;
+    if(next.widget_clip.mount&&pc+16<=add.address+add.size&&
+       read(pc+4)==0xf85f83a1&&read(pc+8)==0xaa0003e2&&
+       home_dock_app::call_to(read(pc+12),pc+12,next.widget_clip.mount))++identities;
+   }
   }
   // The effective layer filter can survive a value-equal render filter
   // assignment. The same field is the filter passed to the scene builder.
+  result.scene_identity=identities==1;
   return reads==1&&pushes==1?result:HomeMaterialRoleSites::FolderLayer{};
  }();
  out=next;return true;

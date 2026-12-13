@@ -90,11 +90,12 @@ internal class TaobaoBadge {
         return true
     }
 
-    @Synchronized fun draw(canvas: Canvas, contentScale: Float) {
+    @Synchronized fun draw(canvas: Canvas, contentScale: Float, minTop: Float) {
         val state = snapshot ?: return
         val rect = RectF(state.centerX - state.halfWidth, state.centerY - state.halfHeight,
             state.centerX + state.halfWidth, state.centerY + state.halfHeight)
         val saved = canvas.save()
+        if (rect.top < minTop) canvas.translate(0f, minTop - rect.top)
         canvas.scale(contentScale.coerceAtLeast(0.01f), contentScale.coerceAtLeast(0.01f),
             state.centerX, state.pivotY)
         canvas.drawRoundRect(rect, state.halfHeight, state.halfHeight, fill)

@@ -13,6 +13,8 @@ import io.github.offlineglass.hook.adapters.TargetAdapter
 /** YouTube-specific navigation diagnostics, outside the generic finder. */
 internal object YouTubeAdapter : TargetAdapter {
     override val key = "youtube"
+    override val glasmioLabelInlineActions = true
+    override val glasmioTabLabels = listOf("首页", "Shorts", "创建", "订阅", "我")
     override val deferCompanionRemovalOnDetach = true
     override val ownsNavigationFinding = true
     override val recheckNavigationBindingOnLayout = true

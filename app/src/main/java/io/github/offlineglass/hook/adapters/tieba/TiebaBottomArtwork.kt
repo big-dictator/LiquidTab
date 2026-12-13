@@ -18,7 +18,7 @@ import kotlin.math.roundToInt
 /** Project the native row without its captions while preserving animated icons and badges. */
 internal class TiebaBottomArtwork {
     private data class Glyphs(val idleId: Int, val selectedId: Int, val skin: Int,
-                              val idle: Drawable, val selected: Drawable, var tint: Int? = null)
+                              val idle: Drawable, val selected: Drawable, var tint: Int? = null, var activeTint: Int? = null)
     private data class Slot(
         val index: Int, val indicator: View, val label: TextView, val iconFrame: ViewGroup, val badge: View?,
         var glyphs: Glyphs? = null,
@@ -76,42 +76,57 @@ internal class TiebaBottomArtwork {
 
     fun drawOptical(canvas: Canvas, frame: AdapterNavigationFrame, selected: Boolean) {
         val row = source ?: return
-        val scale = frame.iconScale * TiebaAdapter.projectedNavigationScale * frame.extraScale
+        val scale = if (frame.glasmio) 1f else frame.iconScale * TiebaAdapter.projectedNavigationScale * frame.extraScale
         val hostCenter = frame.height / 2f
         val defaultColor = if (frame.darkGlass) Color.WHITE else 0xFF222222.toInt()
         val labelColor = (if (selected) selectedTextColor else idleTextColor) ?: defaultColor
         slots.forEach { slot ->
             val visualIndex = frame.enabledIndices.indexOf(slot.index)
             if (visualIndex < 0 || slot.iconFrame.height <= 0 || slot.iconFrame.width <= 0) return@forEach
-            val glyphs = slot.glyphs ?: return@forEach
-            val drawable = if (selected) glyphs.selected else glyphs.idle
+            if (frame.glasmio && slot.index == 2) return@forEach
+            val glyphs = slot.glyphs
+            if (!frame.glasmio && glyphs == null) return@forEach
             val centerX = 4f * frame.density + (visualIndex + 0.5f) * frame.artworkSlotWidth
             val save = frame.beginFeedArtwork(canvas, visualIndex, slot.index, centerX)
             if (save < 0) return@forEach
-            val sourceCenterX = (slot.index + 0.5f) * row.width / frame.slotCount
             boundsInRow(row, slot.iconFrame)
+            val sourceCenterX = if (frame.glasmio) rect.exactCenterX() else (slot.index + 0.5f) * row.width / frame.slotCount
             val iconCenter = rect.exactCenterY()
             val caption = if (frame.iconOnly) 0f else frame.labelFraction(slot.index)
             val sourceCenterY = iconCenter + (row.height / 2f - iconCenter) * caption
-            val box = minOf(rect.width(), rect.height()) * TiebaAdapter.TAB_ICON_SCALE * frame.iconScale
+            val box = if (frame.glasmio) 28f * frame.density * frame.iconScale
+                else minOf(rect.width(), rect.height()) * TiebaAdapter.TAB_ICON_SCALE * frame.iconScale
             canvas.translate(centerX, hostCenter)
             canvas.scale(scale, scale)
             canvas.translate(-sourceCenterX, -sourceCenterY)
             val glyphCenterX = rect.exactCenterX()
-            val ratio = drawable.intrinsicWidth.coerceAtLeast(1).toFloat() / drawable.intrinsicHeight.coerceAtLeast(1)
-            val glyphWidth = minOf(box, box * ratio)
-            val glyphHeight = minOf(box, box / ratio)
-            val tint = iconColor ?: defaultColor
-            if (glyphs.tint != tint) {
-                glyphs.tint = tint
-                glyphs.idle.setTint(tint)
-                glyphs.selected.setTint(tint)
+            if (glyphs == null) {
+                // Resource pairs may arrive after the first layout. Never
+                // project the caption-bearing row while waiting for them.
+                val icon = slot.iconFrame
+                val fit = box / maxOf(icon.width, icon.height)
+                canvas.save()
+                canvas.translate(glyphCenterX, iconCenter)
+                canvas.scale(fit, fit)
+                canvas.translate(-icon.width / 2f, -icon.height / 2f)
+                icon.draw(canvas)
+                canvas.restore()
+            } else {
+                val drawable = if (selected) glyphs.selected else glyphs.idle
+                val ratio = drawable.intrinsicWidth.coerceAtLeast(1).toFloat() / drawable.intrinsicHeight.coerceAtLeast(1)
+                val glyphWidth = minOf(box, box * ratio)
+                val glyphHeight = minOf(box, box / ratio)
+                val tint = if (frame.glasmio && selected) frame.accentColor else iconColor ?: defaultColor
+                if (tint != (if (selected) glyphs.activeTint else glyphs.tint)) {
+                    if (selected) glyphs.activeTint = tint else glyphs.tint = tint
+                    drawable.setTint(tint)
+                }
+                drawable.setBounds(
+                    (glyphCenterX - glyphWidth / 2f).roundToInt(), (iconCenter - glyphHeight / 2f).roundToInt(),
+                    (glyphCenterX + glyphWidth / 2f).roundToInt(), (iconCenter + glyphHeight / 2f).roundToInt(),
+                )
+                drawable.draw(canvas)
             }
-            drawable.setBounds(
-                (glyphCenterX - glyphWidth / 2f).roundToInt(), (iconCenter - glyphHeight / 2f).roundToInt(),
-                (glyphCenterX + glyphWidth / 2f).roundToInt(), (iconCenter + glyphHeight / 2f).roundToInt(),
-            )
-            drawable.draw(canvas)
             if (caption > 0f && slot.label.visibility == View.VISIBLE) {
                 boundsInRow(row, slot.label)
                 textPaint.set(slot.label.paint)

@@ -45,6 +45,8 @@ internal object MiHealthNativeStretch {
 
     private fun install() {
         if (installed) return
+        // Xposed observes the native stretch vector written by EdgeEffect; neither method is invoked here.
+        @android.annotation.SuppressLint("BlockedPrivateApi")
         val stretch = RenderNode::class.java.getDeclaredMethod("stretch", Float::class.javaPrimitiveType,
             Float::class.javaPrimitiveType, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType)
         XposedBridge.hookMethod(stretch, object : XC_MethodHook() {
@@ -52,9 +54,13 @@ internal object MiHealthNativeStretch {
                 watches[param.thisObject as? RenderNode]?.set((param.args[1] as? Float) ?: 0f)
             }
         })
-        runCatching { XposedBridge.hookMethod(RenderNode::class.java.getDeclaredMethod("clearStretch"), object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) { watches[param.thisObject as? RenderNode]?.set(0f) }
-        }) }
+        runCatching {
+            @android.annotation.SuppressLint("BlockedPrivateApi")
+            val clear = RenderNode::class.java.getDeclaredMethod("clearStretch")
+            XposedBridge.hookMethod(clear, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) { watches[param.thisObject as? RenderNode]?.set(0f) }
+            })
+        }
         installed = true
     }
 }

@@ -227,7 +227,7 @@ internal object BilibiliInHomeLayoutHooks {
         private fun update() {
             val now = SystemClock.uptimeMillis()
             if (now - lastConfig >= 500L) { config = HookConfigReader.read(activity, activity.packageName); lastConfig = now }
-            val enabled = config.enabled && config.bilibiliTopBar
+            val enabled = config.enabled
             (page.parent as? View)?.let { frame ->
                 if (frameConfigured !== frame || frameEnabled != enabled || now-frameConfiguredAt >= 1000L) {
                     frameConfigured?.takeIf { it !== frame }?.let { BilibiliInFrameInsets.release(it) }
@@ -300,7 +300,10 @@ internal object BilibiliInHomeLayoutHooks {
             if (bottomHost?.isAttachedToWindow != true) bottomHost = (0 until content.childCount)
                 .map { content.getChildAt(it) }.filterIsInstance<GlassHostLayout>().firstOrNull()
             val bar = bottomHost?.takeIf { it.width > 0 && it.height > 0 }
-            val searchWidth = glassHostWidthPx(content, 5, config, d).coerceAtMost(content.width)
+            val searchBaseline = glassHostWidthPx(content, 5, config, d).coerceAtMost(content.width)
+            val searchWidth = io.github.offlineglass.hook.fullBottomBarAdjustedWidthPx(
+                searchBaseline, content.width, d, config.fullBarSideMarginPercent,
+            )
             val searchLeft = (content.width - searchWidth) / 2
             val barTop: Int
             val barLeft: Int
@@ -552,7 +555,7 @@ internal object BilibiliInHomeLayoutHooks {
             if (content.viewTreeObserver.isAlive) content.viewTreeObserver.removeOnPreDrawListener(this)
             restoreGeometry()
             // Destruction releases ownership; while enabled a replacement must not flash native chrome.
-            if (!config.enabled || !config.bilibiliTopBar) restoreChrome() else nativeAlpha.keys.forEach { blockedChrome.remove(it) }
+            if (!config.enabled) restoreChrome() else nativeAlpha.keys.forEach { blockedChrome.remove(it) }
             nativeAlpha.clear(); panels.forEach { it.animate().cancel() }
             (page.parent as? View)?.let { BilibiliInFrameInsets.release(it) }
             (overlay.parent as? ViewGroup)?.removeView(overlay)

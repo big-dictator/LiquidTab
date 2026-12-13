@@ -5,7 +5,6 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
-import android.widget.RelativeLayout
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.globalGlassBottomGapPx
 import kotlin.math.abs
@@ -17,7 +16,6 @@ private data class MiHomeLayoutState(
     val scrollPaddings: java.util.WeakHashMap<View, IntArray> = java.util.WeakHashMap(),
     var liftedAction: View? = null,
     var lastProbeAt: Long = 0L,
-    var editControlIds: List<Pair<Int, Int>>? = null,
 )
 private val layoutStates = java.util.WeakHashMap<GlassHostLayout, MiHomeLayoutState>()
 private val GlassHostLayout.miHomeState get() = layoutStates.getOrPut(this) { MiHomeLayoutState() }
@@ -32,163 +30,13 @@ private var GlassHostLayout.lastMiHomeBottomActionProbe: Long
     set(value) { miHomeState.lastProbeAt = value }
 
 private const val MI_HOME_PACKAGE = "com.xiaomi.smarthome"
-private const val MI_HOME_BOTTOM_NAV_CLASS = "com.xiaomi.smarthome.newui.buttomtab.TabPageIndicatorNew"
-private const val MI_HOME_VIEW_PAGER_CLASS = "com.xiaomi.smarthome.ui.LinearViewPager"
-// Obfuscated resource names differ between APK versions. Match complete editor pairs.
-private val MI_HOME_EDIT_CONTROL_NAMES = listOf("aal" to "ar3", "aau" to "ard")
 private const val MI_HOME_ACTION_PROBE_INTERVAL_MS = 160L
 private const val MI_HOME_ACTION_MAX_HEIGHT_DP = 128f
 private const val MI_HOME_ACTION_MIN_HEIGHT_DP = 36f
 private const val MI_HOME_STORE_INDEX = 3
-private const val MI_HOME_MINE_SCROLL_ID = "cp2"
 private const val MI_HOME_PRODUCT_INDEX = 2
 private val MI_HOME_ACTION_ID_MARKERS = arrayOf("bottom", "action", "buy", "cart", "shop", "bar")
 private val MI_HOME_ACTION_TEXT_MARKERS = arrayOf("立即购买", "加入购物车", "购买", "购物车", "去购买")
-
-private fun GlassHostLayout.findMiHomeBottomNav(): ViewGroup? {
-    var ancestor: View? = navigationSource
-    repeat(6) {
-        if (ancestor?.javaClass?.name == MI_HOME_BOTTOM_NAV_CLASS) return ancestor as? ViewGroup
-        ancestor = ancestor?.parent as? View
-    }
-    val root = rootView as? ViewGroup ?: return null
-    val stack = ArrayDeque<Pair<View, Int>>(); stack += root to 0
-    while (stack.isNotEmpty()) {
-        val (view, depth) = stack.removeLast()
-        if (view is ViewGroup && view.javaClass.name == MI_HOME_BOTTOM_NAV_CLASS) return view
-        if (view is ViewGroup && depth < 12) for (index in 0 until view.childCount) stack += view.getChildAt(index) to depth + 1
-    }
-    return null
-}
-
-internal fun GlassHostLayout.suppressNativeMiHomeBottomBar(source: ViewGroup?) {
-
-        if (context.packageName != MI_HOME_PACKAGE || source == null) return
-
-        val bottomNav = findMiHomeBottomNav() ?: source
-
-        if (source.alpha != 0f) source.alpha = 0f
-
-        if (bottomNav.alpha != 0f) bottomNav.alpha = 0f
-
-        source.background = null
-
-        source.backgroundTintList = null
-
-        bottomNav.background = null
-
-        bottomNav.backgroundTintList = null
-
-        bottomNav.clipChildren = false
-
-        bottomNav.clipToPadding = false
-
-
-
-        val parent = bottomNav.parent as? ViewGroup
-
-        parent?.clipChildren = false
-
-        parent?.clipToPadding = false
-
-        if (parent is RelativeLayout) {
-
-            for (index in 0 until parent.childCount) {
-
-                val sibling = parent.getChildAt(index)
-
-                if (sibling === bottomNav) continue
-
-                if (sibling.javaClass.name == MI_HOME_VIEW_PAGER_CLASS) {
-
-                    val params = sibling.layoutParams as? RelativeLayout.LayoutParams ?: continue
-
-                    params.removeRule(RelativeLayout.ABOVE)
-
-                    params.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
-
-                    if (params.bottomMargin != 0) params.bottomMargin = 0
-
-                    sibling.layoutParams = params
-
-                    sibling.requestLayout()
-
-                }
-
-            }
-
-        }
-
-
-
-        var ancestor = parent
-
-        repeat(3) {
-
-            ancestor?.clipChildren = false
-
-            ancestor?.clipToPadding = false
-
-            ancestor = ancestor?.parent as? ViewGroup
-
-        }
-
-    }
-
-
-
-    /**
-
-     * Xiaomi Home keeps its main Activity and pager alive while device-card edit mode is open,
-
-     * so the ordinary navigation-source checks cannot distinguish it from the home page.  The
-
-     * editor does, however, mount two dedicated native views for its whole lifetime: the top
-
-     * "done" action and the bottom edit-action panel.  Checking their ids is O(1), avoids a
-
-     * per-frame hierarchy walk, and becomes false on the first traversal after leaving edit mode.
-
-     */
-
-internal fun GlassHostLayout.isMiHomeDeviceEditMode(): Boolean {
-
-        if (context.packageName != MI_HOME_PACKAGE) return false
-
-        val ids = miHomeState.editControlIds ?: MI_HOME_EDIT_CONTROL_NAMES.map { (done, actions) ->
-            resources.getIdentifier(done, "id", MI_HOME_PACKAGE) to
-                resources.getIdentifier(actions, "id", MI_HOME_PACKAGE)
-        }.filter { (done, actions) -> done != 0 && actions != 0 }
-            .also { miHomeState.editControlIds = it }
-        val root = rootView ?: return false
-        return ids.any { (done, actions) ->
-            root.findViewById<View>(done)?.isShown == true &&
-                root.findViewById<View>(actions)?.isShown == true
-        }
-
-    }
-
-
-
-    /**
-
-     * Keep Xiaomi Community's floating compose actions above the glass bar,
-
-     * generically across every forum sub-page. Two paths by page type:
-
-     * native feeds (热搜/推荐) expose a real compact view �?detected purely
-
-     * geometrically (bottom-right, compact, clickable, intersecting the glass
-
-     * zone) and lifted via translationY; H5 board pages (everything else)
-
-     * render #addPost inside the WebView DOM, so an idempotent script lifts
-
-     * it there (see the injection block below). Neither path keys on page
-
-     * ids or class names, so new sub-pages need no adaptation.
-
-     */
 
 internal fun GlassHostLayout.adjustMiHomeBottomActions() {
 
@@ -204,7 +52,7 @@ internal fun GlassHostLayout.adjustMiHomeBottomActions() {
 
         val root = rootView as? ViewGroup ?: return
 
-        val bottomNav = findMiHomeBottomNav()
+        val bottomNav = navigationSource
 
         val hostRect = Rect()
 
@@ -254,9 +102,8 @@ internal fun GlassHostLayout.adjustMiHomeBottomActions() {
 
                 val className = view.javaClass.name
 
-                val resourceName = viewResourceEntryName(view).orEmpty()
+                val scrollLike =
 
-                val scrollLike = resourceName == MI_HOME_MINE_SCROLL_ID ||
 
                     className.contains("ScrollView") ||
 
@@ -533,8 +380,3 @@ internal fun GlassHostLayout.adjustMiHomeBottomActions() {
      */
 
     /** Keep the native mini-player layout intact and only replace its chrome. */
-
-
-
-
-

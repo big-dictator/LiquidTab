@@ -13,6 +13,8 @@ import io.github.offlineglass.config.GlassConfig
 /** Retains native artwork, without replaying recycled/hidden native Views. */
 internal class YouTubeTabsRenderer {
     var opticalSelected: Boolean? = null
+    private val accentPaint = Paint()
+    private var lastAccent: Int? = null
     private data class Artwork(val drawable: Drawable, val label: String, val typeface: Typeface?, val state: IntArray, val badge: String?)
     private val artwork = HashMap<Int, Artwork>()
     private var nextRefresh = 0L
@@ -51,7 +53,7 @@ internal class YouTubeTabsRenderer {
                  opticalSelected: Boolean? = null, dark: Boolean = true,
                  iconOnly: Boolean = config.iconOnly,
                  localizeLabel: (String) -> String = { it },
-                 captionFraction: Float = 1f): Boolean {
+                 captionFraction: Float = 1f, accent: Int? = null): Boolean {
         refresh(binding)
         val item = artwork[index] ?: return false
         val source = binding.source
@@ -86,6 +88,14 @@ internal class YouTubeTabsRenderer {
             canvas.clipPath(avatarClip)
             drawable.draw(canvas)
             canvas.restoreToCount(save)
+        } else if (accent != null) {
+            if (lastAccent != accent) {
+                accentPaint.colorFilter = android.graphics.PorterDuffColorFilter(accent, android.graphics.PorterDuff.Mode.SRC_IN)
+                lastAccent = accent
+            }
+            val b = drawable.bounds
+            val save = canvas.saveLayer(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), accentPaint)
+            try { drawable.draw(canvas) } finally { canvas.restoreToCount(save) }
         } else {
             drawable.draw(canvas)
         }

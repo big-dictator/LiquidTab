@@ -396,7 +396,7 @@ internal class MiMarketNavigationState(private val context: Context) : AppNaviga
         badgeTextPaint.textSize = 8.5f * frame.scaledDensity
         val w = maxOf(h, badgeTextPaint.measureText(text) + 6f * frame.density)
         val cx = x + width * 0.38f
-        val cy = y - 9.5f * frame.density
+        val cy = maxOf(y - 9.5f * frame.density, frame.badgeTopLimit + h / 2f)
         canvas.drawRoundRect(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, h / 2, h / 2, badgePaint)
         val fm = badgeTextPaint.fontMetrics
         canvas.drawText(text, cx, cy - (fm.ascent + fm.descent) / 2f, badgeTextPaint)

@@ -484,9 +484,9 @@ internal object WeiboHomeTopBar {
             override val skipNavigationSnapshot = true
             override val hasPerFrameScene = true
             override val skipBackdropStableDelay = true
-            override val allowRenderNodeRefresh = true
-            override val forceCompositorFrames = true
-            override val liveBackdropFramePump = true
+            override val allowRenderNodeRefresh = false
+            override val forceCompositorFrames get() = WeiboAdapter.currentTab == 1
+            override val liveBackdropFramePump get() = WeiboAdapter.currentTab == 1
             override val panelHighlightFollowsAllThemes = true
             override fun createNavigationState(context: Context) = state
             private val material = TopBarMaterialPolicy(

@@ -86,7 +86,7 @@ internal object BilibiliHomeFeedEdges {
         }
 
         fun applyConfig(config: GlassConfig?) {
-            val wanted = config?.let { it.enabled && it.bilibiliEdgeToEdgeFeed } == true
+            val wanted = config?.enabled == true
             if (enabled == wanted) return
             enabled = wanted
             feeds.keys.toList().forEach(::requestInsets)

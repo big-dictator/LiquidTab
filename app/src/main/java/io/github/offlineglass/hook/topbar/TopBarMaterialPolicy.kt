@@ -26,6 +26,9 @@ internal data class TopBarMaterialPolicy(
     val selectedAccent: Boolean? = null,
     val accentColor: Int? = null,
 ) {
+    val menuCornerPercent: Int?
+        get() = cornerRadiusPercent.toInt().takeIf { role == TopBarRole.MENU }
+
     /** Only channel selectors opt out. Actions/search/menu keep their own feedback. */
     val indicatorInteractionPolicy: IndicatorInteractionPolicy
         get() = if (role == TopBarRole.CHANNELS) IndicatorInteractionPolicy.FIXED_SIZE

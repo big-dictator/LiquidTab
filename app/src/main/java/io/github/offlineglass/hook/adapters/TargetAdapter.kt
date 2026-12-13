@@ -74,6 +74,8 @@ internal interface TargetAdapter {
     /** Adapter policy applied to drawing, optics and input through the same index mapping. */
     fun isNavigationEntryDisabled(index: Int, slots: Int): Boolean = false
     val key: String
+    /** Opt in only for floating menu bodies, never their trigger buttons. */
+    val menuCornerPercent: Int? get() = null
     /** Opt-in: apply the outer dynamic-highlight setting in either theme. */
     val panelHighlightFollowsAllThemes: Boolean get() = false
     /** Opt-in for the main panel and its sampled copy, never the action or indicator rim. */
@@ -99,6 +101,12 @@ internal interface TargetAdapter {
     val sourceTextSizeSp: Float? get() = null
     /** Optional scale used when projecting native artwork into the glass row. */
     val projectedNavigationScale: Float get() = 1f
+    val glasmioTabLabels: List<String>? get() = null
+    /** Only pure vector rows may skip recording. Live avatars and badges must stay live. */
+    val staticGlasmioArtwork: Boolean get() = false
+    /** A native row can supply host-space icons and badges without its original captions. */
+    val glasmioHostArtwork: Boolean get() = false
+
     val ownsNavigationDrawing: Boolean get() = false
     /** Draw projected native artwork before the liquid indicator so the lens refracts it. */
     val navigationBehindIndicator: Boolean get() = false
@@ -194,6 +202,7 @@ internal interface TargetAdapter {
     val suppressSourceOnHostRebind: Boolean get() = false
     val snapIndicatorToSelectionOnRebind: Boolean get() = false
     val refreshHostGeometryOnRebind: Boolean get() = false
+    val glasmioLabelInlineActions: Boolean get() = false
     val accentColor: Int? get() = TargetSpecRegistry.byKey[key]?.glassAccentColor
     val reverseVisualSlotOrder: Boolean get() = false
     val actionOnlyIndices: Set<Int> get() = emptySet()
@@ -298,9 +307,12 @@ internal interface TargetAdapter {
     fun navigationSurfaceColor(activity: Activity?, source: View?, dark: Boolean): Int? = null
     /** Visible glass fill, also used in the indicator's captured navigation row. */
     /** Opt-in factor after the shared global surface opacity. */
+    val usesShortVideoTint: Boolean get() = false
+    fun absoluteBarOpacity(config: GlassConfig): Float? = null
     fun surfaceOpacityScale(config: GlassConfig): Float = 1f
     fun glassSurfaceFillColor(dark: Boolean, selectedIndex: Int, defaultColor: Int): Int = defaultColor
     fun glassSurfaceFillBlendMode(dark: Boolean): android.graphics.BlendMode? = null
+    val darkPanelHighlightColor: Int? get() = null
     fun dispatchNavigationTap(source: ViewGroup?, index: Int, slotCount: Int): Boolean = false
     fun configureNavigationInsets(decor: View, enabled: Boolean) = Unit
     fun immersionWasReset(immersiveStub: Any?): Boolean = false
@@ -403,7 +415,11 @@ internal data class AdapterNavigationFrame(
     val topBarTabs: io.github.offlineglass.hook.topbar.TopBarTabLayout? = null,
     val feedCollapseActive: Boolean = false,
     val drawSelectedArtworkDirectly: Boolean = false,
+    val glasmio: Boolean = false,
+    val badgeTopLimit: Float = Float.NEGATIVE_INFINITY,
 ) {
+    val glasmioIconPx get() = height * (28f / 58f)
+
     fun usesSelectedArtwork(index: Int): Boolean =
         hideSelectedForOptics || (drawSelectedArtworkDirectly && index == selectedIndex)
 
@@ -435,7 +451,7 @@ internal data class AdapterNavigationFrame(
 }
 
 internal fun AdapterNavigationFrame.localizeNavigationLabel(label: String): String =
-    if (managerEnglishLabels) NavigationLabelLocalization.toEnglish(targetKey, label) else label
+    if (managerEnglishLabels) NavigationLabelLocalization.localize(targetKey, label) else label
 
 /** A verified scene node, positioned in physical screen coordinates. */
 internal data class RetainedNavigationBackdrop(val node: android.graphics.RenderNode, val toScreen: android.graphics.Matrix)
@@ -467,7 +483,36 @@ internal data class OpticalSurfaceLayout(
     val right: Int, val bottom: Int, val gravity: Int,
 )
 
+/** Optional per-host native hues. The module owns the material and interaction opacity. */
+internal interface NavigationColorSource {
+    val navigationColors: NavigationColors?
+}
+
+internal data class NavigationColors(val panel: Int, val indicator: Int) {
+    fun panelFill(configured: Int): Int =
+        (panel and 0x00ffffff) or (configured and 0xff000000.toInt())
+
+    fun indicatorFill(configured: Int, fraction: Float): Int {
+        val alpha = Math.round((configured ushr 24) * fraction.coerceIn(0f, 1f))
+        return (indicator and 0x00ffffff) or (alpha shl 24)
+    }
+}
+
 internal interface AppNavigationState {
+    /** Only publish titles when the same binding can project the glyph without its text. */
+    val glasmioTabLabels: List<String>? get() = null
+    /** Native selected ink, if supplied by the same binding as its caption. */
+    fun glasmioSelectedAccent(): Int? = null
+    /** The same page and theme that supply the selected artwork also supply its caption. */
+    fun glasmioArtworkNormal(index: Int, dark: Boolean): Int? = null
+    fun glasmioArtworkAccent(index: Int, dark: Boolean): Int? = glasmioSelectedAccent()
+    /** Immutable identity of artwork, colors and layout state. Null keeps live recording. */
+    fun glasmioArtworkKey(): Any? = null
+    /** Draw artwork transferred out of the common tab row, in the host's coordinates. */
+    fun drawGlasmioFoldArtwork(canvas: Canvas) = Unit
+    val tracksGlasmioIconCenters: Boolean get() = false
+    /** Host-space geometry for adapters that lift individual icons onto moving controls. */
+    fun onGlasmioIconCenter(index: Int, x: Float, y: Float) = Unit
     /** Dynamic capability shared by projection, hit testing and selection. */
     fun isNavigationEntryAvailable(index: Int): Boolean? = null
     /** Optional animated indicator center/width; null keeps normal slot geometry. */
@@ -477,8 +522,12 @@ internal interface AppNavigationState {
     /** Optional detached action feedback; zero preserves existing adapters. */
     fun actionButtonPressProgress(): Float = 0f
     fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? = base
+    /** Opacity of the slider itself, independent of the material beneath it. */
+    fun selectionVisibilityAlpha(): Float = 1f
     val ownsFeedCollapseGeometry: Boolean get() = false
     fun animatedPanelCornerExtent(): Float? = null
+    /** Optional resting size for the corners of a panel whose content can resize it. */
+    fun panelCornerReferenceExtentPx(): Float? = null
     fun feedCollapseDwellPage(host: GlassHostLayout): Any? = null
     fun feedCollapsePage(host: GlassHostLayout): io.github.offlineglass.hook.navigation.FeedCollapsePage? = null
     fun feedCollapseGestureScene(): View? = null
@@ -607,6 +656,8 @@ internal interface AppNavigationState {
     fun hostChromeAlpha(host: View, selectedIndex: Int): Float = 1f
     fun drawAdditionalAmbientShadow(canvas: Canvas, dark: Boolean, alphaScale: Float) = Unit
     fun drawsPanelAmbientShadow(): Boolean = true
+    /** Per-host multiplier for the panel's paint and platform outline shadows. */
+    fun panelShadowOpacity(): Float = 1f
     fun drawPanelEdgeGlow(canvas: Canvas, path: android.graphics.Path, density: Float) = Unit
     fun drawSampledBackdrop(canvas: Canvas, bitmap: android.graphics.Bitmap,
                             destination: android.graphics.RectF, paint: android.graphics.Paint): Boolean = false
@@ -642,6 +693,8 @@ internal interface AppNavigationState {
         backdrop: android.graphics.Bitmap?, width: Int, height: Int,
         effect: android.graphics.RenderEffect?,
     ) = Unit
+    /** Opaque native backing when a control has no drawable scene below it. */
+    fun emptyGlasmioSceneColor(dark: Boolean): Int? = null
     fun skipLiveBackdrop(selectedIndex: Int): Boolean = false
     fun canReuseLiveBackdrop(selectedIndex: Int): Boolean = false
     /** Refresh retained GPU wrappers when a texture producer supplies a new frame. */
@@ -670,6 +723,7 @@ internal interface AppNavigationState {
 
     /** Page-owned tint animation, independent of artwork and optical strength. */
     fun surfaceTintFraction(): Float = 1f
+    val appliesPageTintToSolidFill: Boolean get() = false
     fun drawsSelectionFillOnly(): Boolean = false
     fun selectionOpticalFraction(): Float = 1f
     /** Restrict sampled artwork to the same footprint excluded from foreground artwork. */
@@ -678,6 +732,7 @@ internal interface AppNavigationState {
     fun forceDarkMode(selectedIndex: Int): Boolean? = null
     fun resolveAutoDarkMode(host: View): Boolean? = null
     fun resolveBackdropScene(host: View): View? = null
+    fun glasmioTextureRoot(host: View): View? = null
     val suppliesRetainedNavigationBackdrop: Boolean get() = false
     fun retainedNavigationBackdrop(): RetainedNavigationBackdrop? = null
     /** Opt in to a filtered descendant list inside resolveBackdropScene's root. */
@@ -694,6 +749,8 @@ internal interface AppNavigationState {
     fun draw(canvas: Canvas, frame: AdapterNavigationFrame) = Unit
     fun logDiagnostic(message: String) = Unit
     fun requestVideoBackdrop(host: View, pageAllowed: Boolean) = Unit
+    // TextureView playback may have no separate bitmap even when video is active.
+    val hasVideoScene: Boolean get() = videoBackdrop() != null
     fun videoBackdrop(): AppVideoBackdrop? = null
     fun drawForeground(canvas: Canvas, frame: AdapterNavigationFrame, selectionPath: android.graphics.Path, drawSource: () -> Unit): Boolean = false
     /** Optional app-owned edge composition; false retains the shared path clip. */
@@ -709,6 +766,8 @@ internal interface AppNavigationState {
         pageAllowsNavigation(root)
     /** Opt in when a native destination must cover the bar in its first frame. */
     fun skipNavigationExitAnimation(root: View?): Boolean = false
+    /** A verified return handoff can opt into immediate visibility once. */
+    fun consumeImmediateNavigationEntrance(root: View?): Boolean = false
     /** Null leaves system navigation-bar immersion to the common page policy. */
     fun forceNavigationBarImmersed(host: io.github.offlineglass.hook.GlassHostLayout): Boolean? = null
     fun handleSystemBack(host: View): Boolean = false
@@ -760,8 +819,10 @@ internal object TargetAdapterRegistry {
         io.github.offlineglass.hook.adapters.huawei_health.HuaweiHealthAdapter,
         XAdapter,
         InstagramAdapter,
+        io.github.offlineglass.hook.adapters.facebook.FacebookAdapter,
         io.github.offlineglass.hook.adapters.reddit.RedditAdapter,
         io.github.offlineglass.hook.adapters.quora.QuoraAdapter,
+        io.github.offlineglass.hook.adapters.telegram.TelegramAdapter,
     ).associateBy(TargetAdapter::key)
 
     private val byKey: Map<String, TargetAdapter> = TargetSpecRegistry.all.associate { spec ->

@@ -221,10 +221,37 @@ uniform vec4 baseColor;
 uniform float desktopBlur;
 uniform float linearBackdrop;
 uniform float desktopGlassRole; // 0 other, 1 Dock, 2 folder, 3 desktop widget
+uniform vec4 projectionSlope; // local XY, desktop XY
+uniform vec2 projectionIntercept;
 
-vec3 tiltedContour(vec2 coord, bool smoothJoin) {
-    mat2 textureToLocal=mat2(tiltedTextureToLocal.xy,tiltedTextureToLocal.zw);
-    vec2 local=textureToLocal*coord+offset;
+float perspectiveWeight(vec2 coord, vec2 slope, float intercept) {
+    float weight=dot(coord,slope)+intercept;
+    return weight<0.0 ? min(weight,-0.00001) : max(weight,0.00001);
+}
+
+vec2 localPlane(vec2 coord, out mat2 basis) {
+    basis=mat2(tiltedTextureToLocal.xy,tiltedTextureToLocal.zw);
+    vec2 local=basis*coord+offset;
+    if(sceneFlags.x==7.0) {
+        float w=perspectiveWeight(coord,projectionSlope.xy,projectionIntercept.x);
+        local/=w;
+        basis=(basis-outerProduct(local,projectionSlope.xy))/w;
+    }
+    return local;
+}
+
+vec2 desktopPlane(vec2 coord, out mat2 basis) {
+    basis=mat2(tiltedTextureToDesktop.xy,tiltedTextureToDesktop.zw);
+    vec2 desktop=basis*coord+sceneToDesktop.zw;
+    if(sceneFlags.x==7.0) {
+        float w=perspectiveWeight(coord,projectionSlope.zw,projectionIntercept.y);
+        desktop/=w;
+        basis=(basis-outerProduct(desktop,projectionSlope.zw))/w;
+    }
+    return desktop;
+}
+
+vec3 tiltedContour(vec2 local, mat2 textureToLocal, bool smoothJoin) {
     vec3 value=materialContour(local,smoothJoin);
     vec2 gradient=transpose(textureToLocal)*value.xy;
     float norm=max(length(gradient),0.00001);
@@ -299,9 +326,9 @@ vec4 sampleBackdrop(vec2 p, vec2 dx, vec2 dy) {
 
 vec4 readWallpaper(vec2 p){
     vec2 desktop=p*sceneToDesktop.xy+sceneToDesktop.zw;
-    if(sceneFlags.x==5.0){
-        mat2 textureToDesktop=mat2(tiltedTextureToDesktop.xy,tiltedTextureToDesktop.zw);
-        desktop=textureToDesktop*p+sceneToDesktop.zw;
+    if(sceneFlags.x==5.0||sceneFlags.x==7.0){
+        mat2 basis;
+        desktop=desktopPlane(p,basis);
     }
     vec2 uv=clamp(desktop/desktopSize,vec2(0.0),vec2(1.0));
 #ifdef IMPELLER_TARGET_OPENGLES
@@ -338,10 +365,12 @@ BackdropSampling backdropSampling(vec2 p, bool hasWallpaper) {
     mat2 wallpaperScale=mat2(1.0);
     vec2 wallpaperCenter=vec2(0.0);
     if(hasWallpaper){
-        wallpaperScale=sceneFlags.x==5.0
-            ? mat2(tiltedTextureToDesktop.xy,tiltedTextureToDesktop.zw)
-            : mat2(vec2(sceneToDesktop.x,0.0),vec2(0.0,sceneToDesktop.y));
-        wallpaperCenter=(wallpaperScale*p+sceneToDesktop.zw)/desktopSize;
+        if(sceneFlags.x==5.0||sceneFlags.x==7.0) {
+            wallpaperCenter=desktopPlane(p,wallpaperScale)/desktopSize;
+        } else {
+            wallpaperScale=mat2(vec2(sceneToDesktop.x,0.0),vec2(0.0,sceneToDesktop.y));
+            wallpaperCenter=(wallpaperScale*p+sceneToDesktop.zw)/desktopSize;
+        }
         wallpaperScale=mat2(wallpaperScale[0]/desktopSize,wallpaperScale[1]/desktopSize);
 #ifdef IMPELLER_TARGET_OPENGLES
         if(sceneFlags.y<0.0){
@@ -450,8 +479,10 @@ vec3 desktopColor(vec2 p, float radius, bool hasWallpaper, vec2 dx, vec2 dy, boo
     if(sceneFlags.x==4.0) texelScale*=abs(sceneToDesktop.xy);
     if(hasWallpaper){
         vec2 wallpaperScale=abs(sceneToDesktop.xy);
-        if(sceneFlags.x==5.0){
-            wallpaperScale=vec2(length(tiltedTextureToDesktop.xy),length(tiltedTextureToDesktop.zw));
+        if(sceneFlags.x==5.0||sceneFlags.x==7.0){
+            mat2 basis;
+            desktopPlane(p,basis);
+            wallpaperScale=vec2(length(basis[0]),length(basis[1]));
         }
         texelScale=max(texelScale,wallpaperScale);
     }
@@ -486,10 +517,21 @@ vec3 desktopColor(vec2 p, float radius, bool hasWallpaper, vec2 dx, vec2 dy, boo
     return mix(blurDesktopNarrow(sampling,blurBasis,hasWallpaper),color,wide);
 }
 
-vec2 tiltedRefractCoord(vec2 coord, vec3 contour, float pixelJoin) {
+// Scene-only ROMs can provide a transparent pass over the system wallpaper.
+// Keep filtered RGB and alpha together so missing pixels stay transparent.
+vec4 sceneOnlyColor(vec2 p, float radius, vec2 dx, vec2 dy) {
+    if(radius<=0.0) return sampleBackdrop(p,dx,dy);
+    BackdropSampling source=backdropSampling(p,false);
+    vec2 stepSize=radius*source.scale;
+    vec2 x=vec2(stepSize.x,0.0),y=vec2(0.0,stepSize.y);
+    return sampleDesktopScene(source,vec2(0.0))*0.5
+        +(sampleDesktopScene(source,-x)+sampleDesktopScene(source,x)
+        +sampleDesktopScene(source,-y)+sampleDesktopScene(source,y))*0.125;
+}
+
+vec2 tiltedRefractCoord(vec2 coord, vec2 local, mat2 basis, vec3 contour, float pixelJoin) {
     if(-contour.z>=refractionHeight) return coord;
-    mat2 basis=mat2(tiltedTextureToLocal.xy,tiltedTextureToLocal.zw);
-    vec2 centered=basis*coord+offset-lensSize*0.5;
+    vec2 centered=local-lensSize*0.5;
     vec2 depth=transpose(basis)*centered;
     vec2 direction=contour.xy+depthEffect*depth/max(length(depth),0.00001);
     float amount=pixelRefraction(max(-contour.z,0.0)/refractionHeight,pixelJoin)*refractionAmount;
@@ -544,21 +586,44 @@ float desktopBoundaryAlpha(vec2 localPosition, vec3 contour, float pxPerDp,
 
 out vec4 fragColor;
 void main() {
+    // Snapshot coverage was unavailable or could not be mapped to this frame.
+    if(sceneFlags.x==6.0) {
+        fragColor=vec4(0.0);
+        return;
+    }
     sampledYScale=nativeClipInfo.w;
     vec2 coord = FlutterFragCoord().xy * canvasSize / max(inputSize,vec2(1.0));
-    bool tilted=sceneFlags.x==5.0;
+    bool tilted=sceneFlags.x==5.0||sceneFlags.x==7.0;
     bool folder = desktopGlassRole == 2.0;
     bool widget = desktopGlassRole == 3.0;
+    bool menu = desktopGlassRole == 0.0 && (tintStrength >= 2.0 || tintStrength <= -1.0);
     bool warpedDesktop = (folder || widget) && refractionAmount != 0.0 && refractionHeight > 0.0;
-    vec3 actualContour = tilted ? tiltedContour(coord,false) : materialContour(coord + offset,false);
-    float spaceScale=sceneFlags.x==5.0 ? refractionHeight/18.0 : nativeClipInfo.z;
+    float spaceScale=tilted ? refractionHeight/18.0 : nativeClipInfo.z;
     float pxPerDp=clamp(spaceScale,0.25,8.0);
+    // Project once per fragment. Coverage, refraction and edge light all
+    // operate on the same (unrefracted) plane and its Jacobian.
+    mat2 localBasis = mat2(1.0);
+    vec2 localPosition = coord + offset;
+    if (tilted) localPosition = localPlane(coord,localBasis);
+    float menuInterior = 0.0;
+    if (menu && !tilted) {
+        // This rectangle lies completely inside all four rounded corners.
+        // Deep inside it no refraction or rim is possible. Avoid evaluating
+        // an octant's local distance past its valid edge neighbourhood.
+        float radius = max(max(cornerRadii.x,cornerRadii.y),max(cornerRadii.z,cornerRadii.w));
+        vec2 edgeDepth = min(localPosition,lensSize-localPosition);
+        menuInterior = min(edgeDepth.x,edgeDepth.y) - radius;
+    }
+    float edgeBand = max(refractionHeight,4.25*pxPerDp);
+    bool flatMenuInterior = menu && menuInterior > edgeBand + 2.0;
+    vec3 actualContour = flatMenuInterior ? vec3(0.0,0.0,-menuInterior)
+        : tilted ? tiltedContour(localPosition,localBasis,false) : materialContour(localPosition,false);
     float sd = actualContour.z;
     // A distance branch must not widen the coverage ramp inside a folder.
     // Its actual contour normal gives the footprint of one raster pixel.
     vec2 pixelFootprint = abs(dFdx(coord)) + abs(dFdy(coord));
     float normalPixel = max(dot(abs(actualContour.xy),pixelFootprint),0.75);
-    float aa = (folder || widget) ? normalPixel : max(fwidth(sd),0.75);
+    float aa = (folder || widget || menu) ? normalPixel : max(fwidth(sd),0.75);
     bool outside=sceneFlags.x>=2.0 && sd>=aa;
     // The antialiasing paths need derivatives from all lanes of each quad.
     bool needsFootprint = desktopBlur<=0.0 || warpedDesktop;
@@ -571,9 +636,9 @@ void main() {
         float pixelJoin = warpedDesktop ? min(0.85*normalPixel/refractionHeight,0.08) : 0.0;
         vec3 opticalContour = actualContour;
         if(warpedDesktop && nativeClipInfo.x > 0.5 &&
-            (tilted || needsOpticalContour(coord + offset)))
-            opticalContour = tilted ? tiltedContour(coord,true) : materialContour(coord + offset,true);
-        refracted=tilted ? tiltedRefractCoord(coord,opticalContour,pixelJoin)
+            needsOpticalContour(localPosition))
+            opticalContour = tilted ? tiltedContour(localPosition,localBasis,true) : materialContour(localPosition,true);
+        refracted=tilted ? tiltedRefractCoord(coord,localPosition,localBasis,opticalContour,pixelJoin)
             : kyantRefractCoord(coord,opticalContour,pixelJoin,warpedDesktop);
     }
     vec2 dx=vec2(0.0),dy=vec2(0.0);
@@ -582,14 +647,28 @@ void main() {
         fragColor=vec4(0.0);
         return;
     }
-    bool hasWallpaper=sceneFlags.x==1.0 || sceneFlags.x==3.0 || sceneFlags.x==5.0;
-    vec3 backdrop=desktopColor(refracted,desktopBlur*pxPerDp,hasWallpaper,dx,dy,warpedDesktop);
+    bool sceneOnly=sceneFlags.y==2.0;
+    float surfaceAlpha=1.0;
+    vec3 backdrop;
+    if(baseColor.a==1.0){
+        // Both compositing equations discard the entire background here.
+        // Keep the same coverage, inset stroke, tint and specular pass.
+        backdrop=baseColor.rgb;
+    }else if(sceneOnly){
+        vec4 scene=sceneOnlyColor(refracted,desktopBlur*pxPerDp,dx,dy);
+        float tint=clamp(baseColor.a,0.0,1.0);
+        surfaceAlpha=tint+scene.a*(1.0-tint);
+        backdrop=(baseColor.rgb*tint+scene.rgb*(1.0-tint))/max(surfaceAlpha,0.0001);
+    }else{
+        bool hasWallpaper=sceneFlags.x==1.0 || sceneFlags.x==3.0 || tilted;
+        backdrop=desktopColor(refracted,desktopBlur*pxPerDp,hasWallpaper,dx,dy,warpedDesktop);
+        backdrop=mix(backdrop,baseColor.rgb,baseColor.a);
+    }
     bool edgesEnabled = edgeAppearance < 8.0;
     float appearance = edgesEnabled ? edgeAppearance : edgeAppearance-8.0;
     bool dark = appearance >= 4.0;
     float lightOpacity=edgesEnabled ? clamp(appearance-(dark ? 4.0 : 0.0),0.0,2.0) : 0.0;
     bool desktop = folder || desktopGlassRole == 1.0;
-    backdrop=mix(backdrop,baseColor.rgb,baseColor.a);
     vec3 color=backdrop;
     if(!desktop) {
         float lineWidth = max(0.75, lensSize.y*0.004*(sceneFlags.x==5.0 ? refractionHeight/18.0 : 1.0));
@@ -613,12 +692,12 @@ void main() {
         }
     }
     float outlineWidth=((desktop || widget) ? 0.75 : 0.60)*pxPerDp;
-    float coverage=sceneFlags.x>=2.0 ? 1.0-smoothstep(-aa,aa,sd) : 1.0;
+    float coverage=(sceneFlags.x>=2.0 ? 1.0-smoothstep(-aa,aa,sd) : 1.0)*surfaceAlpha;
     float outlineAlpha=(dark ? 78.0 : 70.0)/255.0;
     if (edgesEnabled && (folder || widget)) {
         // Subtract the inset coverage from the same outer coverage. The rim
         // is premultiplied once and shares the full antialias ramp of the lens.
-        float inset=1.0-smoothstep(-aa,aa,sd+outlineWidth);
+        float inset=(1.0-smoothstep(-aa,aa,sd+outlineWidth))*surfaceAlpha;
         fragColor=vec4(color*(coverage-outlineAlpha*max(coverage-inset,0.0)),coverage);
     } else {
         float outline=1.0-smoothstep(max(0.0,outlineWidth-aa*0.5),outlineWidth+aa*0.5,max(-sd,0.0));
@@ -628,7 +707,7 @@ void main() {
     if(desktop && lightOpacity>0.0){
         // Leave the complete outline and its antialias fringe visible.
         float clearance = max(aa, outlineWidth + aa * 0.5);
-        float a=desktopBoundaryAlpha(coord + offset,actualContour,pxPerDp,lightOpacity,dark,clearance);
+        float a=desktopBoundaryAlpha(localPosition,actualContour,pxPerDp,lightOpacity,dark,clearance);
         vec3 emitter=dark ? max(color,vec3(210.0/255.0)) : vec3(1.0);
         fragColor.rgb=mix(fragColor.rgb,emitter*fragColor.a,a);
     }

@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.mi_market
 
+import io.github.offlineglass.hook.glasmio.GlasmioMenuMotion
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -739,11 +740,20 @@ internal class MiMarketChrome(private val context: Context, private val backdrop
             cancel()
         }
         menuAnimator = null
+        val morph = GlasmioMenuMotion.enabled(panel.config)
         fun showProgress(progress: Float) {
             menuProgress = progress
-            panel.alpha = progress
-            panel.pivotY = 0f
-            panel.scaleY = 0.88f + 0.12f * progress
+            panel.alpha = progress.coerceIn(0f, 1f)
+            if (morph) {
+                panel.pivotX = (panels[2]?.width ?: dp(40f)) / 2f
+                panel.pivotY = -(panels[2]?.height ?: dp(40f)) / 2f - dp(8f)
+                panel.scaleX = .08f + .92f * progress
+                panel.scaleY = panel.scaleX
+            } else {
+                panel.pivotY = 0f
+                panel.scaleX = 1f
+                panel.scaleY = 0.88f + 0.12f * progress
+            }
             panel.syncOpticalVisibilityCompanions()
             panel.postInvalidateOnAnimation()
         }
@@ -762,8 +772,8 @@ internal class MiMarketChrome(private val context: Context, private val backdrop
         showProgress(menuProgress)
         panel.visibility = View.VISIBLE
         menuAnimator = android.animation.ValueAnimator.ofFloat(menuProgress, target).apply {
-            duration = durationMs
-            interpolator = android.view.animation.DecelerateInterpolator()
+            duration = if (morph) GlasmioMenuMotion.durationMs else durationMs
+            interpolator = if (morph) GlasmioMenuMotion else android.view.animation.DecelerateInterpolator()
             addUpdateListener { showProgress(it.animatedValue as Float) }
             addListener(object : android.animation.AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: android.animation.Animator) = finish()
@@ -981,6 +991,7 @@ internal class MiMarketChrome(private val context: Context, private val backdrop
     }
     private class MaterialAdapter(private val state: AppNavigationState, private val role: Int) : TargetAdapter {
         override val key = "mi-market-chrome-$role"
+        override val menuCornerPercent get() = materials[role].menuCornerPercent
         override fun normalizeConfig(config: GlassConfig) = materialConfig(config, role)
         override val indicatorInteractionPolicy get() = materials[role].indicatorInteractionPolicy
         override val ownsNavigationDrawing = true

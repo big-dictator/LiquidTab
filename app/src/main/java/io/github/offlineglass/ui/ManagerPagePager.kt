@@ -1,6 +1,9 @@
 package io.github.offlineglass.ui
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -9,6 +12,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
@@ -17,12 +26,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  * the selected bottom-bar item after the page settles.
  */
 @Composable
-internal fun BoxScope.ManagerPagePager(
+internal fun rememberManagerPagerState(
     selectedPage: ManagerPage,
     onSelectedPage: (ManagerPage) -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable (ManagerPage) -> Unit,
-) {
+): PagerState {
     val pages = ManagerPage.available
     val pagerState = rememberPagerState(
         initialPage = pages.indexOf(selectedPage).coerceAtLeast(0),
@@ -46,6 +53,16 @@ internal fun BoxScope.ManagerPagePager(
             }
     }
 
+    return pagerState
+}
+
+@Composable
+internal fun BoxScope.ManagerPagePager(
+    pagerState: PagerState,
+    modifier: Modifier = Modifier,
+    content: @Composable (ManagerPage) -> Unit,
+) {
+    val pages = ManagerPage.available
     HorizontalPager(
         state = pagerState,
         userScrollEnabled = LocalManagerSliderGesture.current?.active != true,
@@ -56,5 +73,30 @@ internal fun BoxScope.ManagerPagePager(
         key = { pages[it].name },
     ) { page ->
         content(pages[page])
+    }
+}
+
+
+/** Keep the header aligned with the same drag and settling motion as the page content. */
+@Composable
+internal fun ManagerPagerTopBar(
+    pagerState: PagerState,
+    content: @Composable (ManagerPage) -> Unit,
+) {
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
+    val activePage = pagerState.currentPage
+    Box(Modifier.fillMaxWidth().clipToBounds()) {
+        ManagerPage.available.forEachIndexed { index, page ->
+            Box(
+                Modifier.fillMaxWidth()
+                    .graphicsLayer {
+                        translationX = (index - pagerState.currentPage - pagerState.currentPageOffsetFraction) *
+                            size.width * direction
+                    }
+                    .then(if (index == activePage) Modifier else Modifier.semantics { hideFromAccessibility() }),
+            ) {
+                content(page)
+            }
+        }
     }
 }

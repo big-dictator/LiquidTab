@@ -41,8 +41,9 @@ internal class BilibiliSearchDock {
         val progress = bottom.collapseProgress
         val hasAction = bottom.actionSize > 0f
         val compactAction = if (hasAction) bar.feedCompactActionSize() else 0f
-        val dockLeft = barLeft + bottom.compactMainWidth + gap
-        val dockRight = barLeft + bar.width - (if (hasAction) compactAction + gap else 0f)
+        val referenceLeft = barLeft + bar.bottomBarReferenceLeftOffset
+        val dockLeft = referenceLeft + bottom.compactMainWidth + gap
+        val dockRight = referenceLeft + bar.bottomBarReferenceWidth - (if (hasAction) compactAction + gap else 0f)
         val dockWidth = (dockRight - dockLeft).coerceAtMost(searchWidth.toFloat())
         val compactSideHeight = if (hasAction) compactAction else bottom.compactMainWidth
         val dockHeight = compactSideHeight

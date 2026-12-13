@@ -61,6 +61,13 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
             .filterNot { it is AdapterOwnedOverlay || it is GlassHostLayout }
 
     override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
+        if (frame.glasmio) {
+            // Both display lists must contain icons only. The detached button
+            // also samples the base list, bypassing the legacy optical overlay.
+            bottomArtwork.drawOptical(canvas, frame, selected = frame.hideSelectedForOptics)
+            drawPublish(canvas, frame)
+            return
+        }
         if (frame.hideSelectedForOptics) {
             if (bottomArtwork.opticalReady) {
                 bottomArtwork.drawOptical(canvas, frame, selected = true)
@@ -212,7 +219,7 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
     }
 
     private fun drawPublish(canvas: Canvas, frame: AdapterNavigationFrame) {
-        if (publishArtwork?.isAttachedToWindow != true) return
+        if (!frame.glasmio && publishArtwork?.isAttachedToWindow != true) return
         val layout = frame.barLayout?.takeIf { it.actionSize > 0f }
         val visual = frame.enabledIndices.indexOf(2)
         if (layout == null && visual < 0) return
@@ -225,7 +232,7 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
     }
 
     private fun drawPublishGlyph(canvas: Canvas, frame: AdapterNavigationFrame, x: Float, y: Float, detached: Boolean) {
-        val scale = if (detached) 1f - .22f * (frame.feedCollapseLayout?.collapseProgress ?: 0f) else 1f
+        val scale = if (frame.glasmio) frame.iconScale else if (detached) 1f - .22f * (frame.feedCollapseLayout?.collapseProgress ?: 0f) else 1f
         if (!detached) {
             publishPaint.style = Paint.Style.FILL
             publishPaint.color = TIEBA_PUBLISH_BLUE

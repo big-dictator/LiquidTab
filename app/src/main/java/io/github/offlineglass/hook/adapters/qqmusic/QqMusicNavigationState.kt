@@ -249,7 +249,7 @@ internal class QqMusicNavigationState(private val host: GlassHostLayout) : AppNa
         if (isPlayer) return
         val source = host.adapterNavigationSource ?: return
         val current = cells(source)
-        val iconSize = min(28f * frame.density * frame.iconScale, frame.height * 0.52f) * 1.32f
+        val iconSize = if (frame.glasmio) frame.glasmioIconPx else min(28f * frame.density * frame.iconScale, frame.height * 0.52f) * 1.32f
         val textSize = frame.textSize * frame.scaledDensity
         val hasLabel = !frame.iconOnly
         val labelGap = 2f * frame.density

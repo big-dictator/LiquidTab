@@ -1,13 +1,14 @@
 package io.github.offlineglass.hook.adapters.mi_health
 
-import android.content.res.ColorStateList
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -26,11 +27,10 @@ internal class MiHealthIosNavigation {
     private var reportedFailure = false
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val labelPaint = android.text.TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val glyphBounds = Rect()
     private val relative = Matrix()
     private val inverse = Matrix()
     private val iconCenter = FloatArray(2)
-    private val artworkBounds = android.graphics.RectF()
-    private val labelBounds = android.graphics.RectF()
     private val red = PorterDuffColorFilter(0xFFFF3B30.toInt(), PorterDuff.Mode.SRC_IN)
 
     fun update(host: GlassHostLayout) {
@@ -120,6 +120,13 @@ internal class MiHealthIosNavigation {
     }
 
     companion object {
+        // The accepted Material row was 66.67dp, projected into a 50dp bar
+        // with the compact renderer's 0.875 artwork scale.
+        private const val REFERENCE_PROJECTION = 50f / 66.67f * .875f
+        private const val REFERENCE_LABEL_MARGIN_DP = 3f
+        private val referenceIconDp = floatArrayOf(24f, 73f / 3f, 26f, 26f)
+        private val referenceTitle = Typeface.create("mipro-regular", Typeface.BOLD)
+
         fun isMiuix(view: View): Boolean = view.javaClass.name == "miuix.bottomnavigation.BottomNavigator"
 
         fun isSource(view: View): Boolean = view is ViewGroup &&
@@ -137,7 +144,15 @@ internal class MiHealthIosNavigation {
     fun draw(canvas: Canvas, host: GlassHostLayout, frame: AdapterNavigationFrame) {
         val native = source?.get()
         val useIosArtwork = host.config.miHealthIosIcons
-        if ((!useIosArtwork && !frame.iconOnly) || native == null || native !== host.navigationSource || cells.size != 4) {
+        if (native == null || native !== host.navigationSource || cells.size != 4) {
+            host.drawOriginalNavigationForAdapter(canvas, frame.extraScale)
+            return
+        }
+        if (isMiuix(native)) {
+            drawMiuixTabs(canvas, frame, useIosArtwork)
+            return
+        }
+        if (!useIosArtwork && !frame.iconOnly) {
             host.drawOriginalNavigationForAdapter(canvas, frame.extraScale)
             return
         }
@@ -149,17 +164,7 @@ internal class MiHealthIosNavigation {
             val cx = 4f * frame.density + (visual + .5f) * frame.slotWidth
             val saved = canvas.save()
             canvas.scale(frame.extraScale, frame.extraScale, cx, frame.height / 2f)
-            if (isMiuix(native)) {
-                mapBounds(cell.icon, artworkBounds)
-                if (!frame.iconOnly) {
-                    mapBounds(cell.label, labelBounds)
-                    artworkBounds.union(labelBounds)
-                }
-                canvas.translate(
-                    cx - (transform[1] + artworkBounds.centerX() * transform[0]),
-                    frame.height / 2f - (transform[2] + artworkBounds.centerY() * transform[0]),
-                )
-            } else if (frame.iconOnly) {
+            if (frame.iconOnly) {
                 relative.reset(); cell.icon.transformMatrixToGlobal(relative)
                 relative.setConcat(inverse, relative)
                 iconCenter[0] = cell.icon.width / 2f
@@ -177,18 +182,7 @@ internal class MiHealthIosNavigation {
                 else if (frame.darkGlass) 0xFFB2B2B7.toInt() else 0xFF68686E.toInt()
             val iconSave = canvas.save()
             concatView(canvas, cell.icon)
-            if (useIosArtwork) {
-                val shape = MiHealthIosSymbols.shape(cell.index, selected)
-                val scale = minOf(cell.icon.width / shape.width, cell.icon.height / shape.height)
-                canvas.translate((cell.icon.width - shape.width * scale) / 2f, (cell.icon.height - shape.height * scale) / 2f)
-                canvas.scale(scale, scale)
-                shape.parts.forEach { part ->
-                    ink.color = color; ink.alpha = (part.opacity * 255f).toInt()
-                    canvas.drawPath(part.path, ink)
-                }
-            } else {
-                cell.icon.draw(canvas)
-            }
+            drawIcon(canvas, cell, selected, color, useIosArtwork)
             canvas.restoreToCount(iconSave)
             if (!frame.iconOnly) {
                 val textSave = canvas.save(); concatView(canvas, cell.label)
@@ -208,12 +202,76 @@ internal class MiHealthIosNavigation {
         }
     }
 
-    private fun mapBounds(view: View, bounds: android.graphics.RectF) {
-        relative.reset()
-        view.transformMatrixToGlobal(relative)
-        relative.setConcat(inverse, relative)
-        bounds.set(0f, 0f, view.width.toFloat(), view.height.toFloat())
-        relative.mapRect(bounds)
+    private fun drawMiuixTabs(canvas: Canvas, frame: AdapterNavigationFrame, useIosArtwork: Boolean) {
+        val density = frame.density
+        val textSizePx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP, frame.textSize * MiHealthAdapter.CONTENT_SCALE,
+            frame.context.resources.displayMetrics,
+        ) * REFERENCE_PROJECTION
+        val gap = REFERENCE_LABEL_MARGIN_DP * density * REFERENCE_PROJECTION
+        val cy = frame.height / 2f
+        val availableHeight = (frame.height - 4f * density).coerceAtLeast(1f)
+        val availableWidth = (frame.slotWidth - 8f * density).coerceAtLeast(1f)
+
+        for ((slot, index) in frame.enabledIndices.withIndex()) {
+            val cell = cells.getOrNull(index) ?: continue
+            val imageWidth = cell.icon.width
+            val imageHeight = cell.icon.height
+            if (imageWidth <= 0 || imageHeight <= 0) continue
+            val label = cell.label.text
+            val selected = if (frame.navigationOpticalMix > 0f) frame.hideSelectedForOptics
+                else index == frame.selectedIndex
+            val color = if (selected) frame.accentColor
+                else if (frame.darkGlass) 0xFFB2B2B7.toInt() else 0xFF68686E.toInt()
+            labelPaint.set(cell.label.paint)
+            labelPaint.typeface = referenceTitle
+            labelPaint.textSize = textSizePx
+            labelPaint.color = if (useIosArtwork) color else cell.label.currentTextColor
+            labelPaint.textAlign = Paint.Align.CENTER
+            glyphBounds.setEmpty()
+            labelPaint.getTextBounds(label, 0, label.length, glyphBounds)
+
+            // The old xxhdpi assets used 72, 73, 78 and 78px squares.
+            // Use their displayed sizes while sourcing the current glyphs and routes.
+            val iconSize = referenceIconDp[index] * density * REFERENCE_PROJECTION *
+                MiHealthAdapter.ICON_SCALE * MiHealthAdapter.ICON_ENLARGE * frame.iconScale
+            val labelGap = if (glyphBounds.isEmpty) 0f else gap
+            val groupHeight = iconSize + labelGap + glyphBounds.height()
+            val labelWidth = labelPaint.measureText(label, 0, label.length)
+            // Reserve the same fit in both modes so narrow or short bars
+            // preserve the icon size when the label is hidden.
+            val fit = minOf(1f, availableHeight / groupHeight, availableWidth / maxOf(iconSize, labelWidth))
+            val cx = 4f * density + (slot + .5f) * frame.slotWidth
+            val top = cy - (if (frame.iconOnly) iconSize else groupHeight) / 2f
+            val save = canvas.save()
+            canvas.scale(fit, fit, cx, cy)
+            val iconSave = canvas.save()
+            val iconScale = iconSize / maxOf(imageWidth, imageHeight)
+            canvas.translate(cx - imageWidth * iconScale / 2f, top + (iconSize - imageHeight * iconScale) / 2f)
+            canvas.scale(iconScale, iconScale)
+            drawIcon(canvas, cell, selected, color, useIosArtwork)
+            canvas.restoreToCount(iconSave)
+            if (!frame.iconOnly) {
+                canvas.drawText(label, 0, label.length, cx, top + iconSize + labelGap - glyphBounds.top, labelPaint)
+            }
+            canvas.restoreToCount(save)
+        }
+    }
+
+    private fun drawIcon(canvas: Canvas, cell: Cell, selected: Boolean, color: Int, useIosArtwork: Boolean) {
+        if (!useIosArtwork) {
+            cell.icon.draw(canvas)
+            return
+        }
+        val shape = MiHealthIosSymbols.shape(cell.index, selected)
+        val scale = minOf(cell.icon.width / shape.width, cell.icon.height / shape.height)
+        canvas.translate((cell.icon.width - shape.width * scale) / 2f, (cell.icon.height - shape.height * scale) / 2f)
+        canvas.scale(scale, scale)
+        shape.parts.forEach { part ->
+            ink.color = color
+            ink.alpha = (part.opacity * 255f).toInt()
+            canvas.drawPath(part.path, ink)
+        }
     }
 
     private fun concatView(canvas: Canvas, view: View) {

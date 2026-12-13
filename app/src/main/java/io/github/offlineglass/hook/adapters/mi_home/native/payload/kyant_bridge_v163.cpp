@@ -40,6 +40,7 @@
 #include "widget_stage.generated.h"
 #include <pthread.h>
 #include "menu_tint_policy.h"
+#include "home_surface_policy.h"
 extern "C" void mi_home_save_layer_hook();
 extern "C" void mi_home_hyper_material_hook();
 extern "C" {
@@ -48,7 +49,10 @@ __attribute__((visibility("hidden"))) void* mi_home_hyper_material_original=null
 }
 static uintptr_t engine;
 static unsigned matches;
-static bool ready,enabled,failed;static bool widget_snapshot_ready;
+static bool ready,failed;static bool widget_snapshot_ready,menu_reveal_ready,wallpaper_feed_ready;
+static int material_mode=0;
+static int active_material_mode(){return __atomic_load_n(&material_mode,__ATOMIC_ACQUIRE);}
+static bool use_liquid_material(){return active_material_mode()==1;}
 static thread_local unsigned widget_snapshot_depth;
 static pthread_mutex_t widget_anchor_mutex=PTHREAD_MUTEX_INITIALIZER;
 static home_widget_snapshot::Anchors widget_anchors;
@@ -69,9 +73,12 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_widget_capture_lea
 
 static uint64_t paints,created;
 static unsigned diagnostics;
-static uint64_t source_updates,source_generation;
+static uint64_t source_updates,source_generation,scene_only_paints;
 static uint64_t glass_refraction_percent=100;
 static uint64_t widget_glass_enabled=0;
+static bool use_widget_contour(){
+ return !use_liquid_material()||__atomic_load_n(&widget_glass_enabled,__ATOMIC_RELAXED);
+}
 static uint64_t widget_glass_paints;
 static uint64_t widget_glass_matches,widget_no_clip,widget_runtime_paints,edge_runtime_paints,widget_press_maps,widget_drag_paints;
 static unsigned interaction_contours;
@@ -99,14 +106,37 @@ extern "C" __attribute__((visibility("default"))) void mi_home_desktop_glass_cou
 static void first_glass_event(uint64_t& counter){
  if(__atomic_add_fetch(&counter,1,__ATOMIC_RELAXED)==1&&report_desktop_glass)report_desktop_glass();
 }
+static void record_search_input(bool scene_only){
+ static unsigned reported;
+ const unsigned bit=scene_only?2u:1u;
+ if((__atomic_load_n(&reported,__ATOMIC_RELAXED)&bit)||
+    (__atomic_fetch_or(&reported,bit,__ATOMIC_RELAXED)&bit))return;
+ __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant",
+                     "Search glass input=%s",scene_only?"native_scene":"wallpaper");
+}
 static void record_folder_preview(unsigned stage){
  if(__atomic_load_n(&folder_preview_stages,__ATOMIC_RELAXED)&stage)return;
  __atomic_fetch_or(&folder_preview_stages,stage,__ATOMIC_RELEASE);
  if(report_desktop_glass)report_desktop_glass();
 }
+static unsigned surface_policy=home_surface::defaults;
+static bool native_blur_capable,native_radius_capable;
+static float (*dock_density)();
+static uint64_t native_edges[4]{};
+extern "C" __attribute__((visibility("default"))) void mi_home_native_edges(uint64_t* out){
+ for(unsigned j=0;j<4;++j)out[j]=__atomic_load_n(&native_edges[j],__ATOMIC_RELAXED);
+}
+static unsigned surface_events;
+static void surface_event(unsigned bit){
+ if(!(__atomic_load_n(&surface_events,__ATOMIC_RELAXED)&bit)&&
+    !(__atomic_fetch_or(&surface_events,bit,__ATOMIC_RELAXED)&bit)&&report_desktop_glass)report_desktop_glass();
+}
+extern "C" __attribute__((visibility("default"))) unsigned mi_home_surface_events(){
+ return __atomic_load_n(&surface_events,__ATOMIC_RELAXED)|(native_blur_capable?1u:0u);
+}
 static uint64_t dock_radius_percent=100;
 static uint64_t dock_curve_percent=100;
-static void(*observe_dock_paint)(double,double,double,double,double);
+static void(*observe_dock_paint)(double,double,double,double,double,double);
 static uint64_t menu_tint_packed=8;
 static unsigned(*read_platform_night)();
 static unsigned theme_tint(unsigned packed){
@@ -114,6 +144,8 @@ static unsigned theme_tint(unsigned packed){
  return home_menu_tint::with_platform_night(packed,home_menu_tint::PlatformNight(read_platform_night()));
 }
 static unsigned widget_tint_percent=100,desktop_blur_centi=0,desktop_tint_percent=8;
+// Common optical base for native glass widgets in each theme.
+static constexpr uint32_t widget_light_base=0x99ffffffu,widget_dark_base=0x731a1a1bu;
 static unsigned desktop_tint_drawn=256,folder_tint_drawn=256,dock_tint_drawn=256;
 static unsigned menu_tint_drawn=256;
 static constexpr unsigned default_folder_shape=100u|(100u<<8);
@@ -124,6 +156,22 @@ static unsigned large_folder_drawn_config=~0u;
 struct WidgetShapeDraw {uint64_t bounds; unsigned style;};
 static WidgetShapeDraw widget_shape_draws[8]{};
 static WidgetShapeDraw folder_shape_draws[16]{};
+static uint64_t widget_optics[8][2]{};
+static uint64_t widget_native_clips;
+static WidgetShapeDraw widget_native_contours[8]{};
+extern "C" __attribute__((visibility("default"))) void mi_home_widget_native_contours(uint64_t* out){
+ for(unsigned i=0;i<8;++i){
+  out[2*i]=__atomic_load_n(&widget_native_contours[i].bounds,__ATOMIC_ACQUIRE);
+  out[2*i+1]=__atomic_load_n(&widget_native_contours[i].style,__ATOMIC_RELAXED);
+ }
+}
+extern "C" __attribute__((visibility("default"))) void mi_home_widget_optics_receipt(uint64_t* out){
+ for(unsigned i=0;i<8;i++){
+  out[2*i]=__atomic_load_n(&widget_optics[i][0],__ATOMIC_ACQUIRE);
+  out[2*i+1]=__atomic_load_n(&widget_optics[i][1],__ATOMIC_RELAXED);
+ }
+ out[16]=__atomic_load_n(&widget_native_clips,__ATOMIC_RELAXED);
+}
 extern "C" __attribute__((visibility("default"))) void mi_home_folder_shape_receipt(uint64_t*out){
  for(unsigned i=0;i<16;++i){
   out[2*i]=__atomic_load_n(&folder_shape_draws[i].bounds,__ATOMIC_ACQUIRE);
@@ -151,7 +199,6 @@ extern "C" __attribute__((visibility("default"))) unsigned mi_home_drawn_surface
 extern "C" __attribute__((visibility("default"))) unsigned mi_home_menu_tint_drawn(){
  return __atomic_load_n(&menu_tint_drawn,__ATOMIC_ACQUIRE);
 }
-static uintptr_t widget_tint_vector;
 static uintptr_t widget_ellipse_vtable,widget_rect_vtable;
 static uint64_t (*glass_request_frame)();
 struct RefractionRow {uint64_t calls;float before,after;};struct GlassRefractionTrace {uint64_t percent;RefractionRow folders,dock,menus,search;};static volatile GlassRefractionTrace glass_refraction_trace;
@@ -163,8 +210,10 @@ static uint64_t (*source_status)();
 static int (*copy_bindings)(home_semantics::Snapshot*,uint64_t*);
 static int (*filter_role)(void*);
 static unsigned (*exact_filter_roles)(void*);
+static unsigned (*widget_clip_role)(uint64_t);
 static unsigned (*widget_filter_epoch)();
 static unsigned (*folder_filter_epoch)();
+static unsigned (*folder_scene_role)(uint64_t);
 static void (*set_animation_glass)(int);
 static void (*set_widget_animation)(uint64_t);
 static int (*refresh_interactions)(home_interactions::State*,uint64_t*);
@@ -226,10 +275,14 @@ struct Material {
  void* folder_filter=nullptr;
  void* widget_filter=nullptr;
  void* widget_replacement_source=nullptr;
+ bool clock_snapshot=false;
+ uint64_t reported_widget_optics=~uint64_t(0);
  void* original;void* filter;void* composed_filter;float* uniforms;
  uint64_t layer;int owner;bool dock,shape_ready,search,interaction,menu,folder,large_folder;
  float local_width,local_height;home_shape::Radii radii;
- bool offscreen,full_scene,live,folder_preview;void* canvas;uint64_t used;Pair runtime_owner,composed_owner;Pair canonical;float input_matrix[16];
+ bool offscreen,full_scene,live,folder_preview,scene_only,projected_folder,projected_dock;void* canvas;uint64_t used;Pair runtime_owner,composed_owner;Pair canonical;
+ Pair native_copy{}; unsigned native_percent=100; float native_radius=-1;
+ float input_matrix[16];
  float filter_local[4];float clip_rect[4];home_shape::Radii clip_raw;uint64_t clip_key,widget_extent,clip_layer;
  float widget_intrinsic[2];float widget_anchor[4];float scene_frame[4],scene_scale;float frame[4],world[4],world_scale,world_radius[4],optical_scale;
  struct {float bounds[12];unsigned mask,filter;int blend;uint64_t source_at_capture;unsigned sent;uint64_t after_ns;bool armed;} menu_draw;
@@ -282,11 +335,54 @@ extern "C" void mi_home_widget_share_hook();
 extern "C" {__attribute__((visibility("hidden"))) void* mi_home_widget_share_original=nullptr;}
 static void(*copy_filter_role)(void*,const Pair*,bool);
 extern "C" __attribute__((visibility("hidden"))) void mi_home_pass_widget_share(void*source,const Pair*copy){
- if(copy_filter_role)copy_filter_role(source,copy,__atomic_load_n(&widget_glass_enabled,__ATOMIC_RELAXED)!=0);
+ if(copy_filter_role)copy_filter_role(source,copy,use_widget_contour());
 }
 static void release_material(Material& material){
- for(Pair* pair:{&material.composed_owner,&material.runtime_owner,&material.canonical})
+ for(Pair* pair:{&material.composed_owner,&material.runtime_owner,&material.canonical,&material.native_copy})
   home_engine_shared::release(*pair,release_owner());
+}
+static void retain_native_identity(Material& result,void* original){
+ if(at<uintptr_t>(original,0)!=engine+kVtGlassFilter||result.search)return;
+ // This copy is for native equality checks against retained layer clones.
+ const auto shared=mi_home_widget_share_original?
+  reinterpret_cast<uintptr_t>(mi_home_widget_share_original):engine+kNativeGlassShared;
+ mi_home_copy_native_filter(&result.canonical,original,shared);
+}
+// The original may also belong to a retained scene. Never edit it or the
+// canonical equality key. Reuse the engine-owned clone for an unchanged
+// recipe and local bounds. A changed animation frame always gets a fresh copy.
+static void* native_surface(Material& v,void* original,unsigned policy,float radius){
+ if(!v.canonical.object||v.menu||v.search)return original;
+ const unsigned pct=home_surface::blur(policy,v.dock,v.folder,v.owner==-16);
+ float a=at<float>(original,40),b=at<float>(original,44);
+ const bool blur=native_blur_capable&&home_surface::scale(a,b,pct);
+ const bool contour=radius>0&&native_radius_capable&&isfinite(at<float>(original,48))&&
+    fabsf(at<float>(original,48)-radius)>.001f;
+ if(!blur&&!contour)return original;
+ const bool stable=!memcmp(static_cast<char*>(v.canonical.object)+8,static_cast<char*>(original)+8,40)&&
+    reinterpret_cast<bool(*)(void*,void*)>(engine+kNativeGlassEquals)(v.canonical.object,original);
+ if(stable&&v.native_copy.object&&v.native_percent==pct&&v.native_radius==radius)return v.native_copy.object;
+ Pair copy{};
+ const auto shared=mi_home_widget_share_original?
+   reinterpret_cast<uintptr_t>(mi_home_widget_share_original):engine+kNativeGlassShared;
+ mi_home_copy_native_filter(&copy,original,shared);
+ if(!copy.object||!copy.control||copy.object==original||at<uintptr_t>(copy.object,0)!=engine+kVtGlassFilter||
+    memcmp(static_cast<char*>(copy.object)+8,static_cast<char*>(original)+8,40)){
+  home_engine_shared::release(copy,release_owner());return original;
+ }
+ if(blur){at<float>(copy.object,40)=a;at<float>(copy.object,44)=b;}
+ if(contour&&at<float>(copy.object,48)==at<float>(original,48)){
+  at<float>(copy.object,48)=radius;
+  const unsigned role=v.dock?0:v.large_folder?1:v.folder?2:3;
+  const auto before=at<float>(original,48);
+  const auto receipt=(uint64_t(lroundf(fminf(65535.f,fmaxf(0.f,before))*100))<<32)|uint32_t(lroundf(radius*100));
+  __atomic_store_n(&native_edges[role],receipt,__ATOMIC_RELAXED);
+  surface_event(64u<<role);
+ }
+ home_engine_shared::release(v.native_copy,release_owner());
+ v.native_copy=copy;v.native_percent=stable?pct:~0u;v.native_radius=radius;
+ if(blur)surface_event(v.dock?4u:v.folder?8u:16u);
+ return copy.object;
 }
 static bool make_material(Material& result,void* original){
  void* native_blur=find_blur(original);if(!native_blur&&!result.menu)return false;
@@ -332,26 +428,8 @@ static bool make_material(Material& result,void* original){
 
  }
 
- if(at<uintptr_t>(original,0)==engine+kVtGlassFilter&&!result.dock&&!result.search){
-  // Module-owned geometry copies do not enter the native DisplayList registry.
-  const auto shared=mi_home_widget_share_original?
-   reinterpret_cast<uintptr_t>(mi_home_widget_share_original):engine+kNativeGlassShared;
-  mi_home_copy_native_filter(&result.canonical,original,shared);
- }
  __atomic_add_fetch(&created,1,__ATOMIC_RELAXED);
  return true;
-}
-static void widget_base_color(void* filter,float* rgba){
- memset(rgba,0,4*sizeof(float));
- const unsigned opacity=__atomic_load_n(&widget_tint_percent,__ATOMIC_RELAXED);
- if(!opacity||!widget_tint_vector)return;
- auto* vector=static_cast<unsigned char*>(filter)+widget_tint_vector;
- const uintptr_t begin=at<uintptr_t>(vector,0),end=at<uintptr_t>(vector,sizeof(uintptr_t));
- if(!begin||(begin&3)||end<begin||end-begin<4*sizeof(float))return;
- float color[4];memcpy(color,reinterpret_cast<const void*>(begin),sizeof(color));
- for(float channel:color)if(!isfinite(channel)||channel<0||channel>1)return;
- memcpy(rgba,color,sizeof(color));
- rgba[3]*=float(opacity)/100.f;
 }
 static bool matrix(void* canvas,float out[16]){
  uint64_t index=at<uint64_t>(canvas,0x138)+at<uint64_t>(canvas,0x140);
@@ -362,6 +440,16 @@ static bool matrix(void* canvas,float out[16]){
  return true;
 }
 struct Rect4 {float left,top,right,bottom;};
+static bool surface_frame(const Rect4& rect,const float* m,bool projected,
+                          home_folder_filter_space::ProjectedFrame& out){
+ if(projected)return home_folder_filter_space::frame(m,rect.left,rect.top,rect.right,rect.bottom,out);
+ const float cx=(rect.left+rect.right)*.5f,cy=(rect.top+rect.bottom)*.5f;
+ const float scale=hypotf(m[0],m[1]);
+ if(!isfinite(scale)||scale<.01f)return false;
+ out={m[0]*cx+m[4]*cy+m[12],m[1]*cx+m[5]*cy+m[13],
+      (rect.right-rect.left)*scale,(rect.bottom-rect.top)*hypotf(m[4],m[5]),scale};
+ return true;
+}
 static bool folder_capture_frame(const Rect4& rect,float (&frame)[4]){
  if(!read_interactions()||!interaction.source_id||!interaction.source_active||
     interaction.density<=0||interaction.density>10)return false;
@@ -393,7 +481,7 @@ static void* super_clip_original;
 static thread_local uint64_t drawing_clip_layer;
 template<void** Original> static void apply_layer_clip(void* layer,void* mutator){
  const uint64_t outer=drawing_clip_layer;
- drawing_clip_layer=enabled?at<uint64_t>(layer,clip_layer_id_offset):0;
+ drawing_clip_layer=active_material_mode()?at<uint64_t>(layer,clip_layer_id_offset):0;
  reinterpret_cast<void(*)(void*,void*)>(*Original)(layer,mutator);
  drawing_clip_layer=outer;
 }
@@ -420,6 +508,24 @@ static DesktopContour desktop_contour(const ClipRecord& clip,unsigned settings,b
   shape.radii.bl.x>0||shape.radii.br.x>0);
  return shape;
 }
+static unsigned dock_settings(){
+ return unsigned(__atomic_load_n(&dock_radius_percent,__ATOMIC_ACQUIRE)|
+                (__atomic_load_n(&dock_curve_percent,__ATOMIC_ACQUIRE)<<8));
+}
+// The glass image filter is independent of ClipGeometry. Its positive
+// radius is in display pixels; DrawHyperMaterial applies the animation
+// transform / device scale itself, so never multiply by animated scale.
+static float native_edge(const Material& v,const ClipRecord* clip){
+ if(!native_radius_capable||!clip||clip->circular||(!v.dock&&!v.folder&&v.owner!=-16))return -1;
+ const unsigned settings=v.dock?dock_settings():(v.large_folder||v.owner==-16)?
+    __atomic_load_n(&folder_shape,__ATOMIC_ACQUIRE):default_folder_shape;
+ const auto shape=desktop_contour(*clip,settings,v.square_widget);
+ const auto& r=shape.radii;
+ if(r.tl.x!=r.tl.y||memcmp(&r.tl,&r.tr,sizeof(r.tl))||memcmp(&r.tl,&r.bl,sizeof(r.tl))||
+    memcmp(&r.tl,&r.br,sizeof(r.tl))||(!r.tl.x&&(settings&255)))return -1;
+ const float density=dock_density?dock_density():0;
+ return home_surface::glass_radius(r.tl.x,density>0?density:clip->scale,shape.curve);
+}
 static uint64_t (*curve_generation)();static int (*curve_matches)(const home_menu_curve::Clip*);static uint64_t (*shortcut_scene_active)();static bool curve_ready;
 struct MenuCurveTrace {uint64_t checks,converted,cached,rejected,inactive;struct Row{uint64_t generation;float left,top,width,height,scale,before,after;unsigned operation;}rows[128];};static MenuCurveTrace menu_curve_trace;
 struct ContinuousGeometry {uintptr_t vtable;home_shape::Rect rect;home_shape::Radii radii;};
@@ -428,6 +534,136 @@ struct RoundedGeometry {uintptr_t vtable;home_shape::Rect rect;Radius2 radius;};
 static_assert(sizeof(RoundedGeometry)==32&&offsetof(RoundedGeometry,radius)==24);
 static thread_local ContinuousGeometry curve_geometries[32];static thread_local unsigned curve_geometry_tick;
 static thread_local RoundedGeometry rounded_geometries[32];static thread_local unsigned rounded_geometry_tick;
+struct NativePathApi {
+ uintptr_t vtable=0;
+ void (*polygon)(void*,const home_shape::Point*,size_t,bool)=nullptr;
+ void (*release)(void*)=nullptr;
+ void (*init)(void*,const void*)=nullptr;
+ void (*destroy)(void*)=nullptr;
+ bool (*contains)(const home_shape::Parameters*,float,float)=nullptr;
+};
+static NativePathApi native_path;
+struct NativePathGeometry {
+ uintptr_t vtable=0;
+ unsigned char geometry_state[40]{};
+ alignas(8) unsigned char path[24]{};
+};
+static_assert(offsetof(NativePathGeometry,path)==48&&sizeof(NativePathGeometry)==72);
+struct NativePathCache {
+ struct Entry {
+  Rect4 rect{};
+  home_shape::Radii radii{};
+  unsigned strength=0;
+  NativePathGeometry geometry;
+ } entries[16];
+ unsigned cursor=0;
+ ~NativePathCache(){
+  for(auto& entry:entries)if(entry.geometry.vtable)native_path.destroy(&entry.geometry);
+ }
+};
+
+// Pure geometry only, for a single editor request. The manager interpolates
+// the sampled vendor quadrant locally while dragging, without per-frame IPC.
+extern "C" __attribute__((visibility("default"))) bool mi_home_dock_quadrant(float* data){
+ if(!native_path.contains)return false;
+ const float w=data[0]-2*data[7],h=data[6],r=fminf(data[5]*.01f*__atomic_load_n(&dock_radius_percent,__ATOMIC_ACQUIRE),fminf(w,h)*.5f);
+ if(!(w>0&&h>0&&r>0))return false;
+ home_shape::Rect rect{0,0,w,h};
+ home_shape::Radii radii{{r,r},{r,r},{r,r},{r,r}};
+ home_shape::Parameters shape{};
+ reinterpret_cast<void(*)(void*,const void*,const void*)>(engine+kEngineMakeSuperellipse)(&shape,&rect,&radii);
+ for(unsigned step=0;step<=32;++step){
+  const float angle=step*(1.57079632679f/32);
+  const float x=cosf(angle),y=sinf(angle);
+  float lo=0,hi=1.f/fmaxf(x,y);
+  for(unsigned pass=0;pass<12;++pass){
+   const float mid=(lo+hi)*.5f;
+   if(native_path.contains(&shape,r-r*x*mid,r-r*y*mid))lo=mid;
+   else hi=mid;
+  }
+  data[8+step]=step&&step!=32?(lo+hi)*.5f:1.f;
+ }
+ return true;
+}
+
+static void* native_contour_path(const Rect4& rect,const DesktopContour& shape){
+ if(!native_path.vtable||rect.right<=rect.left||rect.bottom<=rect.top)return nullptr;
+ static thread_local NativePathCache cache;
+ for(auto& entry:cache.entries){
+  if(entry.geometry.vtable&&entry.strength==shape.curve&&
+     !memcmp(&entry.rect,&rect,sizeof(rect))&&!memcmp(&entry.radii,&shape.radii,sizeof(shape.radii)))
+   return &entry.geometry;
+ }
+ const home_shape::Rect bounds{rect.left,rect.top,rect.right,rect.bottom};
+ home_shape::Parameters vendor_shape{};
+ const bool sample_vendor=shape.curve>0&&shape.curve<200;
+ if(sample_vendor){
+  reinterpret_cast<void(*)(void*,const void*,const void*)>(engine+kEngineMakeSuperellipse)
+   (&vendor_shape,&bounds,&shape.radii);
+  const auto* params=reinterpret_cast<const float*>(&vendor_shape);
+  for(unsigned i=0;i<104;i++)if(!isfinite(params[i]))return nullptr;
+ }
+ // Interpolate each corner from the circular profile to Xiaomi's continuous
+ // curve at 100%, then to the fourth-power profile at 200%. Straight edges
+ // keep their tangent endpoints. Only changes in local geometry build paths.
+ constexpr unsigned segments=32;
+ home_shape::Point points[4*(segments+1)];
+ const home_shape::Point corners[]={{rect.left,rect.top},{rect.right,rect.top},
+                                    {rect.right,rect.bottom},{rect.left,rect.bottom}};
+ const home_shape::Point radii[]={shape.radii.tl,shape.radii.tr,shape.radii.br,shape.radii.bl};
+ const home_shape::Point signs[]={{-1,-1},{1,-1},{1,1},{-1,1}};
+ // For symmetric native shapes the engine explicitly mirrors quadrant 0.
+ // Reuse its radial solve for the other three corners at the same precision.
+ const bool mirror=vendor_shape.same&&radii[0].x>0&&radii[0].y>0&&
+  !memcmp(radii,radii+1,3*sizeof(*radii));
+ float solved[segments+1]{};
+ unsigned count=0;
+ for(unsigned i=0;i<4;i++){
+  const auto r=radii[i];
+  if(r.x<=0||r.y<=0){points[count++]=corners[i];continue;}
+  const float rx=signs[i].x*r.x,ry=signs[i].y*r.y;
+  const float cx=corners[i].x-rx,cy=corners[i].y-ry;
+  for(unsigned j=0;j<=segments;j++){
+   const unsigned step=i%2?segments-j:j;
+   const float angle=step*(1.57079632679f/segments);
+   const float x=step==segments?0:cosf(angle);
+   const float y=step==0?0:sinf(angle);
+   float radius=1.f;
+   if(shape.curve&&step&&step!=segments){
+    float vendor=1.f;
+    if(mirror&&i)vendor=solved[step];
+    else if(sample_vendor){
+     float lo=0,hi=1.f/fmaxf(x,y);
+     for(unsigned pass=0;pass<12;pass++){
+      const float mid=(lo+hi)*.5f;
+      if(native_path.contains(&vendor_shape,cx+x*rx*mid,cy+y*ry*mid))lo=mid;
+      else hi=mid;
+     }
+     vendor=(lo+hi)*.5f;
+     if(mirror)solved[step]=vendor;
+    }
+    if(shape.curve<100)radius+=(vendor-1.f)*(shape.curve*.01f);
+    else {
+     const float x2=x*x,y2=y*y;
+     const float fourth=1.f/sqrtf(sqrtf(x2*x2+y2*y2));
+     radius=vendor+(fourth-vendor)*((shape.curve-100)*.01f);
+    }
+   }
+   points[count++]={cx+x*rx*radius,cy+y*ry*radius};
+  }
+ }
+ struct {void* data;uint64_t flags;} sk_path{};
+ native_path.polygon(&sk_path,points,count,true);
+ if(!sk_path.data)return nullptr;
+ auto& entry=cache.entries[cache.cursor++%16];
+ if(entry.geometry.vtable)native_path.destroy(&entry.geometry);
+ entry.geometry={};
+ native_path.init(entry.geometry.path,&sk_path);
+ native_path.release(sk_path.data);
+ entry.geometry.vtable=native_path.vtable;
+ entry.rect=rect;entry.radii=shape.radii;entry.strength=shape.curve;
+ return &entry.geometry;
+}
 struct DockClipTrace{uint64_t checked,owned,ambiguous;float percent,radius;};static DockClipTrace dock_clip_trace;
 static uint64_t clip_extent(const Rect4& rect){
  const float size[]={rect.right-rect.left,rect.bottom-rect.top};
@@ -462,8 +698,11 @@ static void* continuous_geometry(const Rect4&rect,const home_shape::Radii&raw,co
  auto* replacement=rounded_superellipse(rect,raw);
  auto&r=menu_curve_trace.rows[menu_curve_trace.converted++&127];r={curve_generation(),float(clip.left),float(clip.top),float(clip.width),float(clip.height),float(clip.scale),raw.tl.x,replacement->radii.tl.x,operation};return replacement;
 }
-static void* desktop_clip(void* original,const ClipRecord&clip,const DesktopContour&shape){
+static void* desktop_clip(void* original,const ClipRecord&clip,const DesktopContour&shape,bool nativeMaterial){
  const auto& rect=clip.local_rect;
+ if(nativeMaterial&&shape.continuous&&shape.curve!=100){
+  if(void* path=native_contour_path(rect,shape))return path;
+ }
  if(shape.continuous){
   if(clip.super&&!memcmp(&clip.raw_radii,&shape.radii,sizeof(shape.radii)))return original;
   return rounded_superellipse(rect,shape.radii);
@@ -472,13 +711,33 @@ static void* desktop_clip(void* original,const ClipRecord&clip,const DesktopCont
  // RoundRectGeometry's verified producer stores one XY pair. Keep the
  // original path for unequal circular corners.
  if(memcmp(&r.tl,&r.tr,sizeof(r.tl))||memcmp(&r.tl,&r.bl,sizeof(r.tl))||
-    memcmp(&r.tl,&r.br,sizeof(r.tl)))return original;
+    memcmp(&r.tl,&r.br,sizeof(r.tl))){
+  if(nativeMaterial){
+   if(void* path=native_contour_path(rect,shape))return path;
+  }
+  return original;
+ }
  auto& replacement=rounded_geometries[rounded_geometry_tick++&31];
  replacement={engine+kVtRoundRect,{rect.left,rect.top,rect.right,rect.bottom},{r.tl.x,r.tl.y}};
  return &replacement;
 }
+static void report_widget_contour(const ClipRecord& clip,const DesktopContour& shape){
+ auto& row=widget_native_contours[clip.layer%8];
+ const uint64_t bounds=uint64_t(uint16_t(lroundf(clip.x)))|
+  uint64_t(uint16_t(lroundf(clip.y)))<<16|uint64_t(uint16_t(lroundf(clip.w)))<<32|
+  uint64_t(uint16_t(lroundf(clip.h)))<<48;
+ const uint64_t style=uint64_t(lroundf(shape.radii.tl.x*100))|(uint64_t(shape.curve)<<32);
+ if(__atomic_load_n(&row.bounds,__ATOMIC_RELAXED)==bounds&&
+    __atomic_load_n(&row.style,__ATOMIC_RELAXED)==style)return;
+ __atomic_store_n(&row.style,style,__ATOMIC_RELAXED);
+ __atomic_store_n(&row.bounds,bounds,__ATOMIC_RELEASE);
+ const bool first=__atomic_add_fetch(&widget_native_clips,1,__ATOMIC_RELAXED)==1;
+ if(first&&report_desktop_glass)report_desktop_glass();
+}
 extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void* canvas,void* geometry,unsigned operation){
- if(!enabled||!geometry)return geometry;
+ const auto mode=active_material_mode();
+ if(!mode||!geometry)return geometry;
+ const bool liquid=mode==1;
  uintptr_t vt=at<uintptr_t>(geometry,0);bool super=vt==engine+kVtRoundSuperellipse;
  const bool circular=widget_ellipse_vtable&&vt==engine+widget_ellipse_vtable;
  const bool rectangle=widget_rect_vtable&&vt==engine+widget_rect_vtable;
@@ -490,11 +749,8 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void
  float m[16];if(!matrix(canvas,m))return geometry;
  const bool cutout=operation==0;
  if(circular&&(fabsf((rect.right-rect.left)-(rect.bottom-rect.top))>.05f||rect.right<=rect.left))return geometry;
- float scale=hypotf(m[0],m[1]);if(!isfinite(scale)||scale<.01f)return geometry;
- // Tilted captures still record their intrinsic native contour.
- const bool tilted=fabsf(m[1])>.001f||fabsf(m[4])>.001f||m[0]<=0||m[5]<=0;
- home_widget_filter_space::Plane plane;
- if(tilted&&!home_widget_filter_space::plane(m,plane))return geometry;
+ const bool tilted=home_folder_filter_space::needs_projection(m);
+ const float scale=hypotf(m[0],m[1]);
  bool uniform=!tilted&&fabsf(m[5]-scale)<=.001f;
  if(!uniform&&!tilted)++folder_nonuniform_clips;
  // The native dispatcher uses a path-backed FillRoundRect for ordinary
@@ -533,9 +789,13 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void
    geometry=continuous_geometry(rect,raw,clip,operation);super=true;
   }
  }
+ home_folder_filter_space::ProjectedFrame frame{};
+ if(!surface_frame(rect,m,tilted,frame))return geometry;
  ClipRecord extra{};
  auto& c=rectangle?extra:clips[clip_tick++%32];
- c={canvas,m[0]*(rect.left+rect.right)/2+m[4]*(rect.top+rect.bottom)/2+m[12],m[1]*(rect.left+rect.right)/2+m[5]*(rect.top+rect.bottom)/2+m[13],(rect.right-rect.left)*scale,(rect.bottom-rect.top)*(tilted?hypotf(m[4],m[5]):m[5]),rect.right-rect.left,rect.bottom-rect.top,scale,{radii.tl*scale,radii.tr*scale,radii.br*scale,radii.bl*scale},raw,super,rect,tilted};
+ const float s=frame.scale;
+ c={canvas,frame.x,frame.y,frame.width,frame.height,rect.right-rect.left,rect.bottom-rect.top,
+    s,{radii.tl*s,radii.tr*s,radii.br*s,radii.bl*s},raw,super,rect,tilted};
  c.circular=circular;
  c.layer=drawing_clip_layer;
  if(circular)return geometry;
@@ -546,8 +806,10 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void
  const bool customDock=percent!=100||curve!=100||!super;
  const unsigned folderSettings=__atomic_load_n(&folder_shape,__ATOMIC_ACQUIRE);
  const bool customFolder=folderSettings!=default_folder_shape;
- const bool widgetGlass=__atomic_load_n(&widget_glass_enabled,__ATOMIC_ACQUIRE);
- if(!failed&&source_status&&cache_size&&((uniform&&customDock)||customFolder||!super||widgetGlass)){
+ const bool widgetContourEnabled=!liquid||__atomic_load_n(&widget_glass_enabled,__ATOMIC_RELAXED);
+ const unsigned nativeWidgetRole=!cutout&&!rectangle&&c.layer&&widget_clip_role?widget_clip_role(c.layer):0;
+ const bool dockClipEnabled=customDock;
+ if(!failed&&source_status&&cache_size&&(dockClipEnabled||customFolder||!super||widgetContourEnabled)){
   constexpr unsigned dock=1,largeFolder=2,folder=4,squareWidget=8,widget=16,other=32;
   float folderFrame[4]{};bool folderRead=false,folderCapture=false;
   unsigned interactionPath=0;
@@ -571,14 +833,16 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void
    const bool sameReplay=sameLocal&&v.canvas==canvas&&sameCenter&&(sameExtent||isWidget||v.folder);
    const bool sameRadius=!memcmp(&v.clip_raw,&raw,sizeof(raw));
    // During a page swipe the retained Flutter clip moves in device space.
-   // Match its inherited layer identity and native local contour instead.
+   // Match its inherited layer identity and native local contour. A shortcut
+   // preview still uses its changed extent to identify the captured source.
    const bool movingFolder=v.folder&&!v.interaction&&!v.folder_preview&&c.layer&&v.clip_layer==c.layer&&
-    sameLocal&&sameRadius&&sameExtent;
+    sameLocal&&sameRadius&&(sameExtent||!(shortcut_scene_active&&shortcut_scene_active()));
    const bool ownedCutout=extentOnly&&shortcut&&sameCenter&&sameExtent;
    // The widget's background host may clip the same frame with its own
    // radius. Only inherit a different contour for that exact canvas frame.
    if(!sameRadius&&!(extentOnly&&(ownedCutout||(sameLocal&&((sameReplay&&sameExtent)||captureWidget)))))return 0u;
-   if(v.dock&&sameLocal&&v.canvas==canvas&&uniform&&customDock)return dock;
+   if(v.dock&&dockClipEnabled&&sameLocal&&
+      ((v.canvas==canvas&&(uniform||sameReplay))||(c.layer&&v.clip_layer==c.layer)))return dock;
    if(!sameReplay&&!movingFolder&&!ownedCutout&&!(captureWidget&&sameLocal)){
     if(!v.folder||v.interaction||v.folder_preview)return 0u;
     // The folder source can be captured before the menu backdrop exists.
@@ -614,11 +878,11 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void
   };
   unsigned roles=rectangle?0:material_by_clip.roles(clip_key(rect,raw),
    [&](unsigned i,uint64_t key){return candidate(i,key,false);});
-  if(!roles&&widgetGlass)
+  if(!roles&&widgetContourEnabled)
    roles=widget_by_extent.roles(clip_extent(rect),[&](unsigned i,uint64_t key){return candidate(i,key,true);});
-  const bool ownedDock=roles==dock&&uniform&&customDock;
+  const bool ownedDock=roles==dock&&dockClipEnabled;
   const bool ownedFolder=roles==folder||roles==largeFolder;
-  const bool ownedWidget=widgetGlass&&widgetContour&&!ambiguousWidgetContour&&(roles==widget||roles==squareWidget);
+  const bool ownedWidget=widgetContourEnabled&&widgetContour&&!ambiguousWidgetContour&&(roles==widget||roles==squareWidget);
   const uint64_t source=ownedDock||ownedFolder||ownedWidget?source_status():0;
   if((source&3)==3&&((source>>8)&0xffffff)){
    if(interactionPath&&(__atomic_load_n(&interaction_contours,__ATOMIC_RELAXED)&interactionPath)!=interactionPath){
@@ -628,7 +892,8 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void
    if(ownedDock){
     ++dock_clip_trace.owned;dock_clip_trace.percent=percent;
     dock_clip_trace.radius=fminf(raw.tl.x*(percent*.01f),fminf(c.local_w,c.local_h)*.5f);
-    return rounded_superellipse(rect,{});
+    if(liquid)return rounded_superellipse(rect,{});
+    return desktop_clip(geometry,c,desktop_contour(c,percent|(curve<<8),false),true);
    }
    const unsigned settings=roles==largeFolder||ownedWidget?folderSettings:default_folder_shape;
    if(roles==largeFolder&&folderSource){
@@ -644,9 +909,27 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_prepare_clip(void
     c.circular=widgetContour->circular_clip;
     if(rectangle&&!cutout)clips[clip_tick++%32]=c;
    }
-   return desktop_clip(geometry,nativeClip,desktop_contour(c,settings,roles==squareWidget));
+   const auto shape=desktop_contour(c,settings,roles==squareWidget);
+   if(ownedWidget&&nativeWidgetRole)report_widget_contour(nativeClip,shape);
+   return desktop_clip(geometry,nativeClip,shape,!liquid||(ownedWidget&&nativeWidgetRole));
   }
   if(roles&(roles-1))++dock_clip_trace.ambiguous;
+ }
+ // A composited Flutter clip can belong to a widget with no backdrop at all.
+ // Its verified native layer identity supplies ownership independently of glass.
+ if(nativeWidgetRole){
+  const home_shape::Point corners[]={raw.tl,raw.tr,raw.br,raw.bl};
+  bool rounded=false,circle=fabsf(c.local_w-c.local_h)<.01f;
+  const float half_short=fminf(c.local_w,c.local_h)*.5f;
+  for(const auto& corner:corners){
+   rounded|=corner.x>0&&corner.y>0;
+   circle&=corner.x>=half_short-.01f&&corner.y>=half_short-.01f;
+  }
+  if(rounded&&!circle){
+   const auto shape=desktop_contour(c,folderSettings,nativeWidgetRole==2);
+   report_widget_contour(c,shape);
+   return desktop_clip(geometry,c,shape,true);
+  }
  }
  return geometry;
 }
@@ -689,7 +972,7 @@ static unsigned resolve_menu_blend_offset(const uint32_t*save_layer){
 }
 static void capture_menu_draw(Material&v,void*canvas,const void*layer_bounds,const void*paint,unsigned filter){
  auto& row=v.menu_draw;
- if(!report_menu_draw||row.armed||row.sent>=2||(row.sent&&menu_draw_time()<row.after_ns))return;
+ if(!report_menu_draw||!kEngineGetLocalCoverage||row.armed||row.sent>=2||(row.sent&&menu_draw_time()<row.after_ns))return;
  NativeOptionalRect limits[3]{};
  if(layer_bounds)memcpy(&limits[0],layer_bounds,sizeof(limits[0]));
  auto coverage=reinterpret_cast<void(*)(void*,void*,bool)>(engine+kEngineGetLocalCoverage);
@@ -793,22 +1076,37 @@ static bool source_frame(const ClipRecord& clip,const float*r,float (&frame)[4])
  if(fabs(r[2]-clip.local_w)>.05||fabs(r[3]-clip.local_h)>.05)return false;
  return folder_capture_frame({r[0],r[1],r[0]+r[2],r[1]+r[3]},frame);
 }
+static bool resolve_widget_anchor(Material& material,void* original,const ClipRecord* clip,
+    bool tilted,const home_widget_snapshot::Frame& frame,float (&mapping)[4]){
+ if(!widget_snapshot_ready||material.owner!=-16)return false;
+ const float width=at<float>(original,16),height=at<float>(original,20);
+ material.widget_intrinsic[0]=width;material.widget_intrinsic[1]=height;
+ bool mapped=false;
+ pthread_mutex_lock(&widget_anchor_mutex);
+ widget_anchors.viewport(semantic.viewport[0],semantic.viewport[1]);
+ if(widget_snapshot_depth)mapped=widget_anchors.lookup(material.layer,frame,width,height,mapping);
+ else if(!tilted){
+  const auto& rect=material.clip_rect;
+  const unsigned role=(material.square_widget?home_surface_role::kSquareWidget:0u)|
+    (material.clock_widget?home_surface_role::kClockWidget:0u);
+  const home_widget_snapshot::Contour contour{{rect[0],rect[1],rect[2],rect[3]},material.clip_raw,
+   role?role:16u,material.circular_clip};
+  widget_anchors.observe(material.layer,frame,width,height,clip?&contour:nullptr);
+ }
+ pthread_mutex_unlock(&widget_anchor_mutex);
+ return mapped;
+}
 static bool apply_shape(Material& material,const ClipRecord& original){
  ClipRecord adjusted=original;
  float* u=material.uniforms;
  u[kHome_dockCurve]=0;
  const bool widget=material.owner==-16;
- material.circular_clip=widget&&original.circular;
- if(material.large_folder&&!material.interaction&&!original.tilted&&fabsf(original.local_w-original.local_h)<1.f){
-  square_folder_contour={original.raw_radii,true};
- }
  const unsigned folderShape=(material.large_folder||widget)?
   __atomic_load_n(&folder_shape,__ATOMIC_ACQUIRE):default_folder_shape;
  material.folder_config=folderShape;
  if(widget||material.folder||material.dock){
   const auto settings=material.dock?
-   unsigned(__atomic_load_n(&dock_radius_percent,__ATOMIC_ACQUIRE)|
-            (__atomic_load_n(&dock_curve_percent,__ATOMIC_ACQUIRE)<<8)):folderShape;
+   dock_settings():folderShape;
   const auto shape=desktop_contour(original,settings,material.square_widget);
   adjusted.raw_radii=shape.radii;
   adjusted.super=shape.continuous;
@@ -831,12 +1129,35 @@ static bool apply_shape(Material& material,const ClipRecord& original){
  }
  return true;
 }
+static void refresh_widget_shape(Material& material){
+ if(material.circular_clip||!material.clip_key||
+    material.folder_config==__atomic_load_n(&folder_shape,__ATOMIC_ACQUIRE)||
+    !(material.world_scale>0.f))return;
+ ClipRecord clip{};
+ memcpy(&clip.local_rect,material.clip_rect,sizeof(clip.local_rect));
+ clip.local_w=clip.local_rect.right-clip.local_rect.left;
+ clip.local_h=clip.local_rect.bottom-clip.local_rect.top;
+ clip.scale=material.world_scale;
+ clip.raw_radii=material.clip_raw;
+ auto* uniforms=material.uniforms;
+ const float output_scale=uniforms[kHome_nativeClipInfo+2];
+ if(!apply_shape(material,clip))return;
+ for(unsigned i=0;i<4;i++){
+  material.world_radius[i]=uniforms[kHome_cornerRadii+i];
+  uniforms[kHome_cornerRadii+i]=material.world_radius[i]*output_scale/material.world_scale;
+ }
+ uniforms[kHome_nativeClipInfo+2]=output_scale;
+}
 extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(void* canvas,void* original,const uint64_t* call_context,const void* layer_bounds,const void* paint){
- if(!enabled||failed||!original)return original;
+ const auto mode=active_material_mode();
+ if(!mode||failed||!original)return original;
+ const bool liquid=mode==1;
+ const bool widgetContourEnabled=!liquid||__atomic_load_n(&widget_glass_enabled,__ATOMIC_RELAXED);
  const uintptr_t vt=at<uintptr_t>(original,0);
  const bool glass=vt==engine+kVtGlassFilter;
- const bool classic_type=vt==engine+kVtClassicBlurRect;
- const bool composed=vt==engine+kVtComposeFilter;
+ const bool menu_reveal=liquid&&menu_reveal_ready&&owned_menu_bits&&owned_menu_valid;
+ const bool classic_type=menu_reveal&&vt==engine+kVtClassicBlurRect;
+ const bool composed=menu_reveal&&vt==engine+kVtComposeFilter;
  // Ordinary filters, including the native app-window blur, never have a
  // LiquidTab material role. Leave them before touching the role registry.
  if(!glass&&!classic_type&&!composed)return original;
@@ -849,26 +1170,24 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
  if(!glass&&!classic&&!composed)return original;
  if(!copy_bindings(&semantic,&semantic_revision))return original;if(trace)trace->stage=2;
  float m[16];if(!matrix(canvas,m))return original;
- float scale=hypotf(m[0],m[1]);if(!isfinite(scale)||scale<.01f)return original;
+ float scale=hypotf(m[0],m[1]);
+ const bool projected=glass&&home_folder_filter_space::needs_projection(m);
+ if(!projected&&(!isfinite(scale)||scale<.01f))return original;
  if(trace)trace->stage=3;
  bool interaction_ready=!glass&&read_interactions();
  const ClipRecord* clip=nullptr;float x,y,width,height;
- bool tilted_widget=false;
+ bool tilted_widget=projected;
  bool folderPreview=false;
  if(glass){
   const float* r=&at<float>(original,8);for(int i=0;i<4;i++)if(!isfinite(r[i]))return original;
   if(r[2]<=0||r[3]<=0)return original;
-  x=m[0]*(r[0]+r[2]/2)+m[4]*(r[1]+r[3]/2)+m[12];y=m[1]*(r[0]+r[2]/2)+m[5]*(r[1]+r[3]/2)+m[13];
-  width=r[2]*scale;height=r[3]*hypotf(m[4],m[5]);
-  tilted_widget=fabsf(m[1])>.001f||fabsf(m[4])>.001f||m[0]<=0||m[5]<=0;
-  if(tilted_widget){
-   home_widget_filter_space::Plane plane;
-   if(!widget_filter_space_ready||!home_widget_filter_space::plane(m,plane))return original;
-  }
   const Rect4 intrinsic{r[0],r[1],r[0]+r[2],r[1]+r[3]};
+  home_folder_filter_space::ProjectedFrame frame{};
+  if(!surface_frame(intrinsic,m,projected,frame))return original;
+  x=frame.x;y=frame.y;width=frame.width;height=frame.height;scale=frame.scale;
   clip=clip_for(canvas,x,y,width,height,tilted_widget,&intrinsic);
   const auto& preview=folder_preview_clip;
-  if(preview.canvas==canvas&&preview.large_folder_source){
+  if(!projected&&preview.canvas==canvas&&preview.large_folder_source){
    record_folder_preview(2);
    if(aligned_rect(intrinsic,preview.local_rect)&&fabsf(preview.x-x)<2&&fabsf(preview.y-y)<2&&
       fabsf(preview.w-width)<2&&fabsf(preview.h-height)<2){
@@ -876,7 +1195,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
     record_folder_preview(4);
    }
   }
-  folderPreview=clip&&clip->large_folder_source&&aligned_rect(intrinsic,clip->local_rect);
+  folderPreview=!projected&&clip&&clip->large_folder_source&&aligned_rect(intrinsic,clip->local_rect);
   if(folderPreview){
    // The native folder clip was matched to a live source before replay.
    // Press-light filter copies can compare equal to another surface's filter.
@@ -895,24 +1214,61 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
  // the source folder's identity. Keep preview uniforms apart from its live
  // desktop material while both can be replayed in one frame.
  if(folderPreview)layer_id=clip->large_folder_source;
- if(!layer_id)return original;
+ if(!layer_id){
+  if(glass&&semantic.has_hotseat&&!(__atomic_load_n(&surface_policy,__ATOMIC_RELAXED)&1)&&
+     exact_filter_roles&&exact_filter_roles(original)==8){surface_event(2);return nullptr;}
+  return original;
+ }
+ const unsigned scene_folder=glass&&!folderPreview&&folder_scene_role?folder_scene_role(layer_id):0;
  auto& layerIndex=folderPreview?material_by_preview:material_by_layer;
  const unsigned resident=layerIndex.find(layer_id,[](unsigned i,uint64_t id){return cache[i].layer==id;});
  Material* material=resident<cache_size?&cache[resident]:nullptr;
  const unsigned widget_epoch=widget_filter_epoch?widget_filter_epoch():0;
  const unsigned folder_epoch=folder_filter_epoch?folder_filter_epoch():0;
- ClipRecord retainedWidgetClip;
+ ClipRecord retainedClip;
  auto useContour=[&](const home_shape::Radii& raw,bool circular,const Rect4& local){
-  retainedWidgetClip={canvas,x,y,width,height,local.right-local.left,local.bottom-local.top,scale,
+  retainedClip={canvas,x,y,width,height,local.right-local.left,local.bottom-local.top,scale,
     {raw.tl.x*scale,raw.tr.x*scale,raw.br.x*scale,raw.bl.x*scale},
     raw,false,local,tilted_widget,0,circular};
-  clip=&retainedWidgetClip;
+  clip=&retainedClip;
  };
  auto useWidgetContour=[&](const Material& source,const Rect4& local){
   useContour(source.clip_raw,source.circular_clip,local);
  };
+ const bool animated_dock_transform=glass&&(projected||fabsf(m[5]-scale)>.001f);
+ if(!clip&&material&&((projected&&material->folder)||(animated_dock_transform&&material->dock))&&!material->interaction&&
+    !material->folder_preview&&material->clip_key){
+  const float* bounds=&at<float>(original,8);
+  const Rect4 local{bounds[0],bounds[1],bounds[0]+bounds[2],bounds[1]+bounds[3]};
+  Rect4 recorded{};memcpy(&recorded,material->clip_rect,sizeof(recorded));
+  // A clipped page can replay the same retained backdrop without publishing
+  // its rounded clip again. Reuse only that layer's identical local contour.
+  if(aligned_rect(local,recorded)&&
+     (material->folder_filter==original||(material->canonical.object&&
+       reinterpret_cast<bool(*)(void*,void*)>(engine+kNativeGlassEquals)(material->canonical.object,original)))){
+   useContour(material->clip_raw,false,recorded);
+   retainedClip.layer=material->clip_layer;
+  }
+ }
+ if(scene_folder&&clip&&!clip->circular&&material&&!material->folder){
+  // At startup a value-equal filter can provisionally bind this layer to a
+  // widget. The live backdrop owner now proves its role. Reuse the shader
+  // allocation and replace the cached policy before applying shape or tint.
+  material->owner=-6;
+  material->dock=material->search=material->menu=false;
+  material->interaction=material->offscreen=false;
+  material->folder=true;
+  material->large_folder=scene_folder==home_surface_role::kLargeFolder;
+  material->typed_folder_role=scene_folder;
+  material->folder_filter=original;
+  material->folder_epoch=folder_epoch;
+  material->folder_geometry_revision=++folder_geometry_revision;
+  material->square_widget=material->clock_widget=material->circular_clip=false;
+  material->widget_filter=material->widget_replacement_source=nullptr;
+  if(glass_request_frame)glass_request_frame();
+ }
  unsigned capturedWidgetRole=0;
- if(glass&&widget_snapshot_depth&&__atomic_load_n(&widget_glass_enabled,__ATOMIC_ACQUIRE)){
+ if(glass&&!scene_folder&&widget_snapshot_depth&&widgetContourEnabled){
   const float* bounds=&at<float>(original,8);
   const home_shape::Rect local{bounds[0],bounds[1],bounds[0]+bounds[2],bounds[1]+bounds[3]};
   home_widget_snapshot::Contour contour{};
@@ -926,7 +1282,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    useContour(contour.radii,contour.circular,{local.left,local.top,local.right,local.bottom});
   }
  }
- if(material&&glass&&material->folder&&!material->folder_preview&&!material->interaction&&
+ if(material&&glass&&!scene_folder&&material->folder&&!material->folder_preview&&!material->interaction&&
     material->widget_epoch!=widget_epoch){
   material->widget_epoch=widget_epoch;
   const auto role=filter_role?filter_role(original):0;
@@ -934,13 +1290,13 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    if(material->typed_folder_role)++folder_geometry_revision;
    material->typed_folder_role=0;
    material->owner=-16;material->folder=false;material->large_folder=false;material->widget_filter=original;
-   material->square_widget=role==home_surface_role::kSquareWidget;
-   material->clock_widget=role==home_surface_role::kClockWidget;
+   material->square_widget=(role&home_surface_role::kSquareWidget)!=0;
+   material->clock_widget=(role&home_surface_role::kClockWidget)!=0;
   }
  }
  if(material&&material->owner==-16){
   material->widget_replacement_source=nullptr;
-  if(!glass||!__atomic_load_n(&widget_glass_enabled,__ATOMIC_ACQUIRE))return original;
+  if(!glass||!widgetContourEnabled)return original;
   if(material->widget_filter!=original||material->widget_epoch!=widget_epoch){
    const int role=capturedWidgetRole?capturedWidgetRole:filter_role?filter_role(original):0;
    // The display list can replace its native clone while keeping its layer.
@@ -950,8 +1306,8 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    material->widget_filter=original;
    material->widget_epoch=widget_epoch;
    if(home_surface_role::widget(role)){
-    material->square_widget=role==home_surface_role::kSquareWidget;
-    material->clock_widget=role==home_surface_role::kClockWidget;
+    material->square_widget=(role&home_surface_role::kSquareWidget)!=0;
+    material->clock_widget=(role&home_surface_role::kClockWidget)!=0;
    }
   }
   // A cached or pressed widget can replay its filter on a canvas with a
@@ -972,6 +1328,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   unsigned role=scoped_role;
   if(folderPreview)role=home_surface_role::kLargeFolder;
   else if(capturedWidgetRole)role=capturedWidgetRole;
+  else if(scene_folder)role=scene_folder;
   else if(glass&&filter_role)role=filter_role(original);
   unsigned typed_folder_role=0;
   if(glass&&!folderPreview){
@@ -1005,21 +1362,28 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    }
    if(!clip)first_glass_event(widget_no_clip);
   }
-  if(!clip||((tilted_widget||clip->circular)&&!widget_role))return original;
-  if(widget_role&&!__atomic_load_n(&widget_glass_enabled,__ATOMIC_ACQUIRE))return original;
+  if(glass&&role==8&&semantic.has_hotseat&&!clip&&!(__atomic_load_n(&surface_policy,__ATOMIC_RELAXED)&1)){
+   surface_event(2);return nullptr;
+  }
+  if(!clip||(clip->circular&&!widget_role))return original;
+  if(widget_role&&!widgetContourEnabled)return original;
   if(glass&&widget_role)owner_id=-16;
   if(glass&&role==8&&semantic.has_hotseat){dock=true;owner_id=semantic.hotseat.id;}
-  if(owner_id==-1&&glass&&!folderPreview&&semantic.has_hotseat){
+  if(owner_id==-1&&glass&&!projected&&!folderPreview&&!scene_folder&&semantic.has_hotseat){
    const float* b=semantic.hotseat.bounds;float bw=b[2]-b[0],bh=b[3]-b[1];
    dock=width>bw*.85f&&width<bw*1.05f&&fabsf(height-bh)<16*scale&&fabsf(x-(b[0]+b[2])/2)<12*scale&&fabsf(y-(b[1]+b[3])/2)<12*scale;
    if(dock)owner_id=semantic.hotseat.id;
   }
   if(trace)trace->role=role;
+  if(!liquid&&(role==2||role==4)&&owner_id==-1)return original;
   if(owner_id==-1&&role==2){owner_id=-2;search=true;}
-  if(owner_id==-1&&role==4){owner_id=-4;menu=true;transient=true;}
+  if(owner_id==-1&&role==4){
+   if(!owned_menu_bits||!owned_menu_valid)return original;
+   owner_id=-4;menu=true;transient=true;
+  }
   bool offscreen=false;
   float sourceFrame[4]{};
-  if(owner_id==-1&&glass&&source_frame(*clip,&at<float>(original,8),sourceFrame)){
+  if(owner_id==-1&&glass&&!projected&&source_frame(*clip,&at<float>(original,8),sourceFrame)){
    owner_id=-5;transient=true;offscreen=true;interaction_ready=true;
    if(!role){
     const auto key=clip_key(clip->local_rect,clip->raw_radii);
@@ -1064,6 +1428,8 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    }
   }
   if(owner_id==-1)return original;
+  if(projected&&!widget_role&&!dock&&(!home_surface_role::folder(role)||folderPreview||transient||search||menu))
+   return original;
   bool fresh=cache_size<128;unsigned slot=cache_size;
   if(!fresh){slot=128;uint64_t oldest=~uint64_t(0);for(unsigned i=0;i<128;i++)if(!cache[i].live&&cache[i].used<oldest){oldest=cache[i].used;slot=i;}
    if(slot==128){++cache_rejections;return original;}
@@ -1080,12 +1446,14 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   next.full_scene=home_folder_source::full_scene(dock,search,next.interaction)||owner_id==-16;
   next.widget_epoch=widget_epoch;
   if(owner_id==-16)next.widget_filter=original;
-  next.square_widget=role==home_surface_role::kSquareWidget;
-  next.clock_widget=role==home_surface_role::kClockWidget;
-  if(!make_material(next,original)){
+  next.square_widget=(role&home_surface_role::kSquareWidget)!=0;
+  next.clock_widget=(role&home_surface_role::kClockWidget)!=0;
+  if(liquid&&(!dock||(__atomic_load_n(&surface_policy,__ATOMIC_RELAXED)&1))&&!make_material(next,original)){
    release_material(next);++cache_rejections;
    return original;
   }
+  next.original=original;
+  retain_native_identity(next,original);
   material=&cache[slot];
   auto& oldIndex=material->folder_preview?material_by_preview:material_by_layer;
   oldIndex.replace(slot,material->layer,0);
@@ -1102,16 +1470,17 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   *material=next;
   if(next.typed_folder_role)++folder_geometry_revision;
   material->folder_geometry_revision=folder_geometry_revision;
-  if(next.large_folder&&!next.interaction&&glass_request_frame&&
-     __atomic_load_n(&folder_shape,__ATOMIC_ACQUIRE)!=default_folder_shape)
-   glass_request_frame();
+  if(!next.interaction&&glass_request_frame&&
+     ((next.large_folder&&__atomic_load_n(&folder_shape,__ATOMIC_ACQUIRE)!=default_folder_shape)||
+      (!liquid&&fresh&&(next.dock||next.owner==-16))))glass_request_frame();
  }else __atomic_add_fetch(&moving_hits,1,__ATOMIC_RELAXED);
- if(glass&&material->folder&&!material->folder_preview&&filter_role&&
+ if(glass&&material->folder&&!material->folder_preview&&(scene_folder||filter_role)&&
     (material->folder_filter!=original||material->folder_epoch!=folder_epoch||
-     material->folder_geometry_revision!=folder_geometry_revision)){
-  auto role=unsigned(filter_role(original));
+     material->folder_geometry_revision!=folder_geometry_revision||
+     (scene_folder&&scene_folder!=material->typed_folder_role))){
+  auto role=scene_folder?scene_folder:filter_role(original);
   if(clip&&!material->interaction){
-   const auto typed=role==home_surface_role::kLargeFolder?role:
+   const auto typed=scene_folder||role==home_surface_role::kLargeFolder?role:
      role==1&&exact_filter_roles&&exact_filter_roles(original)==1?1u:0u;
    if(typed&&material->typed_folder_role!=typed){
     material->typed_folder_role=typed;
@@ -1131,10 +1500,17 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   material->folder_epoch=folder_epoch;
   material->folder_geometry_revision=folder_geometry_revision;
  }
- if(material->dock){
+ if(material->dock&&!animated_dock_transform){
   if(!observe_dock_paint){auto dock=dlopen(home_runtime_path("libliquidtab_home_dock_layout_v16.so"),RTLD_NOW|RTLD_NOLOAD);if(dock)observe_dock_paint=reinterpret_cast<decltype(observe_dock_paint)>(dlsym(dock,"mi_home_observe_dock_paint"));}
-  if(observe_dock_paint)observe_dock_paint(x,y,width,height,scale);
+  if(observe_dock_paint){
+   observe_dock_paint(x,y,width,height,scale,clip?clip->raw_radii.tl.x:-1);
+   if(clip)surface_event(32);
+  }
  }
+ const auto surfacePolicy=__atomic_load_n(&surface_policy,__ATOMIC_ACQUIRE);
+ // SaveLayer accepts a null backdrop. Preserve the layer, its foreground
+ // icons and hit testing, including projected Dock replays during app exit.
+ if(glass&&material->dock&&!(surfacePolicy&1)){surface_event(2);return nullptr;}
  if(glass&&material->offscreen){
   if(read_interactions()&&!interaction.source_active){
    int rebound=-1;
@@ -1144,19 +1520,22 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    material->owner=rebound>=0?rebound:-6;material->offscreen=false;material->interaction=false;
   }
  }
- if(tilted_widget&&material->owner!=-16)return original;
- if(material->owner==-16&&!tilted_widget&&!home_widget_filter_space::axis(m)){
+ const bool projected_folder=projected&&glass&&clip&&material->folder&&!material->interaction&&!material->folder_preview;
+ const bool projected_dock=animated_dock_transform&&material->dock&&clip;
+ if(projected&&!projected_folder&&!projected_dock&&material->owner!=-16)return original;
+ if((projected_folder||projected_dock)&&liquid&&!widget_filter_space_ready)return original;
+ if(material->owner==-16&&(tilted_widget||!home_widget_filter_space::axis(m))){
   home_widget_filter_space::Plane plane;
-  if(!widget_filter_space_ready||!home_widget_filter_space::plane(m,plane))return original;
+  if(!widget_filter_space_ready||(!projected&&!home_widget_filter_space::plane(m,plane)))return original;
   tilted_widget=true;
  }
- if(material->owner!=-16&&!material->folder&&fabsf(m[5]-scale)>.001f)return original;
- material->full_scene=home_folder_source::full_scene(material->dock,material->search,material->interaction)||material->owner==-16;
+ if(material->owner!=-16&&!material->folder&&!projected_dock&&fabsf(m[5]-scale)>.001f)return original;
+ material->full_scene=projected_dock||home_folder_source::full_scene(material->dock,material->search,material->interaction)||material->owner==-16;
  if(trace){trace->stage=5;trace->owner=material->owner;trace->flags=(material->dock?1:0)|(material->search?2:0)|(material->menu?4:0)|(material->full_scene?8:0);}
- if(material->owner==-16||material->folder){memcpy(material->input_matrix,m,64);if(glass)memcpy(material->filter_local,static_cast<unsigned char*>(original)+8,16);else if(clip){material->filter_local[0]=clip->local_rect.left;material->filter_local[1]=clip->local_rect.top;material->filter_local[2]=clip->local_w;material->filter_local[3]=clip->local_h;}}
+ if(liquid&&(material->owner==-16||material->folder||projected_dock)){memcpy(material->input_matrix,m,64);if(glass)memcpy(material->filter_local,static_cast<unsigned char*>(original)+8,16);else if(clip){material->filter_local[0]=clip->local_rect.left;material->filter_local[1]=clip->local_rect.top;material->filter_local[2]=clip->local_w;material->filter_local[3]=clip->local_h;}}
  material->scene_frame[0]=x;material->scene_frame[1]=y;material->scene_frame[2]=width;material->scene_frame[3]=height;material->scene_scale=scale;
  material->canvas=canvas;
- if(!material->live){
+ if(liquid&&!material->live){
   live_materials[live_material_count++]=material;
   material->live=true;
  }
@@ -1171,24 +1550,60 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   material->clip_layer=clip->layer;
   material->widget_extent=extent;
   memcpy(material->clip_rect,&clip->local_rect,16);material->clip_raw=clip->raw_radii;
+  material->circular_clip=material->owner==-16&&clip->circular;
+  if(material->large_folder&&!material->interaction&&!clip->tilted&&fabsf(clip->local_w-clip->local_h)<1.f)
+   square_folder_contour={clip->raw_radii,true};
+ }
+ const home_widget_snapshot::Frame widget_frame{x,y,width,height};
+ float widget_mapping[4]{};
+ const bool widget_mapped=(liquid||(!widget_snapshot_depth&&clip))&&
+  resolve_widget_anchor(*material,original,clip,tilted_widget,widget_frame,widget_mapping);
+ if(!liquid)return glass?native_surface(*material,original,surfacePolicy,native_edge(*material,clip)):original;
+ if(!material->uniforms){
+  // The Java bootstrap can switch materials in the same process. Reuse
+  // its contour record and allocate optics only when first needed.
+  Material optical{};
+  optical.menu=material->menu;
+  if(!make_material(optical,original)){release_material(optical);return original;}
+  const auto slot=unsigned(material-cache);
+  material_by_uniforms.replace(slot,nullptr,optical.uniforms);
+  owned_filters.replace(2*slot,nullptr,optical.filter);
+  owned_filters.replace(2*slot+1,nullptr,optical.composed_filter);
+  material->filter=optical.filter; material->uniforms=optical.uniforms;
+  material->composed_filter=optical.composed_filter;
+  material->runtime_owner=optical.runtime_owner; material->composed_owner=optical.composed_owner;
  }
  if(clip&&!apply_shape(*material,*clip))return original;
  if(!material->shape_ready&&material->uniforms[kHome_cornerRadii]==0&&
     !material->dock&&!material->large_folder)return original;
  if(trace)trace->stage=6;
- void* context=at<void*>(canvas,0);
- void* owner=context?at<void*>(context,0):nullptr;
- void* bridge=owner?at<void*>(owner,8):nullptr;
- void* state=bridge?at<void*>(bridge,16):nullptr;
- if(!state)return original;
- if(at<void*>(state,0x28)&&at<void*>(state,0x60))reinterpret_cast<void(*)(void*)>(engine+kEngineConsumeBackdrop)(state);
- Pair texture=at<Pair>(state,0);
- if(!texture.object||!texture.control)return original;
- if(!raster_source.backdrop.object)
-  __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","native PassBlur GPU texture available: state=%p texture=%p",state,texture.object);
- home_engine_shared::replace(raster_source.backdrop,texture,release_owner());
- uint64_t generation=at<uint64_t>(state,24);
- if(generation!=last_generation){last_generation=generation;__atomic_add_fetch(&source_updates,1,__ATOMIC_RELAXED);__atomic_store_n(&source_generation,generation,__ATOMIC_RELAXED);}
+ void* state=nullptr;
+ if(wallpaper_feed_ready){
+  void* context=at<void*>(canvas,0);
+  void* owner=context?at<void*>(context,0):nullptr;
+  void* bridge=owner?at<void*>(owner,8):nullptr;
+  state=bridge?at<void*>(bridge,16):nullptr;
+ }
+ if(state&&at<void*>(state,0x28)&&at<void*>(state,0x60))
+  reinterpret_cast<void(*)(void*)>(engine+kEngineConsumeBackdrop)(state);
+ const Pair texture=state?at<Pair>(state,0):Pair{};
+ const bool scene_only=!texture.object||!texture.control;
+ if(scene_only){
+  // Native Glass SaveLayer provides its own scene input. Restrict this
+  // fallback to desktop surfaces with verified geometry and role.
+  if(!glass||material->offscreen||material->folder_preview||
+      (!material->dock&&!material->search&&!material->folder&&material->owner!=-16))return original;
+  material->full_scene=true;
+ }else{
+  if(!raster_source.backdrop.object)
+   __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeKyant","native PassBlur GPU texture available: state=%p texture=%p",state,texture.object);
+  home_engine_shared::replace(raster_source.backdrop,texture,release_owner());
+  const auto generation=at<uint64_t>(state,24);
+  if(generation!=last_generation){last_generation=generation;__atomic_add_fetch(&source_updates,1,__ATOMIC_RELAXED);__atomic_store_n(&source_generation,generation,__ATOMIC_RELAXED);}
+ }
+ material->scene_only=scene_only;
+ material->projected_folder=projected_folder;
+ material->projected_dock=projected_dock;
  material->frame[0]=x;material->frame[1]=y;material->frame[2]=width;material->frame[3]=height;
  {unsigned tint=__atomic_load_n(&menu_tint_packed,__ATOMIC_ACQUIRE);
   if(material->folder||material->dock||material->menu)tint=theme_tint(tint);
@@ -1198,15 +1613,15 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   material->uniforms[kHome_desktopGlassRole]=material->folder?2.f:material->dock?1.f:material->owner==-16?3.f:0.f;
   material->uniforms[kHome_desktopBlur]=float(__atomic_load_n(&desktop_blur_centi,__ATOMIC_RELAXED))/100.f;
   float* base=material->uniforms+kHome_baseColor;
-  if(material->owner==-16&&!(material->clock_widget&&widget_snapshot_depth))widget_base_color(original,base);
-  else memset(base,0,4*sizeof(float));
+  material->clock_snapshot=material->clock_widget&&widget_snapshot_depth;
+  memset(base,0,4*sizeof(float));
   material->uniforms[kHome_edgeAppearance]=home_desktop_edge::uniform(
    __atomic_load_n(&edge_appearance,__ATOMIC_RELAXED),dark);
  }
 // Dock must mask its entire optical output with the configured contour.
  // Mode 0 relies on the vendor clip and only changes refraction/rim.
  material->uniforms[kHome_folderAxisScale]=material->uniforms[kHome_folderAxisScale+1]=0;
- material->uniforms[kHome_sceneFlags]=material->full_scene?3:2;
+ material->uniforms[kHome_sceneFlags]=(projected_folder||projected_dock)?6:material->full_scene?3:2;
  material->world_scale=clip?clip->scale:scale;
  material->uniforms[kHome_lensSize]=width; material->uniforms[kHome_lensSize+1]=height;
  material->uniforms[kHome_offset]=-(x-width/2); material->uniforms[kHome_offset+1]=-(y-height/2);
@@ -1214,24 +1629,16 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
  material->widget_anchor[0]=material->widget_anchor[1]=1;material->widget_anchor[2]=material->widget_anchor[3]=0;
  // Only sampling changes during the native image-capture call. Shape, size,
  // native cached foreground and all Hero/animation ownership remain original.
- if(widget_snapshot_ready&&material->owner==-16){
-  home_widget_snapshot::Frame frame{x,y,width,height};float mapping[4]{};bool mapped=false;
-  pthread_mutex_lock(&widget_anchor_mutex);widget_anchors.viewport(semantic.viewport[0],semantic.viewport[1]);
-  float local_width=at<float>(original,16),local_height=at<float>(original,20);material->widget_intrinsic[0]=local_width;material->widget_intrinsic[1]=local_height;
-  if(widget_snapshot_depth)mapped=widget_anchors.lookup(layer_id,frame,local_width,local_height,mapping);
-  else if(!tilted_widget){
-   const auto& rect=material->clip_rect;
-   const home_widget_snapshot::Contour contour{{rect[0],rect[1],rect[2],rect[3]},material->clip_raw,
-    material->square_widget?home_surface_role::kSquareWidget:material->clock_widget?home_surface_role::kClockWidget:16u,
-    material->circular_clip};
-   widget_anchors.observe(layer_id,frame,local_width,local_height,clip?&contour:nullptr);
-  }
-  pthread_mutex_unlock(&widget_anchor_mutex);
-  if(widget_snapshot_depth){__atomic_add_fetch(&widget_capture_trace.draws,1,__ATOMIC_RELAXED);
-   if(mapped){
-    memcpy(material->widget_anchor,mapping,16);material->uniforms[kHome_sceneFlags]=4;memcpy(material->uniforms+kHome_sceneToDesktop,mapping,16);auto index=__atomic_fetch_add(&widget_capture_trace.mapped,1,__ATOMIC_RELAXED);auto&r=widget_capture_trace.rows[index&31];r.layer=layer_id;memcpy(r.capture,&frame,16);memcpy(r.map,mapping,16);}
-   else __atomic_add_fetch(&widget_capture_trace.missing,1,__ATOMIC_RELAXED);
-  }
+ if(widget_snapshot_ready&&material->owner==-16&&widget_snapshot_depth){
+  __atomic_add_fetch(&widget_capture_trace.draws,1,__ATOMIC_RELAXED);
+  if(widget_mapped){
+   memcpy(material->widget_anchor,widget_mapping,16);
+   material->uniforms[kHome_sceneFlags]=4;
+   memcpy(material->uniforms+kHome_sceneToDesktop,widget_mapping,16);
+   auto index=__atomic_fetch_add(&widget_capture_trace.mapped,1,__ATOMIC_RELAXED);
+   auto& row=widget_capture_trace.rows[index&31];row.layer=layer_id;
+   memcpy(row.capture,&widget_frame,16);memcpy(row.map,widget_mapping,16);
+  }else __atomic_add_fetch(&widget_capture_trace.missing,1,__ATOMIC_RELAXED);
  }
 
  float optical_scale=material->interaction&&clip?clip->scale:scale;
@@ -1262,7 +1669,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
  return material->filter;
 }
 extern "C" __attribute__((visibility("hidden"))) int mi_home_skip_native_material(void* filter,void*canvas){
- if(!enabled||failed||!filter)return 0;
+ if(!use_liquid_material()||failed||!filter)return 0;
  const auto type=at<uintptr_t>(filter,0);
  if(type==engine+kVtRuntimeFilter||type==engine+kVtComposeFilter){
   const auto index=owned_filters.find(filter,[](unsigned index,const void* key){
@@ -1294,9 +1701,64 @@ static Material* contents_material(void*self){
 }
 extern "C" void mi_home_runtime_snapshot_hook();
 extern "C" {__attribute__((visibility("hidden"))) void* mi_home_runtime_snapshot_original=nullptr;}
+static void use_scene_projection(Material& material,float mode){
+ material.uniforms[kHome_sceneFlags]=mode;
+ if(material.scene_only){
+  first_glass_event(scene_only_paints);
+  if(material.search)record_search_input(true);
+ }
+}
+static bool project_surface_snapshot(Material& folder,void* snapshot,const float* effect){
+ home_folder_filter_space::ProjectedMapping mapping{};
+ const float* transform=&at<float>(snapshot,16);
+ const auto& frame=folder.scene_frame;
+ const float crop[]={fmaxf(0,-(frame[0]-frame[2]*.5f)),fmaxf(0,-(frame[1]-frame[3]*.5f))};
+ if(!home_folder_filter_space::resolve_projected(folder.filter_local,folder.input_matrix,effect,
+                                                 transform,crop,mapping,
+                                                 folder.owner==-16?folder.widget_anchor:nullptr))return false;
+ auto texture=at<Pair>(snapshot,0).object;
+ if(!texture)return false;
+ struct Size {long w,h;};
+ auto table=at<void*>(texture,0);
+ auto size=reinterpret_cast<Size(*)(void*)>(at<void*>(table,0x28))(texture);
+ auto y_scale=reinterpret_cast<float(*)(void*)>(at<void*>(table,0x38))(texture);
+ if(size.w<1||size.h<1||(y_scale!=1&&y_scale!=-1))return false;
+ float* u=folder.uniforms;
+ use_scene_projection(folder,7);
+ u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
+ u[kHome_nativeClipInfo+2]=1;u[kHome_nativeClipInfo+3]=y_scale;
+ u[kHome_lensSize]=folder.filter_local[2];u[kHome_lensSize+1]=folder.filter_local[3];
+ memcpy(u+kHome_offset,mapping.local.origin,8);
+ memcpy(u+kHome_sceneToDesktop+2,mapping.desktop.origin,8);
+ memcpy(u+kHome_tiltedTextureToLocal,mapping.local.basis,16);
+ memcpy(u+kHome_tiltedTextureToDesktop,mapping.desktop.basis,16);
+ memcpy(u+kHome_projectionSlope,mapping.local.weight,8);
+ memcpy(u+kHome_projectionSlope+2,mapping.desktop.weight,8);
+ u[kHome_projectionIntercept]=mapping.local.weight[2];
+ u[kHome_projectionIntercept+1]=mapping.desktop.weight[2];
+ for(unsigned i=0;i<4;i++)u[kHome_cornerRadii+i]=folder.world_radius[i]/folder.world_scale;
+ u[kHome_refractionHeight]=18*mapping.scale;
+ u[kHome_refractionAmount]=glass_amount(-20*mapping.scale,folder.dock,false,false);
+ return true;
+}
 extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(void*self,void*snapshot,const void*entity){
- if(!enabled||failed||at<void*>(self,0x298)!=owned_stage)return;++runtime_trace.snapshots;
+ if(!use_liquid_material()||failed||at<void*>(self,0x298)!=owned_stage)return;++runtime_trace.snapshots;
  Material*v=contents_material(self);if(v)++runtime_trace.snapshot_selected;
+ if(v&&v->scene_only){
+  if(at<unsigned char>(snapshot,136)!=1)return;
+  const auto& source=at<Pair>(snapshot,0);
+  void* descriptors=at<void*>(self,0x2b8);
+  const auto end=reinterpret_cast<uintptr_t>(at<void*>(self,0x2c0));
+  if(!source.object||!source.control||!descriptors||end-reinterpret_cast<uintptr_t>(descriptors)!=80)return;
+  // RenderFilter copies the sampler descriptors after GetSnapshot and
+  // installs the native snapshot as sampler 0. Bind the same texture to
+  // sampler 1 for descriptor completeness. Scene-only shaders never read it.
+  home_engine_shared::replace(at<Pair>(descriptors,64),source,release_owner());
+ }
+ if(v&&v->projected_dock&&at<unsigned char>(snapshot,136)==1){
+  project_surface_snapshot(*v,snapshot,&at<float>(self,kWidgetFilterEffect));
+  return;
+ }
  if(v&&v->owner==-16&&!v->full_scene&&at<unsigned char>(snapshot,136)==1){
   home_widget_runtime::Mapping mapping{};const float*sm=&at<float>(snapshot,16);
   if(home_widget_runtime::resolve(v->scene_frame,sm,v->widget_anchor,mapping)){
@@ -1331,7 +1793,7 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(v
   if(home_widget_filter_space::resolve_viewport(v->filter_local,v->input_matrix,effect,sm,v->widget_anchor,mapping)){
    Pair t=at<Pair>(snapshot,0);if(!t.object)return;struct Size{long w,h;};auto get=at<void*>(at<void*>(t.object,0),0x28);auto size=reinterpret_cast<Size(*)(void*)>(get)(t.object);
    if(size.w<1||size.h<1)return;
-   float*u=v->uniforms;u[kHome_sceneFlags]=3;u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
+   float*u=v->uniforms;use_scene_projection(*v,3);u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
    auto get_y=at<void*>(at<void*>(t.object,0),0x38);u[kHome_nativeClipInfo+3]=reinterpret_cast<float(*)(void*)>(get_y)(t.object);
    memcpy(u+kHome_lensSize,mapping.lens,8);memcpy(u+kHome_offset,mapping.offset,8);memcpy(u+kHome_sceneToDesktop,mapping.desktop,16);
    if(fabsf(mapping.axes[0]-mapping.axes[1])>.0001f){
@@ -1343,7 +1805,10 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(v
    u[kHome_refractionHeight]=18*mapping.scale;u[kHome_refractionAmount]=glass_amount(-20*mapping.scale,false,false,false);
   }else{
    home_widget_filter_space::TiltedMapping tilted{};
-   if(!home_widget_filter_space::resolve_tilted(v->filter_local,v->input_matrix,effect,sm,v->widget_anchor,tilted))return;
+   if(!home_widget_filter_space::resolve_tilted(v->filter_local,v->input_matrix,effect,sm,v->widget_anchor,tilted)){
+    if(!project_surface_snapshot(*v,snapshot,effect))v->uniforms[kHome_sceneFlags]=6;
+    return;
+   }
    Pair t=at<Pair>(snapshot,0);if(!t.object)return;
    struct Size{long w,h;};
    auto get_size=at<void*>(at<void*>(t.object,0),0x28);
@@ -1352,7 +1817,7 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(v
    float y_scale=reinterpret_cast<float(*)(void*)>(get_y)(t.object);
    if(size.w<1||size.h<1||(y_scale!=1&&y_scale!=-1))return;
    float*u=v->uniforms;
-   u[kHome_sceneFlags]=5;u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
+   use_scene_projection(*v,5);u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
    u[kHome_nativeClipInfo+2]=1;u[kHome_nativeClipInfo+3]=y_scale;
    memcpy(u+kHome_lensSize,tilted.lens,8);memcpy(u+kHome_offset,tilted.localOffset,8);
    memcpy(u+kHome_sceneToDesktop+2,tilted.desktopOrigin,8);
@@ -1366,9 +1831,16 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(v
  }
  if(v&&v->folder&&v->full_scene&&widget_filter_space_ready&&at<unsigned char>(snapshot,136)==1){
   home_folder_filter_space::Mapping mapping{};const float*sm=&at<float>(snapshot,16);const float*effect=&at<float>(self,kWidgetFilterEffect);
+  if(!v->interaction&&!v->folder_preview&&(v->projected_folder||
+       home_folder_filter_space::needs_projection(effect)||home_folder_filter_space::needs_projection(sm))){
+   // The original SaveLayer still owns the pass, texture and animation.
+   // An edge-on plane has no drawable area or usable inverse.
+   if(!project_surface_snapshot(*v,snapshot,effect))v->uniforms[kHome_sceneFlags]=6;
+   return;
+  }
   if(home_folder_filter_space::resolve(v->filter_local,v->input_matrix,effect,sm,mapping)){
    Pair t=at<Pair>(snapshot,0);if(!t.object)return;struct Size{long w,h;};auto get=at<void*>(at<void*>(t.object,0),0x28);auto size=reinterpret_cast<Size(*)(void*)>(get)(t.object);if(size.w<1||size.h<1)return;
-   float*u=v->uniforms;u[kHome_sceneFlags]=3;u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
+   float*u=v->uniforms;use_scene_projection(*v,3);u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
    auto get_y=at<void*>(at<void*>(t.object,0),0x38);u[kHome_nativeClipInfo+3]=reinterpret_cast<float(*)(void*)>(get_y)(t.object);
    memcpy(u+kHome_lensSize,mapping.lens,8);memcpy(u+kHome_offset,mapping.offset,8);memcpy(u+kHome_sceneToDesktop,mapping.desktop,16);memcpy(u+kHome_folderAxisScale,mapping.axis,8);
    float optical=fminf(mapping.axis[0],mapping.axis[1]);u[kHome_nativeClipInfo+2]=optical;
@@ -1398,11 +1870,11 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(v
  if(size.w<1||size.h<1||sx<=0||fabsf(sx-sy)>.001f||fabsf(m[1])>.001f||fabsf(m[4])>.001f)return;
  const float*frame=v->scene_frame;float optical=v->scene_scale;
  float*u=v->uniforms;
- u[kHome_sceneFlags]=3;
  u[kHome_sceneToDesktop]=sx;u[kHome_sceneToDesktop+1]=sy;u[kHome_sceneToDesktop+2]=m[12];u[kHome_sceneToDesktop+3]=m[13];
 
 
  auto get_y=at<void*>(at<void*>(t.object,0),0x38);float y_scale=reinterpret_cast<float(*)(void*)>(get_y)(t.object);if(y_scale!=1&&y_scale!=-1)return;u[kHome_nativeClipInfo+3]=y_scale;
+ use_scene_projection(*v,3);
  u[kHome_canvasSize]=size.w;u[kHome_canvasSize+1]=size.h;
  u[kHome_lensSize]=frame[2]/sx;u[kHome_lensSize+1]=frame[3]/sy;
  u[kHome_offset]=-((frame[0]-frame[2]/2-m[12])/sx);u[kHome_offset+1]=-((frame[1]-frame[3]/2-m[13])/sy);
@@ -1432,13 +1904,13 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_runtime_snapshot(v
  if(v->menu)publish_menu_draw(*v,size.w,size.h,m);
 }
 extern "C" __attribute__((visibility("hidden"))) void* mi_home_runtime_inputs(void* self,void* original){
- if(!enabled||failed||at<void*>(self,0x298)!=owned_stage)return original;
+ if(!use_liquid_material()||failed||at<void*>(self,0x298)!=owned_stage)return original;
  const Pair& native_backdrop=raster_source.backdrop;
- if(!native_backdrop.object||!native_backdrop.control)return original;
  if(!runtime_trace.input_tid)runtime_trace.input_tid=gettid();
  Material* selected=contents_material(self);if(selected){++runtime_trace.selected;if(selected->full_scene)++runtime_trace.full_scene;}
  void* descriptors=at<void*>(self,0x2b8);uintptr_t length=reinterpret_cast<uintptr_t>(at<void*>(self,0x2c0))-reinterpret_cast<uintptr_t>(descriptors);
  if(!selected||!descriptors||length!=80)return original;
+ if(!selected->scene_only&&(!native_backdrop.object||!native_backdrop.control))return original;
  first_glass_event(edge_runtime_paints);
  const unsigned menuTint=theme_tint(__atomic_load_n(&menu_tint_packed,__ATOMIC_ACQUIRE));
  const bool dark=(menuTint&128)!=0;
@@ -1509,9 +1981,36 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_runtime_inputs(vo
   }
  }
  if(selected->owner==-16){
+  refresh_widget_shape(*selected);
+  // Retained layers also read the current setting here. The clock face
+  // remains in the foreground, and cached clock captures keep their clear base.
+  const unsigned opacity=__atomic_load_n(&widget_tint_percent,__ATOMIC_ACQUIRE);
+  auto* base=selected->uniforms+kHome_baseColor;
+  if(!selected->clock_snapshot){
+   const uint32_t argb=dark?widget_dark_base:widget_light_base;
+   for(unsigned i=0;i<3;i++)base[i]=float((argb>>(16-i*8))&255u)/255.f;
+   base[3]=float(argb>>24)/255.f*(float(opacity)/100.f);
+  }else{
+   base[3]=0.f;
+  }
   first_glass_event(widget_runtime_paints);
   const unsigned style=(selected->square_widget?1u:0u)|(selected->uniforms[kHome_nativeClipInfo]>.5f?2u:0u)|
    (selected->circular_clip?4u:0u)|(selected->clock_widget?8u:0u);
+  if(!selected->clock_snapshot&&selected->world_scale>0.f){
+   const unsigned radius=unsigned(lroundf(100.f*selected->world_radius[0]/selected->world_scale));
+   const uint64_t optics=uint64_t(radius)<<32|uint64_t(selected->folder_config)<<16|
+     uint64_t(lroundf(base[3]*255.f))<<8|style;
+   if(selected->reported_widget_optics!=optics){
+    selected->reported_widget_optics=optics;
+    const auto* frame=selected->scene_frame;
+    uint64_t bounds=0;
+    for(unsigned i=0;i<4;i++)bounds|=uint64_t(uint16_t(lroundf(frame[i])))<<(i*16);
+    auto& row=widget_optics[selected->layer%8];
+    __atomic_store_n(&row[1],optics,__ATOMIC_RELAXED);
+    __atomic_store_n(&row[0],bounds,__ATOMIC_RELEASE);
+    if(report_desktop_glass)report_desktop_glass();
+   }
+  }
   if(!selected->interaction&&selected->uniforms[kHome_sceneFlags]==3.f&&selected->reported_widget_style!=style){
    selected->reported_widget_style=style;
    const auto* frame=selected->scene_frame;
@@ -1527,6 +2026,15 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_runtime_inputs(vo
    }
   }
   if(selected->uniforms[kHome_sceneFlags]==5)first_glass_event(widget_drag_paints);
+ }
+ if(selected->scene_only){
+  // The snapshot hook replaces mode 6 only after resolving the real crop.
+  selected->uniforms[kHome_sceneFlags]=6;
+  selected->uniforms[kHome_sceneFlags+1]=2;
+  selected->uniforms[kHome_linearBackdrop]=1;
+  at<uint16_t>(descriptors,0)=0x101;
+  at<uint16_t>(descriptors,40)=0x101;
+  return original;
  }
  Pair& background=at<Pair>(descriptors,64);
  home_engine_shared::replace(background,native_backdrop,release_owner());
@@ -1566,6 +2074,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_runtime_inputs(vo
  selected->uniforms[kHome_linearBackdrop]=1;
  static thread_local void* vector[3];
  vector[0]=&texture_input;vector[1]=reinterpret_cast<unsigned char*>(&texture_input)+sizeof(Pair);vector[2]=vector[1];
+ if(selected->search)record_search_input(false);
  return vector;
 }
 extern "C" void mi_home_end_replay_hook();
@@ -1584,7 +2093,15 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_end_replay(void*ca
  }
  live_material_count=remaining;
 }
-struct Patch {uintptr_t* module;uintptr_t offset;void* hook;void** original;unsigned char saved[4];unsigned char* relay;bool borrowed;unsigned char previous_jump[64];};
+struct Patch {
+ uintptr_t* module;uintptr_t offset;void* hook;void** original;
+ unsigned char saved[4];unsigned char* relay;bool borrowed;unsigned char previous_jump[64];
+ bool active=false;
+ bool liquid_only() const {
+  return original==&mi_home_runtime_original||original==&mi_home_runtime_snapshot_original||
+         original==&mi_home_hyper_material_original;
+ }
+};
 static Patch patches[]={
  {&engine,uintptr_t{},reinterpret_cast<void*>(apply_layer_clip<&round_clip_original>),&round_clip_original,{},nullptr},
  {&engine,uintptr_t{},reinterpret_cast<void*>(apply_layer_clip<&super_clip_original>),&super_clip_original,{},nullptr},
@@ -1641,6 +2158,7 @@ __attribute__((constructor)) static void prepare(){
  // Validate the ACTUAL patch plan as well as the discovery descriptors. A
  // correctly discovered method cannot authorize a different literal address.
  for(auto& p:patches)if(p.offset&&p.module==&engine&&!home_engine_patch_allowed(p.offset,p.original!=nullptr)){
+  if(p.offset==kWidgetSnapshot_call){p.offset=0;continue;}
   if(p.original!=&mi_home_widget_share_original)return;
   p.offset=0;
  }
@@ -1648,26 +2166,42 @@ __attribute__((constructor)) static void prepare(){
  char name[128]{};FILE* f=fopen("/proc/self/cmdline","r");if(!f)return;
  fread(name,1,sizeof(name)-1,f);fclose(f);if(strcmp(name,"com.miui.home"))return;
  dl_iterate_phdr(find_engine,nullptr);if(matches!=1)return;
- widget_filter_space_ready=true;for(const auto&c:kWidgetFilterSpaceChecks)if(memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,4))widget_filter_space_ready=false;
+ widget_filter_space_ready=true;for(const auto&c:kWidgetFilterSpaceChecks)if(!c.pc||memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,4))widget_filter_space_ready=false;
  if(!widget_filter_space_ready)log("widget filter-space unavailable: native producer/consumer contract mismatch");
- for(const auto&c:kWidgetStageChecks)if(memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,c.size))return;
- widget_snapshot_ready=true;for(const auto&c:kWidgetSnapshotChecks)if(memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,c.size))widget_snapshot_ready=false;
+ for(const auto&c:kWidgetStageChecks)if(!c.pc||memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,c.size))return;
+ widget_snapshot_ready=kWidgetSnapshot_call&&kWidgetSnapshot_target&&kWidgetSnapshot_continuation==kWidgetSnapshot_call+4;
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ widget_snapshot_ready=widget_snapshot_ready&&home_engine_patch_allowed(kWidgetSnapshot_call,false);
+#endif
+ for(const auto&c:kWidgetSnapshotChecks)if(!c.pc||memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,c.size))widget_snapshot_ready=false;
+ if(widget_snapshot_ready){
+  const uint32_t branch=at<uint32_t>(reinterpret_cast<void*>(engine+kWidgetSnapshot_call),0);
+  const int32_t displacement=int32_t(branch<<6)>>4;
+  widget_snapshot_ready=(branch>>26)==0x25&&kWidgetSnapshot_call+displacement==kWidgetSnapshot_target;
+ }
  if(!widget_snapshot_ready)log("widget snapshot mapping unavailable: native capture ABI contract mismatch");
  mi_home_widget_capture_target=reinterpret_cast<void*>(engine+kWidgetSnapshot_target);mi_home_widget_capture_continue=reinterpret_cast<void*>(engine+kWidgetSnapshot_continuation);
- for(const auto& check:kNativeChecks)if(memcmp(reinterpret_cast<void*>(engine+check.offset),check.bytes,24))return;
+ wallpaper_feed_ready=kEngineConsumeBackdrop&&kEngineMakeTextureInput;
+ for(const auto& check:kWallpaperChecks)if(!check.offset||memcmp(reinterpret_cast<void*>(engine+check.offset),check.bytes,24))wallpaper_feed_ready=false;
+ for(const auto& check:kNativeChecks)if(!check.offset||memcmp(reinterpret_cast<void*>(engine+check.offset),check.bytes,24))return;
  if(memcmp(reinterpret_cast<void*>(engine+kNativeGlassEquals),kNativeGlassEqualsBytes,24))return;
- for(const auto&c:kMenuBlurAbiChecks)if(memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,24))return;
- if(memcmp(reinterpret_cast<void*>(engine+kNativeMenuBlurMake),kNativeMenuBlurMakeBytes,24))return;
+ menu_reveal_ready=kVtBlurFilter&&kVtClassicBlurRect&&kVtComposeFilter&&
+  kNativeMenuBlurMake&&kEngineInitCompose&&kEngineGetLocalCoverage;
+ for(const auto&c:kMenuBlurAbiChecks)if(!c.pc||memcmp(reinterpret_cast<void*>(engine+c.pc),c.bytes,24))menu_reveal_ready=false;
+ if(menu_reveal_ready&&(memcmp(reinterpret_cast<void*>(engine+kNativeMenuBlurMake),kNativeMenuBlurMakeBytes,24)||
+  memcmp(reinterpret_cast<void*>(engine+kEngineGetLocalCoverage),kEngineLocalCoverageBytes,24)))menu_reveal_ready=false;
+ if(!menu_reveal_ready)log("shortcut reveal uses native filters: optional Gaussian ABI unavailable");
  if(memcmp(reinterpret_cast<void*>(engine+kRuntimeSnapshotJoin),kRuntimeSnapshotJoinBytes,24))return;
- if(memcmp(reinterpret_cast<void*>(engine+kEngineGetLocalCoverage),kEngineLocalCoverageBytes,24))return;
  void* owner=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_probe_v3.so",RTLD_NOW|RTLD_NOLOAD);
  if(!owner)return;source_status=reinterpret_cast<uint64_t(*)()>(dlsym(owner,"mi_home_bridge_status"));
  void* roles=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_material_roles_v59.so",RTLD_NOW|RTLD_NOLOAD);
  if(roles){
   filter_role=reinterpret_cast<decltype(filter_role)>(dlsym(roles,"mi_home_filter_role"));
   exact_filter_roles=reinterpret_cast<decltype(exact_filter_roles)>(dlsym(roles,"mi_home_exact_filter_roles"));
+  widget_clip_role=reinterpret_cast<decltype(widget_clip_role)>(dlsym(roles,"mi_home_widget_clip_role"));
   widget_filter_epoch=reinterpret_cast<decltype(widget_filter_epoch)>(dlsym(roles,"mi_home_widget_filter_epoch"));
   folder_filter_epoch=reinterpret_cast<decltype(folder_filter_epoch)>(dlsym(roles,"mi_home_folder_filter_epoch"));
+  folder_scene_role=reinterpret_cast<decltype(folder_scene_role)>(dlsym(roles,"mi_home_folder_scene_role"));
   read_platform_night=reinterpret_cast<decltype(read_platform_night)>(dlsym(roles,"mi_home_platform_night"));
   copy_filter_role=reinterpret_cast<decltype(copy_filter_role)>(dlsym(roles,"mi_home_copy_filter_role"));
  }
@@ -1681,29 +2215,60 @@ __attribute__((constructor)) static void prepare(){
  for(const auto&check:kMenuContinuousChecks)if(memcmp(reinterpret_cast<void*>(engine+check.pc),check.bytes,check.size))curve_ready=false;
 
  void* interaction_owner=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_folder_interactions_v6.so",RTLD_NOW|RTLD_NOLOAD);
- if(interaction_owner){refresh_interactions=reinterpret_cast<decltype(refresh_interactions)>(dlsym(interaction_owner,"mi_home_refresh_interaction_state"));copy_bindings=reinterpret_cast<decltype(copy_bindings)>(dlsym(interaction_owner,"mi_home_refresh_semantic_snapshot"));}
- if(!copy_bindings||!source_status||!refresh_interactions||!init_program())return;
+ if(interaction_owner){
+  auto status=reinterpret_cast<uint64_t(*)()>(dlsym(interaction_owner,"mi_home_bridge_status"));
+  if(status&&(status()&3)==3){
+   refresh_interactions=reinterpret_cast<decltype(refresh_interactions)>(dlsym(interaction_owner,"mi_home_refresh_interaction_state"));
+   copy_bindings=reinterpret_cast<decltype(copy_bindings)>(dlsym(interaction_owner,"mi_home_refresh_semantic_snapshot"));
+  }
+ }
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ if(!copy_bindings){
+  auto provider=dlopen(home_runtime_path("libliquidtab_home_semantic_provider.so"),RTLD_NOW|RTLD_NOLOAD);
+  if(provider)copy_bindings=reinterpret_cast<decltype(copy_bindings)>(dlsym(provider,"mi_home_refresh_semantic_snapshot"));
+  if(copy_bindings)log("using base launcher semantics; folder interaction bindings unavailable");
+ }
+#endif
+ if(!copy_bindings||!source_status)return;
  void*shell=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_shell_bootstrap_v3.so",RTLD_NOW|RTLD_NOLOAD);
  if(shell)glass_request_frame=reinterpret_cast<uint64_t(*)()>(dlsym(shell,"mi_home_request_owned_frame"));
  if(!glass_request_frame)return;
 #ifdef LIQUIDTAB_LSP_INPROCESS
  if(auto runtime=dlopen(home_runtime_path("libliquidtab_home_runtime.so"),RTLD_NOW|RTLD_NOLOAD)){
+  auto wallpaper_layout=reinterpret_cast<int(*)()>(dlsym(runtime,"mi_home_wallpaper_layout_ready"));
+  wallpaper_feed_ready=wallpaper_feed_ready&&wallpaper_layout&&wallpaper_layout();
   // Keep the existing single baked widget capture and handoff.
-  auto resolve_tint=reinterpret_cast<uintptr_t(*)()>(dlsym(runtime,"mi_home_widget_tint_vector"));
-  if(resolve_tint)widget_tint_vector=resolve_tint();
   auto resolve_widget_geometry=reinterpret_cast<uintptr_t(*)(bool)>(dlsym(runtime,"mi_home_widget_geometry_vtable"));
   if(resolve_widget_geometry){
    widget_ellipse_vtable=resolve_widget_geometry(true);
    widget_rect_vtable=resolve_widget_geometry(false);
   }
+  auto blur_capable=reinterpret_cast<bool(*)()>(dlsym(runtime,"mi_home_native_blur_capable"));
+  native_blur_capable=blur_capable&&blur_capable();
+  auto radius_capable=reinterpret_cast<bool(*)()>(dlsym(runtime,"mi_home_native_radius_capable"));
+  native_radius_capable=radius_capable&&radius_capable();
+  if(auto dock=dlopen(home_runtime_path("libliquidtab_home_dock_layout_v16.so"),RTLD_NOW|RTLD_NOLOAD))
+   dock_density=reinterpret_cast<decltype(dock_density)>(dlsym(dock,"mi_home_dock_density"));
+  auto resolve_contour=reinterpret_cast<int(*)(uintptr_t*)>(dlsym(runtime,"mi_home_native_contour"));
+  uintptr_t contour[6]{};
+  if(resolve_contour&&resolve_contour(contour)){
+   native_path={contour[0],reinterpret_cast<decltype(native_path.polygon)>(contour[1]),
+                reinterpret_cast<decltype(native_path.release)>(contour[2]),
+                reinterpret_cast<decltype(native_path.init)>(contour[3]),
+                reinterpret_cast<decltype(native_path.destroy)>(contour[4]),
+                reinterpret_cast<decltype(native_path.contains)>(contour[5])};
+  }
   report_menu_draw=reinterpret_cast<decltype(report_menu_draw)>(dlsym(runtime,"mi_home_report_menu_draw"));
   report_desktop_glass=reinterpret_cast<decltype(report_desktop_glass)>(dlsym(runtime,"mi_home_report_desktop_glass"));
   if(report_menu_draw)menu_blend_offset=resolve_menu_blend_offset(reinterpret_cast<const uint32_t*>(engine+kEngineSaveLayer));
- }
+ }else wallpaper_feed_ready=false;
 #endif
+ if(!wallpaper_feed_ready)log("PassBlur source ABI unavailable: using native scene input for desktop glass");
  auto setter=interaction_owner?dlsym(interaction_owner,"mi_home_set_menu_blur"):nullptr;Dl_info owned{};
- if(!setter||memcmp(setter,kOwnedMenuSetterBytes,24)||!dladdr(setter,&owned)||!owned.dli_fbase)return;
- owned_menu_bits=reinterpret_cast<uint64_t*>(static_cast<unsigned char*>(owned.dli_fbase)+kOwnedMenuBits);owned_menu_valid=reinterpret_cast<uint64_t*>(static_cast<unsigned char*>(owned.dli_fbase)+kOwnedMenuValid);
+ if(setter&&!memcmp(setter,kOwnedMenuSetterBytes,24)&&dladdr(setter,&owned)&&owned.dli_fbase){
+  owned_menu_bits=reinterpret_cast<uint64_t*>(static_cast<unsigned char*>(owned.dli_fbase)+kOwnedMenuBits);
+  owned_menu_valid=reinterpret_cast<uint64_t*>(static_cast<unsigned char*>(owned.dli_fbase)+kOwnedMenuValid);
+ }
 
  const uintptr_t old_offsets[]={kWidgetStageRender,kRuntimeSnapshotJoin,kEngineClipGeometry,kEngineRuntimeRender,kEngineSaveLayer,kEngineHyperMaterial,kNativeGlassShared};
  for(auto& p:patches){if(!p.offset||(p.offset==kWidgetSnapshot_call&&!widget_snapshot_ready)||(p.original==&mi_home_widget_share_original&&!copy_filter_role))continue;memcpy(p.saved,reinterpret_cast<void*>(*p.module+p.offset),4);
@@ -1711,22 +2276,44 @@ __attribute__((constructor)) static void prepare(){
   if(p.relay){p.borrowed=true;memcpy(p.previous_jump,p.relay,64);}
  }
 
- ready=true;log("Kyant program ready; engine and owned producer verified; replacement disabled");
+ ready=true;log("desktop contour engine and owned producer verified");
 }
 extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_bridge_target(){return ready?engine+kEngineSaveLayer:0;}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_motion(){return __atomic_load_n(&moving_hits,__ATOMIC_RELAXED);}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_metrics(){return (__atomic_load_n(&source_updates,__ATOMIC_RELAXED)<<32)|(__atomic_load_n(&source_generation,__ATOMIC_RELAXED)&0xffffffff);}
-extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){return (__atomic_load_n(&paints,__ATOMIC_RELAXED)<<8)|(ready?1:0)|(enabled?2:0)|(failed?4:0);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_scene_only_paints(){return __atomic_load_n(&scene_only_paints,__ATOMIC_RELAXED);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){
+ const auto mode=active_material_mode();
+ return (__atomic_load_n(&paints,__ATOMIC_RELAXED)<<8)|(ready?1:0)|(mode?2:0)|(failed?4:0)|(mode==2?8:0);
+}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_set_enabled(int value){
- if(!ready)return 0;
- if(value){
-  for(auto& p:patches)if(!patch(p,true)){
+ if(!ready||value<0||value>2)return 0;
+ const int old_mode=active_material_mode();
+ if(old_mode==value)return mi_home_bridge_status();
+ if(value==1&&!program&&!init_program())return mi_home_bridge_status();
+ if(value==2&&!native_path.vtable)log("native glass contour uses built-in round/superellipse geometry: variable path ABI unavailable");
+ auto required=[](const Patch& p,int mode){return mode&&(!p.liquid_only()||mode==1);};
+ for(auto& p:patches){
+  if(!p.offset||p.active||!required(p,value))continue;
+  if(!patch(p,true)){
+   if(p.offset==kWidgetSnapshot_call&&patch(p,false)){
+    widget_snapshot_ready=false;p.offset=0;
+    log("widget snapshot mapping disabled: patch unavailable");continue;
+   }
    if(p.original==&mi_home_widget_share_original){patch(p,false);copy_filter_role=nullptr;continue;}
    if(p.original==&round_clip_original||p.original==&super_clip_original){patch(p,false);p.offset=0;continue;}
-   for(auto& q:patches)patch(q,false);enabled=false;return 0;
+   patch(p,false);
+   for(auto& q:patches)if(q.active&&!required(q,old_mode)&&patch(q,false))q.active=false;
+   return mi_home_bridge_status();
   }
-  enabled=true;set_animation_glass(1);
- }else {set_animation_glass(0);enabled=false;for(auto& p:patches)patch(p,false);}
+  p.active=true;
+ }
+ // Switch the rendering policy before removing liquid-only hooks. Their
+ // fallback still calls the original engine if a replay is already in flight.
+ __atomic_store_n(&material_mode,value,__ATOMIC_RELEASE);
+ set_animation_glass(value==1);
+ set_widget_animation(value==1&&__atomic_load_n(&widget_glass_enabled,__ATOMIC_ACQUIRE));
+ for(auto& p:patches)if(p.active&&!required(p,value)&&patch(p,false))p.active=false;
  return mi_home_bridge_status();
 }
 
@@ -1735,55 +2322,72 @@ extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_scene_
 // Configuration of our own stable interaction bridge only. No Dart calls,
 // allocations, entry patches or rediscovery are needed for a slider update.
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_menu_blur(uint64_t centi){
- if(!ready||!owned_menu_bits||!owned_menu_valid||centi>10000)return 0;
+ if(!ready||centi>10000)return 0;
+ if(!owned_menu_bits||!owned_menu_valid)return 1; // Menu stays native without the interaction owner.
  double radius=double(centi)/100;uint64_t bits;memcpy(&bits,&radius,8);
  __atomic_store_n(owned_menu_bits,bits,__ATOMIC_RELEASE);__atomic_store_n(owned_menu_valid,1,__ATOMIC_RELEASE);return 1;
 }
 
-extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_glass_refraction(uint64_t percent){if(!ready||percent>home_glass_refraction::kMaxPercent)return 0;__atomic_store_n(&glass_refraction_percent,percent,__ATOMIC_RELEASE);glass_request_frame();return 1;}
+// All settings setters run on the serialized runtime worker. Publish a
+// single redraw only after the complete revision and renderer mode are live.
+static thread_local bool settings_dirty;
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_flush_settings(uint64_t){
+ if(settings_dirty&&active_material_mode())glass_request_frame();
+ settings_dirty=false;
+ return 1;
+}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_glass_refraction(uint64_t percent){if(!ready||percent>home_glass_refraction::kMaxPercent)return 0;__atomic_store_n(&glass_refraction_percent,percent,__ATOMIC_RELEASE);settings_dirty=true;return 1;}
 
-extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_menu_tint(uint64_t packed){if(!ready||!home_menu_tint::valid(packed))return 0;__atomic_store_n(&menu_tint_packed,packed,__ATOMIC_RELEASE);glass_request_frame();return 1;}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_menu_tint(uint64_t packed){if(!ready||!home_menu_tint::valid(packed))return 0;__atomic_store_n(&menu_tint_packed,packed,__ATOMIC_RELEASE);settings_dirty=true;return 1;}
 
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_widget_glass(uint64_t value){
  if(!ready||value>1)return 0;
  __atomic_store_n(&widget_glass_enabled,value,__ATOMIC_RELEASE);
- set_widget_animation(value);glass_request_frame();return 1;
+ set_widget_animation(value&&use_liquid_material());settings_dirty=true;return 1;
 }
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_widget_tint(uint64_t percent){
  if(!ready||percent>100)return 0;
  __atomic_store_n(&widget_tint_percent,unsigned(percent),__ATOMIC_RELEASE);
- glass_request_frame();
+ settings_dirty=true;
  return 1;
 }
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_desktop_tint(uint64_t percent){
  if(!ready||percent>100)return 0;
  __atomic_store_n(&desktop_tint_percent,unsigned(percent),__ATOMIC_RELEASE);
- glass_request_frame();
+ settings_dirty=true;
  return 1;
 }
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_large_folder_shape(uint64_t packed){
  if(!ready||(packed&255u)>200||(packed>>8)>200)return 0;
  __atomic_store_n(&folder_shape,unsigned(packed),__ATOMIC_RELEASE);
- glass_request_frame();
+ settings_dirty=true;
  return 1;
 }
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_desktop_blur(uint64_t centi){
  if(!ready||centi>1600)return 0;
  __atomic_store_n(&desktop_blur_centi,unsigned(centi),__ATOMIC_RELEASE);
- glass_request_frame();
+ settings_dirty=true;
  return 1;
 }
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_edge_appearance(uint64_t value){
  if(!ready||!home_desktop_edge::valid(value))return 0;
  __atomic_store_n(&edge_appearance,unsigned(value),__ATOMIC_RELEASE);
- glass_request_frame();
+ settings_dirty=true;
  return 1;
 }
 
-extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_dock_radius(uint64_t value){if(!ready||value>200)return 0;__atomic_store_n(&dock_radius_percent,value,__ATOMIC_RELEASE);glass_request_frame();return 1;}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_surface_policy(uint64_t value){
+ if(!ready||value>UINT32_MAX||!home_surface::valid(unsigned(value)))return 0;
+ if(__atomic_exchange_n(&surface_policy,unsigned(value),__ATOMIC_ACQ_REL)!=value){
+  __atomic_store_n(&surface_events,0u,__ATOMIC_RELAXED);
+  settings_dirty=true;
+ }
+ return 1;
+}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_dock_radius(uint64_t value){if(!ready||value>200)return 0;__atomic_store_n(&dock_radius_percent,value,__ATOMIC_RELEASE);settings_dirty=true;return 1;}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_dock_curve(uint64_t value){
  if(!ready||value>200)return 0;
  __atomic_store_n(&dock_curve_percent,value,__ATOMIC_RELEASE);
- glass_request_frame();
+ settings_dirty=true;
  return 1;
 }

@@ -14,6 +14,7 @@ import io.github.offlineglass.hook.adapters.meituan_main.MeituanMainTabContract.
 /** The real Meituan tab row is nested under TabBlockV2. */
 internal object MeituanMainAdapter : TargetAdapter {
     override val key = "meituan_main"
+    override val glasmioTabLabels get() = targetSpec.entryLabels
     override val concentricIndicatorExpansion = true
     override val concentricIndicatorExpansionGain = 1.6f
     override val activeIndicatorDispersion = 0.40f

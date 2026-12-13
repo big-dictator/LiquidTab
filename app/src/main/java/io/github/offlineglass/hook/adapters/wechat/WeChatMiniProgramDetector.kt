@@ -42,74 +42,46 @@ internal class WeChatMiniProgramDetector {
             cachedTitle.getGlobalVisibleRect(titleBounds) && cachedContent.getGlobalVisibleRect(contentBounds)) return true
         val now = android.os.SystemClock.uptimeMillis()
         if (lastMissRoot.get() === content && now < nextProbeAt) return false
-        var foundTitle: TextView? = null
-        var foundContent: TextView? = null
-        var hasRecentTitle = false
-
-        var hasMiniProgramContent = false
-
-
-
-
-
-        var visited = 0
-
-        val stack = ArrayDeque<Pair<View, Int>>()
-
-        stack += content to 0
-
-        while (stack.isNotEmpty() && visited++ < WECHAT_MINI_PANEL_MAX_VIEW_COUNT) {
-
-            val (candidate, depth) = stack.removeLast()
-
-            if (candidate.visibility != View.VISIBLE || candidate.alpha <= 0.01f) continue
-
-            if (candidate is TextView) {
-
-                val label = candidate.text?.toString()?.trim().orEmpty()
-
-                if (label == WECHAT_MINI_PANEL_RECENT_LABEL) { hasRecentTitle = true; foundTitle = candidate }
-
-                if (WECHAT_MINI_PANEL_CONTENT_LABELS.any { marker -> label.contains(marker) }) {
-
-                    hasMiniProgramContent = true
-                    foundContent = candidate
-
-                }
-
-                if (hasRecentTitle && hasMiniProgramContent) {
-                    nextProbeAt = 0L
-                    titleAnchor = java.lang.ref.WeakReference(foundTitle)
-                    contentAnchor = java.lang.ref.WeakReference(foundContent)
-                    return true
-
-                }
-
+        remaining = WECHAT_MINI_PANEL_MAX_VIEW_COUNT
+        try {
+            scan(content, 0)
+            if (foundTitle != null && foundContent != null) {
+                nextProbeAt = 0L
+                titleAnchor = java.lang.ref.WeakReference(foundTitle)
+                contentAnchor = java.lang.ref.WeakReference(foundContent)
+                return true
             }
-
-            if (candidate is ViewGroup && depth < WECHAT_MINI_PANEL_MAX_DEPTH) {
-
-                // ConversationListView registers the mini-app desktop as a
-                // ListView header. Conversation rows cannot own that desktop.
-                val childCount = if (candidate is android.widget.ListView &&
-                    candidate.javaClass.name == "com.tencent.mm.ui.conversation.ConversationListView") {
-                    (candidate.headerViewsCount - candidate.firstVisiblePosition)
-                        .coerceIn(0, candidate.childCount)
-                } else candidate.childCount
-                for (index in childCount - 1 downTo 0) {
-
-                    stack += candidate.getChildAt(index) to (depth + 1)
-
-                }
-
-            }
-
+        } finally {
+            foundTitle = null
+            foundContent = null
         }
-
         if (lastMissRoot.get() !== content) lastMissRoot = java.lang.ref.WeakReference(content)
         nextProbeAt = now + 48L
         return false
 
     }
-}
 
+    private var remaining = 0
+    private var foundTitle: TextView? = null
+    private var foundContent: TextView? = null
+
+    private fun scan(candidate: View, depth: Int) {
+        remaining--
+        if (candidate.visibility != View.VISIBLE || candidate.alpha <= 0.01f) return
+        if (candidate is TextView) {
+            val label = candidate.text?.toString()?.trim().orEmpty()
+            if (label == WECHAT_MINI_PANEL_RECENT_LABEL) foundTitle = candidate
+            if (WECHAT_MINI_PANEL_CONTENT_LABELS.any { label.contains(it) }) foundContent = candidate
+        }
+        if (candidate !is ViewGroup || depth >= WECHAT_MINI_PANEL_MAX_DEPTH) return
+        // The mini-app desktop belongs to the list header, outside conversation rows.
+        val count = if (candidate is android.widget.ListView &&
+            candidate.javaClass.name == "com.tencent.mm.ui.conversation.ConversationListView") {
+            (candidate.headerViewsCount - candidate.firstVisiblePosition).coerceIn(0, candidate.childCount)
+        } else candidate.childCount
+        for (index in 0 until count) {
+            if (remaining <= 0 || (foundTitle != null && foundContent != null)) break
+            scan(candidate.getChildAt(index), depth + 1)
+        }
+    }
+}

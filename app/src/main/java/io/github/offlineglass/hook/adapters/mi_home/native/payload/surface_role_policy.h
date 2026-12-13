@@ -3,9 +3,10 @@ namespace home_surface_role {
 constexpr unsigned kLargeFolder=32;
 constexpr unsigned kSquareWidget=64;
 constexpr unsigned kClockWidget=128;
+constexpr unsigned kSquareClockWidget=kSquareWidget|kClockWidget;
 constexpr unsigned kWidgetRoles=16|kSquareWidget|kClockWidget;
 inline bool folder(unsigned role){return role==1||role==kLargeFolder;}
-inline bool widget(unsigned role){return role==16||role==kSquareWidget||role==kClockWidget;}
+inline bool widget(unsigned role){return role==16||role==kSquareWidget||role==kClockWidget||role==kSquareClockWidget;}
 inline unsigned unique(unsigned role){
  if(role==(1|kLargeFolder))return 1; // Identity still proves a folder, size is ambiguous.
  if(role==(16|kSquareWidget))return 16;
@@ -17,7 +18,7 @@ inline unsigned ancestor(unsigned roles,bool menu,unsigned inner_folder=0){
  unsigned primary=roles&(3|kLargeFolder);
  if(primary)return unique(primary);
  if(roles==(16|kSquareWidget))return kSquareWidget;
- if((roles&kClockWidget)&&!(roles&~(kWidgetRoles|4u)))return kClockWidget;
+ if((roles&kClockWidget)&&!(roles&~(kWidgetRoles|4u)))return roles&kSquareClockWidget;
  return unique(roles&~4u);
 }
 // Exact retained native-object ownership outranks value-equal filter aliases.

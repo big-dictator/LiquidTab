@@ -46,7 +46,7 @@ internal object BilibiliRenderer {
         with(frame) {
             if (slotCount != 5 || width <= 0 || height <= 0) return
             val horizontalPadding = 4f * density
-            val iconSize = 23f * density * iconScale * ICON_SCALE
+            val iconSize = if (glasmio) glasmioIconPx else 23f * density * iconScale * ICON_SCALE
             val baseIconCenterY = (25f - SPACING_DP) * density
             val baseLabelBaseline = (48f + SPACING_DP) * density
             val unselectedColor = if (darkGlass) Color.rgb(205, 203, 210) else Color.rgb(44, 44, 44)

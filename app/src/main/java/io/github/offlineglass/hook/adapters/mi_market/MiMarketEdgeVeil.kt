@@ -26,7 +26,8 @@ internal class MiMarketEdgeVeil(context: Context) : View(context), AdapterOwnedO
         top=LinearGradient(0f,0f,0f,topHeight.coerceAtLeast(1).toFloat(),IntArray(17){
             val t=positions[it]; ((242f*(1f-t*t*(3f-2f*t))).toInt() shl 24) or rgb
         },positions,Shader.TileMode.CLAMP)
-        bottom=LinearGradient(0f,bottomTop.toFloat(),0f,height.coerceAtLeast(bottomTop+1).toFloat(),
+        val start=io.github.offlineglass.hook.adapters.home_glass.bottomTintStart(bottomTop,height)
+        bottom=LinearGradient(0f,start,0f,height.coerceAtLeast(bottomTop+1).toFloat(),
             intArrayOf(rgb,(72 shl 24)or rgb,(168 shl 24)or rgb,(199 shl 24)or rgb),
             floatArrayOf(0f,.35f,.75f,1f),Shader.TileMode.CLAMP)
         invalidate()

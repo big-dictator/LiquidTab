@@ -29,6 +29,11 @@ internal class XhsNavigationState(host: GlassHostLayout) : AppNavigationState {
     private val feedCollapse = XhsFeedCollapse(renderer, host)
     private val nativeTabs = XhsBottomTabs()
 
+    internal val collapseProgress: Float get() = feedCollapse.progress
+    internal fun expandNavigation() = feedCollapse.expand()
+
+    internal fun glasmioArtwork(source: ViewGroup?) = nativeTabs.bind(source)?.artwork().orEmpty()
+
     override fun confirmCommittedSelection(source: ViewGroup?, slotCount: Int): Int? =
         if (slotCount == 5) nativeTabs.bind(source)?.selectedPage() else null
 

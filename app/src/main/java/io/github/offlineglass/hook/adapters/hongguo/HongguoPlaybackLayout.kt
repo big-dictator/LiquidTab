@@ -47,7 +47,6 @@ internal class HongguoPlaybackLayout {
     private val feedViewport = HongguoFeedViewport()
     private val seekAccessors = mutableMapOf<Class<*>, SeekAccessors?>()
     private val onLayout = ViewTreeObserver.OnGlobalLayoutListener { dirty = true }
-    private val barLocation = IntArray(2)
     private val rootLocation = IntArray(2)
     private val targetLocation = IntArray(2)
     private val playerLocation = IntArray(2)
@@ -91,10 +90,12 @@ internal class HongguoPlaybackLayout {
         if (players.isEmpty()) return
 
         root.getLocationOnScreen(rootLocation)
-        host.getLocationOnScreen(barLocation)
-        val barTop = barLocation[1] - host.translationY.roundToInt()
+        // Keep drag scale and translation out of the player coordinate system.
+        if (!host.isLaidOut || host.isLayoutRequested || host.barVisibilityAnimating) return
+        val barTop = rootLocation[1] + host.top - root.scrollY
         val bottomGap = (rootLocation[1] + root.height - barTop - host.height).coerceAtLeast(0)
         val progressGap = bottomGap / 2
+        val controlGap = progressGap + (4f * host.resources.displayMetrics.density).roundToInt()
         for (player in players) {
             if (!player.view.isAttachedToWindow) continue
             player.view.getLocationOnScreen(playerLocation)
@@ -116,7 +117,7 @@ internal class HongguoPlaybackLayout {
                     track.getLocationOnScreen(targetLocation)
                     targetLocation[1] + trackEdge(track) + (original - current).roundToInt() - pageOffset
                 }
-                val gap = if (track != null) progressGap else 2 * progressGap
+                val gap = if (track != null) progressGap else controlGap
                 val lift = (nativeBottom - (barTop - gap)).coerceAtLeast(0)
                 if (lift == 0 || lift > host.height + bottomGap + gap) {
                     restore(view)

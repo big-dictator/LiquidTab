@@ -56,7 +56,7 @@ internal class HongguoNavigationArtwork {
             val previousSize = paint.textSize
             paint.textSize = TextNavigationStyle.compactTextSize(scaledDensity)
             measuredWidth = current.maxOf { label ->
-                paint.measureText(if (english) NavigationLabelLocalization.toEnglish("hongguo", label.text) else label.text)
+                paint.measureText(if (english) NavigationLabelLocalization.localize("hongguo", label.text) else label.text)
             }
             paint.textSize = previousSize
             measuredDensity = scaledDensity

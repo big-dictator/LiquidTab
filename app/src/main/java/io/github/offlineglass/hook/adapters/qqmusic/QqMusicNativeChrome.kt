@@ -49,6 +49,7 @@ internal object QqMusicNativeChrome {
         if (!isMainShell(shell)) return
         if (!config.enabled) return
         val gap = globalGlassBottomGapPx(shell)
+        val playerSideGap = io.github.offlineglass.hook.scaleBottomBarMarginPx(gap, config.fullBarSideMarginPercent)
         val density = shell.resources.displayMetrics.density
         val navVisible = navigation(shell)?.let { it.isShown && navigationPageVisible(it) } == true
         // The native shell crops the retained row on secondary pages. Its row is
@@ -80,9 +81,10 @@ internal object QqMusicNativeChrome {
                     clearPlayerBackground(view)
                     // Constrain the original controls together with their glass backdrop.
                     val params = view.layoutParams as? ViewGroup.MarginLayoutParams
-                    if (params != null && (params.leftMargin != gap || params.rightMargin != gap)) {
-                        params.leftMargin = gap
-                        params.rightMargin = gap
+                    if (params != null &&
+                        (params.leftMargin != playerSideGap || params.rightMargin != playerSideGap)) {
+                        params.leftMargin = playerSideGap
+                        params.rightMargin = playerSideGap
                         view.layoutParams = params
                     }
                 }

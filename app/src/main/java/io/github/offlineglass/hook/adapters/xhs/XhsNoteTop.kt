@@ -34,7 +34,7 @@ internal object XhsNoteTop {
 
     private class Session(activity: Activity) {
         private val root = activity.window.decorView as ViewGroup
-        private var config: GlassConfig? = null
+        private var config: GlassConfig? = HookConfigReader.cachedSnapshot(activity.packageName)?.takeIf { it.glassmioEnabled }
         private var skin: Skin? = null
         private var observer: ViewTreeObserver? = null
         private var layoutChanged = true
@@ -43,7 +43,16 @@ internal object XhsNoteTop {
         private var searchAt = -350L
         private var missingLogged = false
         private val onLayout = ViewTreeObserver.OnGlobalLayoutListener { layoutChanged = true }
-        private val onDraw = ViewTreeObserver.OnPreDrawListener { update(); true }
+        private var firstLayout = true
+        private val onDraw = ViewTreeObserver.OnPreDrawListener {
+            update()
+            if (firstLayout && skin != null && config?.glassmioEnabled == true) {
+                firstLayout = false
+                layoutChanged = true
+                root.postInvalidateOnAnimation()
+                false
+            } else true
+        }
         private val retry = Runnable { root.invalidate() }
 
         fun start() {
@@ -78,7 +87,7 @@ internal object XhsNoteTop {
             val now = SystemClock.uptimeMillis()
             if (now - configAt >= 1000L) refreshConfig()
             val currentConfig = config ?: return
-            if (!currentConfig.enabled || !currentConfig.xhsTopBar) {
+            if (!currentConfig.enabled) {
                 skin?.restore()
                 skin = null
                 layoutChanged = true
@@ -92,7 +101,10 @@ internal object XhsNoteTop {
             }
             current?.suspendActions()
             if (!layoutChanged) return
-            val delay = 350L - (now - searchAt)
+            // A layout with newly inflated controls supersedes the earlier miss.
+            // find() already has a depth and node budget. No timer on first bind.
+            val delay = if (current == null && currentConfig.glassmioEnabled)
+                0L else 350L - (now - searchAt)
             if (delay > 0L) {
                 root.removeCallbacks(retry)
                 root.postDelayed(retry, delay)
@@ -231,6 +243,7 @@ internal object XhsNoteTop {
             reserveTop()
             plates.update(config)
             if (layoutChanged || visibilityChanged || followChanged) layout()
+            plates.syncButtons()
         }
 
         fun pause() {
@@ -285,7 +298,7 @@ internal object XhsNoteTop {
             val followView = follow?.control?.takeIf { it.isShown && it.width > 0 }
             val followWidth = followView?.width?.coerceAtLeast(dp(56)) ?: 0
             val followStart = shareStart - gap - followWidth
-            val authorStart = side + height + gap
+            val authorStart = side + height
             val authorEnd = if (followView == null) shareStart - gap else followStart - gap
             if (authorEnd - authorStart < height) return
             restoreArtwork()

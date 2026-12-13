@@ -1,9 +1,9 @@
 package io.github.offlineglass.hook.adapters.chatgpt
 
+import io.github.offlineglass.rendering.snapshotRenderNode
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.HardwareRenderer
 import android.graphics.Paint
 import android.graphics.Matrix
 import android.graphics.RenderNode
@@ -59,14 +59,6 @@ internal object ChatGptBottomBar {
 
     private val artworkWorker = Executors.newSingleThreadExecutor { task ->
         Thread(task, "LiquidTab-ChatGPT-glyphs").apply { isDaemon = true }
-    }
-    private val rasterize by lazy {
-        runCatching {
-            HardwareRenderer::class.java.getDeclaredMethod(
-                "createHardwareBitmap", RenderNode::class.java,
-                Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
-            ).apply { isAccessible = true }
-        }.getOrNull()
     }
 
     fun verifiedSelection(anchor: View): Int? =
@@ -280,7 +272,7 @@ internal object ChatGptBottomBar {
         icons: List<Any>,
     ) {
         val host = GlassHostLayout(content.context, HookConfigReader.read(content.context, PACKAGE),
-            3, nativeSelectionReliable = true, primaryNavigationHost = true).apply {
+            3, nativeSelectionReliable = true, primaryNavigationHost = true, adjustsBottomBarMargins = true).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isClickable = true
             elevation = 0f
@@ -324,7 +316,7 @@ internal object ChatGptBottomBar {
 
         private fun captureStableArtwork() {
             if (disposed || artworkPending || !glyphsReady() || captureAttempts >= 4) return
-            val raster = rasterize ?: return
+
             val inputs = glyphs.map { it.drawing.snapshot() ?: return }
             val revision = artworkRevision
             captureAttempts++
@@ -332,7 +324,7 @@ internal object ChatGptBottomBar {
             artworkWorker.execute {
                 val results = inputs.map { node ->
                     runCatching {
-                        val gpu = raster.invoke(null, node, node.width, node.height) as? Bitmap ?: return@runCatching null
+                        val gpu = snapshotRenderNode(node, node.width, node.height) ?: return@runCatching null
                         val pixels = try { gpu.copy(Bitmap.Config.ARGB_8888, false) } finally { gpu.recycle() }
                             ?: return@runCatching null
                         val alpha = IntArray(pixels.width * pixels.height)
@@ -609,11 +601,14 @@ internal object ChatGptBottomBar {
             }
             // Nova's resting composer uses the 20 dp horizontal inset.
             val nativeInset = (20f * density).roundToInt().coerceAtMost(windowWidth / 4)
-            val left = reference?.left ?: nativeInset
-            val right = reference?.right ?: nativeInset
-            val width = (windowWidth - left - right).coerceAtLeast(1)
+            val baselineLeft = reference?.left ?: nativeInset
+            val baselineRight = reference?.right ?: nativeInset
+            val baselineWidth = (windowWidth - baselineLeft - baselineRight).coerceAtLeast(1)
+            // This native-aligned row is full-width even with three tabs.
+            val width = host.fitBottomBarWidth(content, baselineWidth, visibleSlots = 4)
+            val left = baselineLeft - host.bottomBarReferenceLeftOffset
             val params = host.layoutParams as FrameLayout.LayoutParams
-            val top = area.bottom - contentLocation[1] - height
+            val top = area.bottom - contentLocation[1] - height - host.bottomBarMarginIncrease(content)
             val geometryChanged = params.width != width || params.height != height ||
                 params.leftMargin != left || params.topMargin != top
             if (geometryChanged) {

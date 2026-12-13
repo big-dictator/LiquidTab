@@ -32,7 +32,7 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
 /** The playlist header lives in a recycled View row, outside the Compose toolbar. */
-internal class AppleMusicPlaylistControls(private val bottom: GlassHostLayout) {
+internal class AppleMusicPlaylistControls(private val bottom: GlassHostLayout, private val pageTint: () -> Float) {
     private val playlistRoot = id("playlist_fragment_root")
     private val toolbarContainer = id("floating_app_bar_container")
     private val trackList = id("recycler_view")
@@ -202,7 +202,63 @@ internal class AppleMusicPlaylistControls(private val bottom: GlassHostLayout) {
             }
             private val release = Runnable { if (spring.isInitialized()) spring.value.animateTo(0f) }
 
+            private val glass = io.github.offlineglass.hook.glasmio.GlasmioControls()
+            private val sample = RenderNode("Playlist button backdrop")
+            private val position = IntArray(2)
+            private var wrapped: LayerDrawable? = null
+            private var glassMode = false
+            private var lastTint = Float.NaN
+            private val face = object : Drawable() {
+                override fun draw(canvas: Canvas) {
+                    if (!glassMode || !canvas.isHardwareAccelerated || size.isEmpty) return
+                    val w = target.width
+                    val h = target.height
+                    if (w <= 0 || h <= 0) return
+                    // The blur target contains this row. Replay only siblings below it,
+                    // never the parent display list that contains this very button.
+                    val parent = view.parent as? ViewGroup ?: return
+                    target.getLocationOnScreen(position)
+                    val x = position[0]
+                    val y = position[1]
+                    sample.setPosition(0, 0, w, h)
+                    val c = sample.beginRecording()
+                    try {
+                        c.drawColor(appleMusicBackdropBase(view, if (dark) Color.BLACK else Color.WHITE))
+                        for (i in 0 until parent.indexOfChild(view)) {
+                            val child = parent.getChildAt(i)
+                            if (!child.isShown || child.alpha <= 0f) continue
+                            val node = bottom.retainedBackdropNodeForAdapter(child) ?: continue
+                            child.getLocationOnScreen(position)
+                            val save = c.save()
+                            c.translate((position[0] - x - node.left).toFloat(), (position[1] - y - node.top).toFloat())
+                            c.drawRenderNode(node)
+                            c.restoreToCount(save)
+                        }
+                    } finally { sample.endRecording() }
+                    val radius = if (play) AppleMusicArtistCorners.albumPlayRadius(h.toFloat()) else h / 2f
+                    glass.draw(target, canvas, bottom.config, dark, sample, 0f, 0f, w, h,
+                        signature = (x.toLong() shl 32) xor y.toLong(),
+                        pageTint = pageTint(),
+                        contour = io.github.offlineglass.ui.BottomBarSquircleShape(
+                            androidx.compose.foundation.shape.CornerSize(radius), -1f))
+                }
+                override fun setAlpha(alpha: Int) = Unit
+                override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+                @Deprecated("Android Drawable API")
+                override fun getOpacity() = PixelFormat.TRANSLUCENT
+            }
+
             fun refreshShape(): Boolean {
+                val cfg = bottom.config
+                val enabled = cfg.glassmioEnabled && cfg.liquidGlassEnabled && !cfg.solidBarEnabled && cfg.backdropCapture
+                if (enabled != glassMode) {
+                    if (shapedBackground != null && target.background === shapedBackground) target.background = nativeBackground
+                    shapedBackground = null
+                    wrapped = null
+                    observedBackground = null
+                    glassMode = enabled
+                    if (!enabled) glass.release()
+                }
                 val background = target.background
                 if (background !== shapedBackground && background !== observedBackground) {
                     observedBackground = background
@@ -214,10 +270,22 @@ internal class AppleMusicPlaylistControls(private val bottom: GlassHostLayout) {
                         // The play label and glyph are cut out of its native fill. The circular
                         // actions have their own icons and only need the reconstructed rim.
                         if (!play) replacement.alpha = 0
-                        target.background = replacement
+                        if (glassMode) {
+                            wrapped = LayerDrawable(arrayOf(face, replacement))
+                            shapedBackground = wrapped
+                            target.background = wrapped
+                            lastTint = Float.NaN
+                        } else target.background = replacement
                     }
                 }
                 if (shapedBackground == null || target.width <= 0 || target.height <= 0) return false
+                if (glassMode && lastTint != pageTint()) {
+                    lastTint = pageTint()
+                    // KnockoutButton cuts its glyphs out of the action color.
+                    // Only the glass backing follows the page fade.
+                    if (play) wrapped?.getDrawable(1)?.alpha = 219
+                    target.invalidate()
+                }
                 val width = target.width.toFloat()
                 val height = target.height.toFloat()
                 val resized = size.right != width || size.bottom != height
@@ -256,7 +324,7 @@ internal class AppleMusicPlaylistControls(private val bottom: GlassHostLayout) {
             }
 
             fun draw(canvas: Canvas) {
-                if (shapedBackground == null || !target.isShown || target.alpha <= 0f || contour.isEmpty) return
+                if (glassMode || shapedBackground == null || !target.isShown || target.alpha <= 0f || contour.isEmpty) return
                 if (highlight > 0f && (rimDirty || !rim.hasDisplayList())) {
                     rim.setPosition(0, 0, target.width, target.height)
                     val recording = rim.beginRecording()
@@ -303,6 +371,8 @@ internal class AppleMusicPlaylistControls(private val bottom: GlassHostLayout) {
             }
 
             fun close() {
+                glass.release()
+                sample.discardDisplayList()
                 touchTargets.remove(target)
                 target.removeCallbacks(release)
                 if (spring.isInitialized()) spring.value.snapTo(0f)

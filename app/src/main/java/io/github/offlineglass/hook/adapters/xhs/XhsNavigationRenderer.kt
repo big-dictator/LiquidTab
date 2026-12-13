@@ -25,7 +25,7 @@ internal class XhsNavigationRenderer {
             labelPaint.textSize = TextNavigationStyle.compactTextSize(scaledDensity)
             measuredWidth = (0..1).maxOf { index ->
                 val label = LABELS[index]
-                labelPaint.measureText(if (english) NavigationLabelLocalization.toEnglish("xhs", label) else label)
+                labelPaint.measureText(if (english) NavigationLabelLocalization.localize("xhs", label) else label)
             }
             labelPaint.textSize = previousSize
             measuredDensity = scaledDensity

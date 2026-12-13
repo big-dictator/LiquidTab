@@ -25,7 +25,16 @@ internal class AmapNavigationState(private val context: Context) : AppNavigation
     private val icons = arrayOfNulls<Bitmap>(8)
     private val labels = arrayOfNulls<String>(8)
     private var populated = false
-    private var populateAttempted = false
+    private var bound = emptyList<ViewGroup>()
+    private var names = emptyList<String>()
+    private var retryAt = 0L
+    private var retries = 0
+    private var artworkVersion = 0L
+    private val titleId by lazy { context.resources.getIdentifier("tab_name_v2", "id", context.packageName) }
+    private val imageId by lazy { context.resources.getIdentifier("tab_img", "id", context.packageName) }
+    private fun title(cell: ViewGroup) = if (titleId == 0) null else cell.findViewById<TextView>(titleId)
+    override val glasmioTabLabels get() = names
+    override fun glasmioArtworkKey(): Any = artworkVersion
     private var aiChatCacheAt = 0L
     private var aiChatCached = false
     private var aiChatRoot: View? = null
@@ -41,21 +50,48 @@ internal class AmapNavigationState(private val context: Context) : AppNavigation
 
     override val readyForDrawing: Boolean get() = populated
 
-    private fun cells(source: ViewGroup): List<ViewGroup> {
-        val result = ArrayList<ViewGroup>()
-        val stack = ArrayDeque<View>()
-        stack += source
-        while (stack.isNotEmpty()) {
-            val view = stack.removeLast()
-            if (view is ViewGroup && view.javaClass.name.endsWith("TabItemLayoutV2")) {
-                result += view
-            } else if (view is ViewGroup) {
-                for (i in 0 until view.childCount) stack += view.getChildAt(i)
-            }
-        }
-        val location = IntArray(2)
-        return result.sortedBy { it.getLocationInWindow(location); location[0] }
+    // Replaying a SurfaceView ancestor inside the lens also replays its HWUI
+    // position callback, moving the actual map surface to the lens coordinates.
+    // Only record the native UI siblings above the map, in their original order.
+    override val allowsSoftwareBackdropCapture = false
+    override val backdropSceneViewsAreDescendants = true
+    private val mapContainerId by lazy {
+        context.resources.getIdentifier("map_container", "id", context.packageName)
     }
+    private var mapContainer: ViewGroup? = null
+    private var nextMapProbe = 0L
+    private val overlays = ArrayList<View>(16)
+
+    override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> {
+        overlays.clear()
+        if (mapContainerId == 0) return overlays
+        var map = mapContainer
+        if (map == null || !map.isAttachedToWindow || map.rootView !== content.rootView) {
+            mapContainer = null
+            val now = SystemClock.uptimeMillis()
+            if (now < nextMapProbe) return overlays
+            nextMapProbe = now + 250L
+            map = content.findViewById<View>(mapContainerId) as? ViewGroup ?: return overlays
+            mapContainer = map
+        }
+        val owner = map.parent as? ViewGroup ?: return overlays
+        var branch: View = owner
+        var depth = 0
+        while (branch.parent !== content && depth++ < 8) {
+            branch = branch.parent as? View ?: return overlays
+        }
+        if (content.indexOfChild(branch) !in 0 until hostIndex) return overlays
+        val start = owner.indexOfChild(map)
+        if (start < 0 || owner.childCount > 64) return overlays
+        for (i in start + 1 until owner.childCount) {
+            val child = owner.getChildAt(i)
+            if (child.visibility == View.VISIBLE && child !is android.view.SurfaceView)
+                overlays.add(child)
+        }
+        return overlays
+    }
+
+
 
     private fun cellIcon(cell: ViewGroup): Drawable? {
         val tabImgId = runCatching {
@@ -116,8 +152,11 @@ internal class AmapNavigationState(private val context: Context) : AppNavigation
         return runCatching {
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, w, h)
-            drawable.draw(canvas)
+            val original = drawable.copyBounds()
+            try {
+                drawable.setBounds(0, 0, w, h)
+                drawable.draw(canvas)
+            } finally { drawable.bounds = original }
             bitmap
         }.onFailure { XposedBridge.log("[OfflineGlass][Amap] icon bitmap: $it") }.getOrNull()
     }
@@ -141,40 +180,71 @@ internal class AmapNavigationState(private val context: Context) : AppNavigation
         return cellIcon(cell)?.let(::iconBitmap)
     }
 
-    private fun populate(source: ViewGroup): Boolean {
-        if (populated) return true
-        val nativeCells = cells(source)
-        if (nativeCells.isEmpty()) return false
-        var filled = 0
-        for (index in nativeCells.indices) {
-            if (index >= icons.size) break
-            val bitmap = cellIconBitmap(nativeCells[index])
-            if (bitmap != null) {
-                icons[index]?.takeUnless(Bitmap::isRecycled)?.recycle()
-                icons[index] = bitmap
-                filled++
-            }
-            labels[index] = cellLabel(nativeCells[index])
-                ?: arrayOf("首页", "附近", "消息", "打车", "我的").getOrNull(index)
+    private fun matches(row: List<ViewGroup>): Boolean =
+        populated && row.size == bound.size && row.indices.all { i ->
+            row[i] === bound[i] && (title(row[i])?.text?.toString()?.trim() ?: cellLabel(row[i])) == names[i]
         }
-        populated = filled == nativeCells.size && nativeCells.size in 2..7
-        if (populated) runCatching { if (source.alpha != 0f) source.alpha = 0f }
-        XposedBridge.log("[OfflineGlass][Amap] populated icons: $filled/${nativeCells.size}")
-        return populated
+
+    private fun sync(source: ViewGroup, host: io.github.offlineglass.hook.GlassHostLayout?) {
+        if (!source.isAttachedToWindow || !source.isShown || source.width <= 0) return
+        val parent = bound.firstOrNull()?.parent as? ViewGroup
+        if (parent != null && parent.childCount == bound.size && parent.isAttachedToWindow &&
+            (parent === source || parent.parent === source) && matches(bound) &&
+            bound.indices.all { i -> val cell = bound[i]
+                cell.parent === parent && cell.isShown && cell.width > 0 &&
+                    (i == 0 || bound[i-1].right <= cell.left) }) {
+            host?.updateAdapterSlotCount(bound.size, host.adapterSelectedIndex)
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (now < retryAt) return
+        val row = AmapAdapter.cells(source)
+        if (row.isEmpty()) return
+        if (matches(row)) {
+            host?.updateAdapterSlotCount(row.size, host.adapterSelectedIndex)
+            return
+        }
+        retryAt = now + 120L
+        if (retries < 5) {
+            retries++
+            source.postInvalidateDelayed(130L)
+        }
+        val nextNames = row.map { cellLabel(it)?.trim()?.takeIf(String::isNotEmpty) ?: return }
+        if (nextNames.distinct().size != row.size) return
+        val images = row.map { cellIconBitmap(it) ?: return }
+        val previous = names.getOrNull(host?.adapterSelectedIndex ?: 0)
+        bound = row
+        names = nextNames
+        icons.fill(null)
+        labels.fill(null)
+        row.indices.forEach { icons[it] = images[it]; labels[it] = names[it] }
+        populated = true
+        retries = 0
+        artworkVersion++
+        retryAt = 0L
+        AmapChrome.suppress(source)
+        source.alpha = 0f
+        val selected = nativeSelection() ?: names.indexOf(previous).coerceAtLeast(0)
+        host?.updateAdapterSlotCount(row.size, selected)
+        (host ?: source.rootView).postInvalidateOnAnimation()
+    }
+
+    private fun nativeSelection(): Int? = bound.indices.singleOrNull { i ->
+        val cell = bound[i]
+        cell.isSelected || cell.isActivated || title(cell)?.isSelected == true ||
+            (imageId != 0 && cell.findViewById<View>(imageId)?.isSelected == true)
+    }
+
+    override fun confirmCommittedSelection(source: ViewGroup?, slotCount: Int): Int? =
+        if (slotCount == bound.size) nativeSelection() else null
+
+    override fun onHostFrame(host: View) {
+        val bar = host as? io.github.offlineglass.hook.GlassHostLayout ?: return
+        bar.adapterNavigationSource?.let { sync(it, bar) }
     }
 
     override fun prepare(source: ViewGroup?, schedule: (Long, () -> Unit) -> Unit) {
-        if (populated || populateAttempted || source == null || source.width <= 0 || source.height <= 0) return
-        if (populate(source)) {
-            source.rootView.postInvalidateOnAnimation()
-            return
-        }
-        populateAttempted = true
-        source.postDelayed({
-            if (!populated && source.width > 0 && populate(source)) {
-                source.rootView.postInvalidateOnAnimation()
-            } else if (!populated) populateAttempted = false
-        }, 280L)
+        if (!populated && source != null) sync(source, null)
     }
 
     override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
@@ -182,17 +252,17 @@ internal class AmapNavigationState(private val context: Context) : AppNavigation
         with(frame) {
             val horizontalPadding = 4f * density
             val unselectedColor = if (darkGlass) 0xFFE6E6E6.toInt() else 0xFF5F6672.toInt()
-            val itemScale = iconScale * extraScale
+            val itemScale = if (glasmio) extraScale else iconScale * extraScale
             labelPaint.textSize = 11f * scaledDensity
             val fm = labelPaint.fontMetrics
             val labelHeight = fm.descent - fm.ascent
-            val viewport = 31.68f * density
+            val viewport = if (glasmio) glasmioIconPx else 31.68f * density
             val gap = 3f * density
             val groupTop = height / 2f - (viewport + gap + labelHeight) / 2f
             val iconCenterY = if (iconOnly) height / 2f else groupTop + viewport / 2f
             val labelBaseline = groupTop + viewport + gap - fm.ascent
             for ((visualIndex, index) in enabledIndices.withIndex()) {
-                val selected = index == selectedIndex
+                val selected = if (glasmio) hideSelectedForOptics else index == selectedIndex
                 val centerX = horizontalPadding + (visualIndex + 0.5f) * slotWidth
                 val bitmap = icons.getOrNull(index)?.takeUnless(Bitmap::isRecycled) ?: continue
                 val label = labels.getOrNull(index)
@@ -223,8 +293,8 @@ internal class AmapNavigationState(private val context: Context) : AppNavigation
 
     override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
         source ?: return false
-        val nativeCells = cells(source)
-        if (nativeCells.size != slotCount) return false
+        val nativeCells = AmapAdapter.cells(source)
+        if (nativeCells.size != slotCount || !matches(nativeCells)) return false
         val tab = nativeCells.getOrNull(index)?.takeIf { it.isAttachedToWindow } ?: return false
         return tab.performClick()
     }
@@ -268,10 +338,14 @@ internal class AmapNavigationState(private val context: Context) : AppNavigation
         aiChatRoot?.viewTreeObserver?.takeIf { it.isAlive }
             ?.removeOnGlobalLayoutListener(aiChatLayoutListener)
         aiChatRoot = null
-        icons.forEach { it?.takeUnless(Bitmap::isRecycled)?.recycle() }
+        mapContainer = null
+        overlays.clear()
+        // Submitted display lists may still reference the previous bitmaps.
         icons.fill(null)
         labels.fill(null)
         populated = false
-        populateAttempted = false
+        bound = emptyList()
+        names = emptyList()
+        retryAt = 0L
     }
 }

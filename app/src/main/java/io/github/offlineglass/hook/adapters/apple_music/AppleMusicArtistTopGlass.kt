@@ -123,26 +123,27 @@ internal class AppleMusicArtistTopGlass(
     fun refresh() {
         if (items.isEmpty()) return
         bottom.getLocationOnScreen(bar)
+        val barLeft = bar[0] + bottom.bottomBarReferenceLeftOffset
         val more = items[Role.MORE]
         val left = items[Role.BACK]
         if (more != null && left != null && bottom.width > 0 && bottom.isShown) {
             // Both right-side buttons use the More platter as their shared edge.
             more.view.getLocationOnScreen(point)
             val moreCenter = point[0] + more.view.width / 2
-            val rightOfScreen = moreCenter > bar[0] + bottom.width / 2
-            val rightDelta = if (rightOfScreen) bar[0] + bottom.width - (point[0] + more.view.width)
-                else bar[0] - point[0]
+            val rightOfScreen = moreCenter > barLeft + bottom.bottomBarReferenceWidth / 2
+            val rightDelta = if (rightOfScreen) barLeft + bottom.bottomBarReferenceWidth - (point[0] + more.view.width)
+                else barLeft - point[0]
             val rightOffset = rightDelta + more.appliedOffset
             more.move(rightOffset)
             items[Role.SHARE]?.move(rightOffset)
             left.view.getLocationOnScreen(point)
-            val leftDelta = if (rightOfScreen) bar[0] - point[0]
-                else bar[0] + bottom.width - (point[0] + left.view.width)
+            val leftDelta = if (rightOfScreen) barLeft - point[0]
+                else barLeft + bottom.bottomBarReferenceWidth - (point[0] + left.view.width)
             left.move(leftDelta + left.appliedOffset)
         } else if ((curator() || albumDetail()) && left != null && bottom.width > 0 && bottom.isShown) {
             left.view.getLocationOnScreen(point)
             val start = if (left.view.layoutDirection == View.LAYOUT_DIRECTION_RTL)
-                bar[0] + bottom.width - point[0] - left.view.width else bar[0] - point[0]
+                barLeft + bottom.bottomBarReferenceWidth - point[0] - left.view.width else barLeft - point[0]
             left.move(start + left.appliedOffset)
         }
         items.values.forEach(Button::refresh)
@@ -378,7 +379,7 @@ internal class AppleMusicArtistTopGlass(
 
         private fun refreshAmbient() {
             panelBounds()
-            ambient.refresh(face.takeIf { enabled }, bottom.isDarkGlass(),
+            ambient.refresh(face.takeIf { enabled && !bottom.config.glassmioEnabled }, bottom.isDarkGlass(),
                 if (exterior != null) pressScale else 1f, panel?.clipPath?.takeUnless { it.isEmpty })
         }
 

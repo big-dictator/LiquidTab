@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.reddit
 
+import io.github.offlineglass.rendering.snapshotRenderNode
 import android.app.Activity
 import android.graphics.Canvas
 import android.graphics.RenderNode
@@ -315,8 +316,6 @@ internal object RedditAdapter : TargetAdapter {
             proxy.visibility = View.INVISIBLE
         }
         private fun install(b: RedditSemantics.Binding): Boolean = runCatching {
-            val snapshot=android.graphics.HardwareRenderer::class.java.getDeclaredMethod("createHardwareBitmap",
-                RenderNode::class.java,Int::class.javaPrimitiveType,Int::class.javaPrimitiveType).apply { isAccessible=true }
             val nativeCanvasField = b.canvasField
             val wrapper = b.canvasType.getConstructor().newInstance()
             var normalizeFirstTranslation = false
@@ -387,7 +386,7 @@ internal object RedditAdapter : TargetAdapter {
                         recording=false;art.pending.endRecording()
                     }
                     return if (success) runCatching {
-                        snapshot.invoke(null,art.pending,rect.width(),rect.height()) as? android.graphics.Bitmap
+                        snapshotRenderNode(art.pending,rect.width(),rect.height())
                     }.getOrNull() else null
                     }
                     try {

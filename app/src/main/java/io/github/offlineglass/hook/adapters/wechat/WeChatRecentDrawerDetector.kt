@@ -25,25 +25,30 @@ internal class WeChatRecentDrawerDetector {
         }
         val now = android.os.SystemClock.uptimeMillis()
         if (lastMissRoot.get() === root && now < nextProbeAt) return 0f
-        val stack = ArrayDeque<Pair<View, Int>>()
-        stack += root to 0
-        var visited = 0
-        while (stack.isNotEmpty() && visited++ < 4096) {
-            val (view, depth) = stack.removeLast()
-            if (view.javaClass.name == "com.tencent.mm.plugin.taskbar.ui.TaskBarContainer") {
-                nextProbeAt = 0L
-                panel = WeakReference(view)
-                return visibleHeightFraction(view, root, visibleBounds)
-            }
-            if (view is ViewGroup && depth < 40) {
-                for (index in view.childCount - 1 downTo 0) {
-                    stack += view.getChildAt(index) to depth + 1
-                }
-            }
+        remaining = 4096
+        val found = findPanel(root, 0)
+        if (found != null) {
+            nextProbeAt = 0L
+            panel = WeakReference(found)
+            return visibleHeightFraction(found, root, visibleBounds)
         }
         if (lastMissRoot.get() !== root) lastMissRoot = WeakReference(root)
         nextProbeAt = now + 48L
         return 0f
+    }
+
+    private var remaining = 0
+
+    private fun findPanel(view: View, depth: Int): View? {
+        remaining--
+        if (view.javaClass.name == "com.tencent.mm.plugin.taskbar.ui.TaskBarContainer") return view
+        if (view is ViewGroup && depth < 40) {
+            for (index in 0 until view.childCount) {
+                if (remaining <= 0) break
+                findPanel(view.getChildAt(index), depth + 1)?.let { return it }
+            }
+        }
+        return null
     }
 
     companion object {

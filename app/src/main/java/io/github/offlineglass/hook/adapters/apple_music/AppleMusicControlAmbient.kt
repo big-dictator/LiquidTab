@@ -52,6 +52,10 @@ internal class AppleMusicControlAmbient(
     }
 
     fun refreshPanel(panel: GlassHostLayout, dark: Boolean, alpha: Float) {
+        if (panel.config.glassmioEnabled) {
+            setVisible(false, false)
+            return
+        }
         if (panel.clipPath.isEmpty) return
         val sx = panel.scaleX
         val sy = panel.scaleY

@@ -28,6 +28,7 @@ internal object XhsAdapter : TargetAdapter {
         XhsHomeFeedEdges.install(lpparam.classLoader, spec.packageName)
     }
     override fun acceptPushedConfig(config: GlassConfig): Boolean {
+        XhsGlassFace.commit(config.glasmioTransparency)
         XhsHomeFeedEdges.configChanged(config)
         return false
     }
@@ -52,7 +53,7 @@ internal object XhsAdapter : TargetAdapter {
     private var cachedSearch = false
     override fun barLayout(config: io.github.offlineglass.config.GlassConfig, width: Int,
         height: Int, density: Float, slots: Int): io.github.offlineglass.hook.adapters.AdapterBarLayout? {
-        val search = config.xhsTopBar && config.xhsDetachedSearch && XhsSearch.available
+        val search = config.xhsDetachedSearch && XhsSearch.available
         if (slots != 5 || height <= 0 || width <= height + 12f * density) return null
         if (!search && (!config.detachedPublish || config.hiddenMask and 4 != 0)) return null
         if (width == cachedBarWidth && height == cachedBarHeight && density == cachedBarDensity &&

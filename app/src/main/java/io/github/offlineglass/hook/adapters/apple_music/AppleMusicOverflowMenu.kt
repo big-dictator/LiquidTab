@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.apple_music
 
+import io.github.offlineglass.hook.glasmio.GlasmioMenuMotion
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -211,12 +212,12 @@ internal class AppleMusicOverflowMenu(private val bottom: GlassHostLayout) {
         glass.pivotX = glass.width.toFloat()
         glass.pivotY = 0f
         glass.alpha = 0f
-        glass.scaleX = 0.88f
-        glass.scaleY = 0.82f
+        glass.scaleX = if (GlasmioMenuMotion.enabled(glass.config)) .08f else 0.88f
+        glass.scaleY = if (GlasmioMenuMotion.enabled(glass.config)) .08f else 0.82f
         glass.restoreOpticalSceneForAdapter()
         glass.refreshOpticalWindowFocus()
         glass.animate().alpha(1f).scaleX(1f).scaleY(1f)
-            .setDuration(220L).setInterpolator(easing).setUpdateListener { refreshPanelFrame(glass) }
+            .setDuration(220L).setInterpolator(easing).also { GlasmioMenuMotion.applyTo(it, glass.config) }.setUpdateListener { refreshPanelFrame(glass) }
             .withEndAction { glass.animate().setUpdateListener(null) }.start()
         return true
     }
@@ -371,6 +372,7 @@ internal class AppleMusicOverflowMenu(private val bottom: GlassHostLayout) {
             override val allowsSystemBackgroundBlur = false
             override val outerRefractionScale = 1.6f
             override val managesHostSiblingOrder = true
+            override val menuCornerPercent get() = material.menuCornerPercent
             override fun normalizeConfig(config: GlassConfig) = material.apply(bottom.config)
             override fun pushedConfig() = material.apply(bottom.config)
             override fun createNavigationState(context: Context) = state
@@ -405,8 +407,9 @@ internal class AppleMusicOverflowMenu(private val bottom: GlassHostLayout) {
             glass.visibility = View.GONE
         } else {
             glass.animate().cancel()
-            glass.animate().alpha(0f).scaleX(0.88f).scaleY(0.82f)
-                .setDuration(150L).setInterpolator(easing).setUpdateListener { refreshPanelFrame(glass) }.withEndAction {
+            val morph = GlasmioMenuMotion.enabled(glass.config)
+            glass.animate().alpha(0f).scaleX(if (morph) .08f else .88f).scaleY(if (morph) .08f else .82f)
+                .setDuration(150L).setInterpolator(easing).also { GlasmioMenuMotion.applyTo(it, glass.config) }.setUpdateListener { refreshPanelFrame(glass) }.withEndAction {
                     if (menu == null) {
                         glass.animate().setUpdateListener(null)
                         showing = false

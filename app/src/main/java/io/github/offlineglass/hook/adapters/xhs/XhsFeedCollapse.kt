@@ -35,12 +35,17 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
     private var previousY = 0f
     private var vertical = false
     private var target = initialHost.config.feedScrollCollapse && taskId?.let(collapsedTasks::get) == true
-    private var progress = if (target) 1f else 0f
+    var progress = if (target) 1f else 0f
+        private set
     private var animation: ValueAnimator? = null
     private var compactTouch = false
     private var compactDownX = 0f
     private var compactDownY = 0f
     private val bounds = Rect()
+    private val rootLocation = IntArray(2)
+    private var downY = 0f
+    private var canScrollForwardAtDown = false
+    private var nextFeedLookup = 0L
     private var cachedBase: AdapterBarLayout? = null
     private var cachedLayout: AdapterBarLayout? = null
     private var cachedWidth = 0
@@ -65,7 +70,7 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
             pauseInput()
             page = selected
         }
-        if (selected in 0..1 && view.hasWindowFocus() && view.isShown && XhsSidebar.progress(view) == 0f &&
+        if ((selected in 0..1 || bar.isGlasmioNavigation && selected in 3..4) && view.hasWindowFocus() && view.isShown && XhsSidebar.progress(view) == 0f &&
             view.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) != true) {
             if (owners[bar.rootView]?.get() !== this) owners[bar.rootView] = WeakReference(this)
         } else pauseInput()
@@ -74,8 +79,9 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
     fun layout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? {
         if (progress <= 0f || width <= height || height <= 0) return base
         val bar = host ?: return base
+        if (bar.isGlasmioNavigation) return base
         val metrics = bar.resources.displayMetrics
-        val labelWidth = renderer.compactLabelWidth(metrics.scaledDensity, bar.config.managerEnglishNavigationLabels)
+        val labelWidth = renderer.compactLabelWidth(metrics.scaledDensity, bar.config.localizeNavigationLabels)
         val compactWidth = TextNavigationStyle.compactCapsuleWidth(
             labelWidth, height, base?.mainHeight ?: height.toFloat(), metrics.density,
         )
@@ -107,6 +113,8 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
             EdgeNavigationCollapse.selectedWidth(layout, innerWidth / width, inset)
     }
 
+    fun expand() = move(false)
+
     private fun move(collapsed: Boolean) {
         val bar = host ?: return
         if (target == collapsed) return
@@ -118,7 +126,7 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
         animation = EdgeNavigationCollapse.animatePanels(progress, if (collapsed) 1f else 0f) { next ->
             if (progress != next) {
                 progress = next
-                bar.refreshAnimatedBarGeometry()
+                bar.refreshAnimatedBarGeometry(progress)
             }
         }.also { it.start() }
     }
@@ -129,18 +137,25 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
             MotionEvent.ACTION_DOWN -> {
                 feed = null
                 vertical = false
-                trackingGesture = !bar.getGlobalVisibleRect(bounds) || event.rawY < bounds.top
+                val root = bar.rootView
+                root.getLocationOnScreen(rootLocation)
+                downX = event.rawX - rootLocation[0]
+                downY = event.rawY - rootLocation[1]
+                trackingGesture = !bar.getGlobalVisibleRect(bounds) || downY < bounds.top
                 if (!trackingGesture) return
-                downX = event.rawX
-                directionOrigin = event.rawY
-                previousY = event.rawY
+                directionOrigin = downY
+                previousY = downY
+                feed = findFeed(root, downX.toInt(), downY.toInt(), bounds)
+                canScrollForwardAtDown = feed?.canScrollVertically(1) == true
+                nextFeedLookup = event.eventTime + 48L
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!trackingGesture) return
                 val slop = touchSlop
-                val y = event.rawY
+                val y = event.rawY - rootLocation[1]
                 val dy = y - directionOrigin
-                if (!vertical && abs(event.rawX - downX) > slop && abs(event.rawX - downX) > abs(dy)) {
+                val dx = abs(event.rawX - rootLocation[0] - downX)
+                if (!vertical && dx > slop && dx > abs(dy)) {
                     trackingGesture = false
                     return
                 }
@@ -149,17 +164,16 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
                 }
                 previousY = y
                 if (abs(y - directionOrigin) < slop * 2) return
-                if (!vertical) {
-                    feed = findFeed(bar.rootView, downX.toInt(), directionOrigin.toInt())
-                    vertical = true
+                vertical = true
+                if (feed?.let { it.isAttachedToWindow && it.isShown } != true) {
+                    if (event.eventTime < nextFeedLookup) return
+                    nextFeedLookup = event.eventTime + 48L
+                    feed = findFeed(bar.rootView, downX.toInt(), y.toInt(), bounds)
+                    canScrollForwardAtDown = feed?.canScrollVertically(1) == true
                 }
-                val source = feed?.takeIf { it.isAttachedToWindow && it.isShown }
-                if (source == null) {
-                    trackingGesture = false
-                    return
-                }
+                val source = feed ?: return
                 if (y > directionOrigin) move(false)
-                else if (!target && source.canScrollVertically(1)) move(true)
+                else if (!target && (canScrollForwardAtDown || source.canScrollVertically(1))) move(true)
                 directionOrigin = y
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -167,24 +181,6 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
                 feed = null
             }
         }
-    }
-
-    private fun findFeed(root: View, x: Int, y: Int): View? {
-        val queue = ArrayDeque<View>()
-        queue.add(root)
-        repeat(160) {
-            val view = queue.removeFirstOrNull() ?: return null
-            if (!view.isShown || view is AdapterOwnedOverlay || view is GlassHostLayout ||
-                !view.getGlobalVisibleRect(bounds) || !bounds.contains(x, y)) return@repeat
-            if (XhsTopBinding.isRecycler(view)) {
-                if (view.height >= root.height / 3 && view.width >= root.width / 2 &&
-                    (view.canScrollVertically(1) || view.canScrollVertically(-1))) return view
-                // A horizontal pager may itself use RecyclerView and contain a vertical feed.
-                if (!view.canScrollHorizontally(1) && !view.canScrollHorizontally(-1)) return@repeat
-            }
-            if (view is ViewGroup) for (index in view.childCount - 1 downTo 0) queue.add(view.getChildAt(index))
-        }
-        return null
     }
 
     fun intercept(view: View, event: MotionEvent): Boolean? {
@@ -229,7 +225,7 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
         val settled = if (target) 1f else 0f
         if (progress != settled) {
             progress = settled
-            oldHost?.refreshAnimatedBarGeometry()
+            oldHost?.refreshAnimatedBarGeometry(progress)
         }
     }
 
@@ -239,6 +235,24 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
         private val collapsedTasks = object : LinkedHashMap<Int, Boolean>(16, .75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Boolean>?): Boolean = size > 16
         }
+        fun findFeed(root: View, x: Int, y: Int, bounds: Rect): View? {
+            val queue = ArrayDeque<View>()
+            queue.add(root)
+            repeat(160) {
+                val view = queue.removeFirstOrNull() ?: return null
+                if (!view.isShown || view is GlassHostLayout || view is AdapterOwnedOverlay ||
+                    !view.getGlobalVisibleRect(bounds) || !bounds.contains(x, y)) return@repeat
+                if (XhsTopBinding.isRecycler(view) || view is android.widget.ScrollView ||
+                    view is android.widget.AbsListView || view is ViewGroup && view.isNestedScrollingEnabled) {
+                    if (view.width >= root.width / 2 && view.height >= root.height / 3 &&
+                        (view.canScrollVertically(1) || view.canScrollVertically(-1))) return view
+                }
+                if (view is ViewGroup) for (i in view.childCount - 1 downTo 0) queue.add(view.getChildAt(i))
+            }
+            return null
+        }
+
+
         private val homeIndices = (0..4).toList()
         private val owners = WeakHashMap<View, WeakReference<XhsFeedCollapse>>()
 
@@ -247,8 +261,8 @@ internal class XhsFeedCollapse(private val renderer: XhsNavigationRenderer, init
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val activity = param.thisObject as? Activity ?: return
                     val root = activity.window?.peekDecorView() ?: return
-                    val owner = owners[root]?.get() ?: return
-                    (param.args.firstOrNull() as? MotionEvent)?.let(owner::observe)
+                    val event = param.args.firstOrNull() as? MotionEvent ?: return
+                    owners[root]?.get()?.observe(event)
                 }
             })
         }

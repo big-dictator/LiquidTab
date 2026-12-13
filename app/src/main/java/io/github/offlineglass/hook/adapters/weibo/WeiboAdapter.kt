@@ -18,12 +18,13 @@ internal object WeiboAdapter : TargetAdapter {
     @Volatile internal var currentTab = 0
     @Volatile internal var lastNonVideoTab = 0
     override val key = "weibo"
-    override val allowRenderNodeRefresh = true
-    override val forceCompositorFrames = true
+    override val glasmioTabLabels get() = targetSpec.entryLabels
+    override val allowRenderNodeRefresh = false
+    override val forceCompositorFrames get() = WeiboAdapter.currentTab == 1
     override val usesContentDarkMode = true
     override val disablePlatformForceDark = true
     override fun glassSurfaceFillBlendMode(dark: Boolean) = weiboGlassFillBlendMode(dark)
-    override val liveBackdropFramePump = true
+    override val liveBackdropFramePump get() = WeiboAdapter.currentTab == 1
     override val refreshOpticsOnBarShow = true
     override val releaseOutlineClipping = true
     override fun hiddenBarTranslationPx(hostHeight: Int, density: Float) =
@@ -34,6 +35,8 @@ internal object WeiboAdapter : TargetAdapter {
         activity.javaClass.name in MAIN_ACTIVITIES
     override val backPeekDurationMs = 1_500L
     override val ownsNavigationDrawing = true
+    override val ownsNavigationTap = true
+    override val commitSelectionAfterTap = true
     override fun createNavigationState(context: Context): AppNavigationState = WeiboNavigationState(context)
     override fun suppressNativeBottomChromeOnRebind(navigation: ViewGroup) =
         suppressNativeBottomChrome(navigation)

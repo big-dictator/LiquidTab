@@ -42,6 +42,7 @@ internal object XhsTopMaterial {
         )
         if (slots > 1 && !panel && onSelect != null) {
             return TopBarChannelHost.create(context, config, material, slots, state, selected, onSelect).apply {
+                xhsChannelGlass = true
                 contentDescription = "小红书顶栏液态玻璃"
             }
         }
@@ -56,6 +57,7 @@ internal object XhsTopMaterial {
             override val skipBackdropStableDelay = true
             override val allowsSystemBackgroundBlur = false
             override fun createNavigationState(context: Context) = state
+            override val menuCornerPercent get() = material.menuCornerPercent
             override fun normalizeConfig(config: GlassConfig) = material.apply(config)
             override val indicatorInteractionPolicy get() = material.indicatorInteractionPolicy
         }

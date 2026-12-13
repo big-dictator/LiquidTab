@@ -72,7 +72,7 @@ internal object XhsHomeFeedEdges {
         private val fullSpan = params.getMethod("isFullSpan")
         private var enabled = wantsEdges(config)
 
-        private fun wantsEdges(config: GlassConfig?) = config?.let { it.enabled && it.xhsEdgeToEdgeFeed } == true
+        private fun wantsEdges(config: GlassConfig?) = config?.enabled == true
 
         fun applyConfig(config: GlassConfig) {
             val wanted = wantsEdges(config)

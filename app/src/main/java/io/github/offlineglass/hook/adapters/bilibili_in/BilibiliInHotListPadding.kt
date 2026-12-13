@@ -250,7 +250,7 @@ internal object BilibiliInHotListPadding {
     private fun clearanceDp(view: View): Float {
         val activity = activity(view.context) ?: return 0f
         val config = HookConfigReader.read(activity, activity.packageName)
-        if (!config.enabled || !config.bilibiliTopBar) return 0f
+        if (!config.enabled) return 0f
         val insets = view.rootWindowInsets?.getInsets(
             WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.captionBar(),
         ) ?: return 0f

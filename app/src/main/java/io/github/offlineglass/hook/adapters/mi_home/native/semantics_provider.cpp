@@ -12,6 +12,7 @@ using namespace home_semantics;
 static uintptr_t rust,engine;static unsigned matches,engine_matches;static bool ready,enabled;
 static Model model;
 static Snapshot bindings{};
+static uint64_t binding_revision;
 static pthread_mutex_t model_mutex=PTHREAD_MUTEX_INITIALIZER,binding_mutex=PTHREAD_MUTEX_INITIALIZER;
 static void* owner_platform;
 static bool external_requested,reported_error;
@@ -31,7 +32,8 @@ extern "C" __attribute__((visibility("hidden"))) void mi_home_observe_semantics(
  if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||window!=0)return;
  pthread_mutex_lock(&model_mutex);Snapshot next{};bool published=false;
  if(model.update(bytes,length,strings,count,next)){
-  pthread_mutex_lock(&binding_mutex);bool first=bindings.epoch==0;bindings=next;pthread_mutex_unlock(&binding_mutex);
+  pthread_mutex_lock(&binding_mutex);bool first=bindings.epoch==0;bindings=next;
+  __atomic_add_fetch(&binding_revision,1,__ATOMIC_RELEASE);pthread_mutex_unlock(&binding_mutex);
   published=true;
   if(first)__android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeSemantic","verified native launcher graph: folders=%u viewport=%.0fx%.0f",next.count,next.viewport[0],next.viewport[1]);
  }else if(!reported_error){reported_error=true;__android_log_print(ANDROID_LOG_WARN,"LiquidTabHomeSemantic","native semantic contract rejected: %s",model.error());}
@@ -47,6 +49,17 @@ extern "C" __attribute__((visibility("default"))) void mi_home_set_binding_obser
 extern "C" __attribute__((visibility("default"))) int mi_home_copy_semantic_bindings(Snapshot* out){
  if(!out||!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return 0;
  pthread_mutex_lock(&binding_mutex);*out=bindings;pthread_mutex_unlock(&binding_mutex);return out->epoch!=0;
+}
+extern "C" __attribute__((visibility("default"))) int mi_home_refresh_semantic_snapshot(Snapshot* out,uint64_t* seen){
+ if(!out||!seen||!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return 0;
+ const auto revision=__atomic_load_n(&binding_revision,__ATOMIC_ACQUIRE);
+ if(!revision)return 0;
+ if(revision==*seen)return 1;
+ pthread_mutex_lock(&binding_mutex);
+ *out=bindings;
+ *seen=__atomic_load_n(&binding_revision,__ATOMIC_RELAXED);
+ pthread_mutex_unlock(&binding_mutex);
+ return 1;
 }
 static int find_modules(dl_phdr_info* info,size_t,void*){
  if(info->dlpi_name&&strstr(info->dlpi_name,"/libapp_launcher.so")){rust=info->dlpi_addr;++matches;}
@@ -107,7 +120,7 @@ extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_owned_semant
  return __atomic_load_n(reinterpret_cast<const uint32_t*>(site),__ATOMIC_ACQUIRE)==branch?relay:0;
 }
 #endif
-extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){return (__atomic_load_n(&bindings.epoch,__ATOMIC_ACQUIRE)<<8)|(ready?1:0)|(__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)?2:0);}
+extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){return (__atomic_load_n(&binding_revision,__ATOMIC_ACQUIRE)<<8)|(ready?1:0)|(__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)?2:0);}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_metrics(){return reinterpret_cast<uintptr_t>(&bindings);}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_set_enabled(int value){
  if(!ready)return 0;

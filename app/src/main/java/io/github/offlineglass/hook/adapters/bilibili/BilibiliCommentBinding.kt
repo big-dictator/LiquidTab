@@ -7,8 +7,9 @@ import io.github.offlineglass.hook.compat.XposedBridge
 
 /** All domestic Compose-comment fixes consume this one verified native call graph. */
 internal object BilibiliCommentBinding {
-    data class Binding(val input: Method, val colors: Method, val capsule: Method, val emoji: Method, val list: Method)
+    data class Binding(val input: Method, val colors: Method, val capsule: Method, val emoji: Method, val list: Method, val lazyColumn: Method)
     var current: Binding? = null; private set
+    var viewport: Class<*>? = null; private set
     private var prepared = false
     fun prepare(context: Context, loader: ClassLoader) {
         if (prepared) return
@@ -29,7 +30,7 @@ internal object BilibiliCommentBinding {
                     isAccessible = true
                 }
             }
-            val binding = Binding(resolve(ref.input()), resolve(ref.colors()), resolve(ref.capsule()), resolve(ref.emoji()), resolve(ref.list()))
+            val binding = Binding(resolve(ref.input()), resolve(ref.colors()), resolve(ref.capsule()), resolve(ref.emoji()), resolve(ref.list()), resolve(ref.lazyColumn()))
             check(Modifier.isStatic(binding.input.modifiers) && Modifier.isStatic(binding.capsule.modifiers) && Modifier.isStatic(binding.emoji.modifiers))
             val keys = binding.colors.parameterTypes.single()
             check(keys.isEnum && setOf("SECTION_BACKGROUND", "INPUT_BAR_BACKGROUND", "CARD_DIVIDER", "SORT", "PAGE_BACKGROUND")
@@ -39,6 +40,17 @@ internal object BilibiliCommentBinding {
             XposedBridge.framework().deoptimize(binding.input)
             XposedBridge.framework().deoptimize(binding.list)
             current = binding
+            runCatching {
+                val measure = resolve(requireNotNull(ref.viewportMeasure()) {
+                    "Theseus comment viewport candidates=${ref.viewportCount()}"
+                })
+                val host = measure.declaringClass
+                check(android.widget.FrameLayout::class.java.isAssignableFrom(host) &&
+                    measure.parameterCount == 0 && measure.returnType == Void.TYPE && !Modifier.isStatic(measure.modifiers))
+                host.getDeclaredMethod("onLayout", java.lang.Boolean.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE, Integer.TYPE)
+                XposedBridge.framework().deoptimize(measure)
+                viewport = host
+            }.onFailure { XposedBridge.log("[LiquidTab/BilibiliCommentBinding] native clip retained: $it") }
             XposedBridge.log("[LiquidTab/BilibiliCommentBinding] verified input, color, buttons and list call graph")
             context.getExternalFilesDir(null)?.resolve("liquidtab-comment-binding.txt")?.writeText(binding.toString())
         }.onFailure {

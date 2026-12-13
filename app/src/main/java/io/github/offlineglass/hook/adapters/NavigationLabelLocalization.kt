@@ -1,6 +1,7 @@
 package io.github.offlineglass.hook.adapters
 
 import android.graphics.Paint
+import io.github.offlineglass.config.ManagerLanguage
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -37,7 +38,7 @@ internal object NavigationLabelLocalization {
         "cainiao" to mapOf("首页" to "Home", "发现" to "Discover", "购物券" to "Coupons", "消息" to "Messages", "我的" to "Profile"),
         "jd" to mapOf("首页" to "Home", "逛" to "Discover", "消息" to "Messages", "购物车" to "Cart", "我的" to "Account"),
         "youtube" to mapOf(
-            "首页" to "Home", "Shorts" to "Shorts", "发布" to "Create",
+            "首页" to "Home", "Shorts" to "Shorts", "发布" to "Create", "创建" to "Create",
             "订阅" to "Subscriptions", "订阅内容" to "Subscriptions",
             "通知" to "Notifications", "我" to "You", "你" to "You",
             // YouTube's reconstructed home filter row.
@@ -62,8 +63,76 @@ internal object NavigationLabelLocalization {
         "chatgpt" to mapOf("新聊天" to "New chat", "历史记录" to "History", "项目" to "Projects", "设置" to "Settings"),
     )
 
-    fun toEnglish(targetKey: String, label: String): String =
-        labels[targetKey]?.get(label.trim()) ?: label
+    // All hosts in a target process share the module's language preference.
+    @Volatile var language = ManagerLanguage.CHINESE
+
+    private data class Caption(val pt: String, val ru: String, val de: String, val fr: String)
+
+    private val captions = mapOf(
+        "Home" to Caption("Início", "Главная", "Start", "Accueil"),
+        "Feed" to Caption("Feed", "Лента", "Feed", "Fil"),
+        "Mall" to Caption("Loja", "Магазин", "Shop", "Boutique"),
+        "Profile" to Caption("Perfil", "Профиль", "Profil", "Profil"),
+        "Following" to Caption("Seguindo", "Подписки", "Gefolgt", "Abonnements"),
+        "Inbox" to Caption("Entrada", "Входящие", "Postfach", "Réception"),
+        "Smart" to Caption("Inteligente", "Автоматика", "Smart", "Intelligent"),
+        "Products" to Caption("Produtos", "Товары", "Produkte", "Produits"),
+        "Shop" to Caption("Loja", "Магазин", "Shop", "Boutique"),
+        "Health" to Caption("Saúde", "Здоровье", "Gesundheit", "Santé"),
+        "Workout" to Caption("Treino", "Тренировка", "Training", "Sport"),
+        "Devices" to Caption("Dispositivos", "Устройства", "Geräte", "Appareils"),
+        "Search" to Caption("Buscar", "Поиск", "Suche", "Recherche"),
+        "Notes" to Caption("Notas", "Заметки", "Notizen", "Notes"),
+        "Account" to Caption("Conta", "Аккаунт", "Konto", "Compte"),
+        "Videos" to Caption("Vídeos", "Видео", "Videos", "Vidéos"),
+        "Video" to Caption("Vídeo", "Видео", "Video", "Vidéo"),
+        "Discover" to Caption("Descobrir", "Обзор", "Entdecken", "Découvrir"),
+        "Starlight" to Caption("Estrelas", "Звёзды", "Sterne", "Étoiles"),
+        "My Music" to Caption("Minhas músicas", "Моя музыка", "Meine Musik", "Ma musique"),
+        "Your Library" to Caption("Biblioteca", "Медиатека", "Bibliothek", "Bibliothèque"),
+        "Create" to Caption("Criar", "Создать", "Erstellen", "Créer"),
+        "Post" to Caption("Publicar", "Создать", "Posten", "Publier"),
+        "Messages" to Caption("Mensagens", "Сообщения", "Nachrichten", "Messages"),
+        "Cart" to Caption("Carrinho", "Корзина", "Warenkorb", "Panier"),
+        "Explore" to Caption("Explorar", "Обзор", "Entdecken", "Explorer"),
+        "Ride" to Caption("Corrida", "Такси", "Fahrt", "Trajet"),
+        "For You" to Caption("Para você", "Для вас", "Für dich", "Pour toi"),
+        "Friends" to Caption("Amigos", "Друзья", "Freunde", "Amis"),
+        "Nearby" to Caption("Por perto", "Рядом", "In der Nähe", "À proximité"),
+        "Gaming" to Caption("Jogos", "Игры", "Spiele", "Jeux"),
+        "Music" to Caption("Música", "Музыка", "Musik", "Musique"),
+        "Coupons" to Caption("Cupons", "Купоны", "Gutscheine", "Coupons"),
+        "Subscriptions" to Caption("Inscrições", "Подписки", "Abos", "Abonnements"),
+        "Notifications" to Caption("Notificações", "Уведомления", "Mitteilungen", "Notifications"),
+        "You" to Caption("Você", "Вы", "Mein YouTube", "Vous"),
+        "All" to Caption("Tudo", "Все", "Alle", "Tout"),
+        "Podcasts" to Caption("Podcasts", "Подкасты", "Podcasts", "Podcasts"),
+        "Live" to Caption("Ao vivo", "Эфир", "Live", "En direct"),
+        "Me" to Caption("Eu", "Я", "Ich", "Moi"),
+        "Chats" to Caption("Conversas", "Чаты", "Chats", "Discussions"),
+        "Contacts" to Caption("Contatos", "Контакты", "Kontakte", "Contacts"),
+        "Exercise" to Caption("Exercício", "Тренировка", "Training", "Exercice"),
+        "Lists" to Caption("Listas", "Списки", "Listen", "Listes"),
+        "Bookmarks" to Caption("Salvos", "Закладки", "Lesezeichen", "Signets"),
+        "New chat" to Caption("Novo chat", "Новый чат", "Neuer Chat", "Nouveau chat"),
+        "History" to Caption("Histórico", "История", "Verlauf", "Historique"),
+        "Projects" to Caption("Projetos", "Проекты", "Projekte", "Projets"),
+        "Settings" to Caption("Ajustes", "Настройки", "Einstellungen", "Réglages"),
+    )
+
+    fun localize(targetKey: String, label: String): String {
+        val source = label.trim()
+        val target = labels[targetKey]
+        val english = target?.get(source) ?: source.takeIf { target?.containsValue(it) == true } ?: return label
+        val caption = captions[english] ?: return target?.get(source) ?: label
+        return when (language) {
+            ManagerLanguage.PORTUGUESE -> caption.pt
+            ManagerLanguage.RUSSIAN -> caption.ru
+            ManagerLanguage.GERMAN -> caption.de
+            ManagerLanguage.FRENCH -> caption.fr
+            else -> english
+        }
+    }
 
     data class SnapshotLabel(val view: TextView, val text: String)
 
@@ -84,7 +153,7 @@ internal object NavigationLabelLocalization {
         return views.distinct().mapNotNull { view ->
             if (view.width <= 0 || view.height <= 0) return@mapNotNull null
             val native = view.text?.toString()?.trim().orEmpty()
-            val english = toEnglish(targetKey, native)
+            val english = localize(targetKey, native)
             if (native.isEmpty() || native == english) null else SnapshotLabel(view, english)
         }
     }

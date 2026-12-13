@@ -31,7 +31,9 @@
         <item>com.zhihu.android</item>
         <item>com.openai.chatgpt</item>
         <item>com.instagram.android</item>
+        <item>com.facebook.katana</item>
         <item>com.reddit.frontpage</item>
         <item>com.quora.android</item>
+        <item>org.telegram.messenger</item>
     </array>
 </resources>

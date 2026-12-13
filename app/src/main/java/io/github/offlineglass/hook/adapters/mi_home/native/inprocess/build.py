@@ -6,7 +6,8 @@ sys.path.insert(0,str(I));from engine_consumers import rewrite_engine_literals,v
 root=Path.cwd().resolve()
 out=root/'app/build/home-inprocess';out.mkdir(parents=True,exist_ok=True)
 assets=root/'app/src/main/assets/mi_home_inprocess';assets.mkdir(parents=True,exist_ok=True)
-tool=Path('D:/CodexAndroidBuild/sdk/ndk/android-ndk-r30/toolchains/llvm/prebuilt/windows-x86_64/bin')
+import os
+tool=Path(os.environ['ANDROID_NDK_HOME'])/'toolchains/llvm/prebuilt/windows-x86_64/bin'
 # Generated descriptors carry semantic owners and verified code/field/call
 # relationships. Numeric baseline PCs stay in this offline rewrite evidence.
 mapping={int(k):v for k,v in json.loads((I/'engine_rewrite_evidence.json').read_text()).items()}
@@ -27,7 +28,12 @@ def rewrite_header(s):
  return s
 for folder in [P,N]:
  for header in folder.glob('*.h'):
+  if header.name=='kyant_shader_folder_scene.generated.h':continue
   (out/header.name).write_text(rewrite_header(header.read_text()))
+# Build the active shader into this build's generated includes. Its runtime
+# stage and uniform offsets must come from the same GLSL as the bridge.
+subprocess.run([sys.executable,str(N/'compile_desktop_shader.py'),'--output',str(out/'shader'),
+                '--header',str(out/'kyant_shader_folder_scene.generated.h')],check=True)
 xz_objects=[]
 for name in ['xz_crc32','xz_crc64','xz_dec_lzma2','xz_dec_stream']:
  obj=out/(name+'.o')
@@ -43,12 +49,13 @@ jobs=[
  ('libliquidtab_home_shell_bootstrap_v3.so',P/'shell_bootstrap_v3.cpp',P/'shell_bootstrap_v2.S'),
  ('libliquidtab_home_material_roles_v59.so',P/'material_roles_v59.cpp',P/'material_roles_v59.S'),
  ('libliquidtab_home_kyant_v163.so',P/'kyant_bridge_v163.cpp',P/'kyant_hook_v163.S'),
- ('libliquidtab_home_runtime.so',I/'home_runtime.cpp',None)]
+ ('libliquidtab_home_runtime.so',I/'home_runtime.cpp',I/'widget_startup.S')]
 # Include the actual payload/assembly and builder, not only entry headers.
 # Payload-only fixes must always produce a distinct runtime generation.
 generation_files={p for p in I.rglob('*')if p.is_file()and p.suffix in {'.h','.cpp','.c','.json','.py'}}
 generation_files|={p for folder in [P,N]for p in folder.iterdir()if p.is_file()and p.suffix in {'.h','.inc'}}
 generation_files|={p for _,source,assembly in jobs for p in [source,assembly]if p is not None}
+generation_files|={N/'compile_desktop_shader.py',P/'kyant_folder_scene.frag'}
 generation=hashlib.sha256(b''.join(p.relative_to(N).as_posix().encode()+b'\0'+p.read_bytes()for p in sorted(generation_files))).hexdigest()[:16]
 (out/'runtime_generation.generated.h').write_text('#define HOME_RUNTIME_GENERATION "'+generation+'"\n')
 
@@ -102,7 +109,7 @@ extern "C" __attribute__((visibility("default"))) uint64_t mi_home_refresh_owned
    s=s.replace('#include "owned_menu_config.generated.h"','')
    begin=s.index(' auto setter=interaction_owner?');end=s.index('\n\n const uintptr_t old_offsets',begin)
    s=s[:begin]+''' auto storage=interaction_owner?reinterpret_cast<void(*)(uint64_t**,uint64_t**)>(dlsym(interaction_owner,"mi_home_owned_menu_storage")):nullptr;
- if(!storage)return;storage(&owned_menu_bits,&owned_menu_valid);if(!owned_menu_bits||!owned_menu_valid)return;'''+s[end:]
+ if(storage&&refresh_interactions)storage(&owned_menu_bits,&owned_menu_valid);'''+s[end:]
   assert not re.search(r'"/data/local/tmp/liquidtab-home-probe/lib[^"/]+\.so"',s)
  generated=out/(name+'.cpp');generated.write_text(s)
  cmd=[str(tool/'aarch64-linux-android35-clang++.cmd'),'-shared','-fPIC','-O2','-std=c++17','-DXZ_USE_CRC64','-DLIQUIDTAB_LSP_INPROCESS','-static-libstdc++','-Wl,--exclude-libs,ALL','-Wl,--no-undefined','-Wl,-z,max-page-size=16384','-I'+str(out),'-I'+str(N),'-I'+str(P),'-I'+str(I),str(generated)]
@@ -123,7 +130,7 @@ extern "C" int mi_home_engine_compare(const void*,const void*,size_t);
 #define home_checked_memcmp mi_home_engine_compare
 '''+guard+
    '\nextern "C" void mi_home_core_guard_prepare(){prepare();}\n')
-  cmd+= [str(guard_output),str(P/'cold_code_guard.S')]+xz_objects+['-lbinder_ndk']
+  cmd+= [str(guard_output),str(P/'cold_code_guard.S')]+xz_objects+['-lbinder_ndk','-landroid']
  if assembly:cmd.append(str(assembly))
  cmd+=['-llog','-ldl','-o',str(out/name)]
  result=subprocess.run(cmd,capture_output=True,text=True)

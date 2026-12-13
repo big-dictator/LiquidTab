@@ -1,12 +1,12 @@
 package io.github.offlineglass.hook.adapters.wechat
 
+import io.github.offlineglass.rendering.snapshotRenderNode
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.HardwareRenderer
 import android.graphics.Paint
 import android.graphics.RenderNode
 import android.os.SystemClock
@@ -99,8 +99,6 @@ internal class WeChatFirstVisitPreview(value: GlassHostLayout) : FirstVisitPrese
         if (name == "login_weixin_username") changeAccount()
     }
     private val renderNode = runCatching { View::class.java.getDeclaredMethod("updateDisplayListIfDirty").apply { isAccessible = true } }.getOrNull()
-    private val snapshot = runCatching { HardwareRenderer::class.java.getDeclaredMethod("createHardwareBitmap",
-        RenderNode::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).apply { isAccessible = true } }.getOrNull()
 
     init {
         diagnostics.state(Stage.STARTING)
@@ -242,7 +240,7 @@ internal class WeChatFirstVisitPreview(value: GlassHostLayout) : FirstVisitPrese
         val cfg = h.resources.configuration
         val identity = WeChatPreviewIdentity.of(accountHash,context.applicationInfo.sourceDir,b.parent.width,b.parent.height,
             b.parent.paddingLeft,b.parent.paddingTop,b.parent.paddingRight,b.parent.paddingBottom,
-            cfg.uiMode,cfg.densityDpi,cfg.fontScale.toRawBits(),cfg.locales.toLanguageTags(),h.config.managerEnglishNavigationLabels)
+            cfg.uiMode,cfg.densityDpi,cfg.fontScale.toRawBits(),cfg.locales.toLanguageTags(),h.config.localizeNavigationLabels)
         // Hash configuration changes, not every optical frame. Page-specific
         // background shades must not invalidate the other three page slots.
         val newKey = if(identity==layoutIdentity) key else digest(identity)
@@ -311,7 +309,7 @@ internal class WeChatFirstVisitPreview(value: GlassHostLayout) : FirstVisitPrese
                 canvas.drawColor(pageBaseColor)
                 canvas.translate(-b.parent.left.toFloat(),-b.parent.top.toFloat())
                 canvas.drawRenderNode(native); recording.endRecording()
-                snapshot?.invoke(null, recording, width, height) as? Bitmap
+                snapshotRenderNode(recording, width, height)
             } finally { recording.discardDisplayList() }
         }.getOrNull() ?: run { diagnostics.mark(Stage.SNAPSHOT_UNAVAILABLE);return }
         diagnostics.mark(Stage.SNAPSHOT_READY)

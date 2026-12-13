@@ -33,6 +33,8 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     }
 
     private val renderer = DouyinNavigationRenderer(context)
+    override fun glasmioArtworkNormal(index: Int, dark: Boolean) = renderer.normalTint(index, dark)
+    override fun glasmioArtworkAccent(index: Int, dark: Boolean) = renderer.selectedTint(index, dark)
     private val pageController = DouyinPageController(context)
     private val videoSampler = DouyinVideoSampler(context, pageController::logDiagnostic)
     private var outerRecordedVideoEpoch = Int.MIN_VALUE
@@ -40,27 +42,10 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     private var outerRecordedWidth = 0
     private var outerRecordedHeight = 0
     private var outerRecordedSamplingBlocked = false
-    private var messageInputId = 0
-    private var messageInputRef = java.lang.ref.WeakReference<View>(null)
     private var chromeRoot = java.lang.ref.WeakReference<View>(null)
-    private val messageInputRect = android.graphics.Rect()
-    private fun messageComposerVisible(root: View?): Boolean {
-        root ?: return false
-        if (messageInputId == 0) {
-            messageInputId = root.resources.getIdentifier("msg_et", "id", "com.ss.android.ugc.aweme")
-        }
-        if (messageInputId == 0) return false
-        var input = messageInputRef.get()
-        if (input == null || !input.isAttachedToWindow || input.rootView !== root) {
-            input = root.findViewById<View>(messageInputId)
-            messageInputRef = java.lang.ref.WeakReference(input)
-        }
-        return input != null && input.isShown && input.alpha > 0.01f &&
-            input.getGlobalVisibleRect(messageInputRect) && !messageInputRect.isEmpty
-    }
     override val blocksBackdropSampling: Boolean get() = pageController.shopPageActive
     override fun pauseBackdropWork(host: View): Boolean =
-        (pageController.profilePageActive() || pageController.messageComposerVisible() ||
+        (pageController.profilePageActive() || pageController.messageComposerVisible(host.rootView) ||
             DouyinSidebarPages.isVisible(host.rootView)) &&
             (!host.isShown || host.alpha <= 0.001f)
 
@@ -91,7 +76,7 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
         videoSampler.request(host, pageAllowed, blocksBackdropSampling || pageController.grouponPageActive)
     override fun videoBackdrop(): AppVideoBackdrop? = videoSampler.snapshot()
     override fun pageAllowsNavigation(root: View?): Boolean =
-        !pageController.messageComposerVisible() && !pageController.profilePageActive() &&
+        !pageController.messageComposerVisible(root) && !pageController.profilePageActive() &&
             !DouyinSidebarPages.isVisible(root) && !commentSheetVisible(root)
 
     private fun commentSheetVisible(root: View?): Boolean =
@@ -100,7 +85,11 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     private var nativeFeedRowHidden = false
 
     override fun skipNavigationExitAnimation(root: View?): Boolean =
-        commentSheetVisible(root) || (nativeFeedRowHidden && pageAllowsNavigation(root))
+        pageController.messageComposerVisible(root) || commentSheetVisible(root) ||
+            (nativeFeedRowHidden && pageAllowsNavigation(root))
+
+    override fun consumeImmediateNavigationEntrance(root: View?): Boolean =
+        root?.let(DouyinChatInsets::consumeImmediateEntrance) == true
 
     override fun drawForeground(
         canvas: Canvas,
@@ -113,7 +102,7 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     }
 
     override fun forceNavigationBarImmersed(host: io.github.offlineglass.hook.GlassHostLayout) =
-        !DouyinCommentLayoutHooks.requiresNativeNavigationFit(host.rootView)
+        !pageController.requiresNativeNavigationFit(host.rootView)
 
     private var dwellSampleAt = -200L
     private var sampledHomeChannel: String? = null
@@ -140,7 +129,7 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     private fun collapsePage(key: Any, dwellMs: Long?): FeedCollapsePage {
         val cached = collapsePage
         if (cached?.key == key && cached.dwellMs == dwellMs) return cached
-        return FeedCollapsePage(key, dwellMs).also { collapsePage = it }
+        return FeedCollapsePage(key, dwellMs, collapseOnScroll = true).also { collapsePage = it }
     }
 
     override fun feedCollapseGestureScene(): View? = gestureContent.get()
@@ -155,6 +144,7 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     override fun onHostFrame(host: View) {
         val panel = host as? GlassHostLayout ?: return
         val config = panel.config
+        if (config.enabled) pageController.updateMessageViewport(panel)
         if (!config.enabled || !config.douyinTopBar || !config.douyinDetachedSearch) {
             searchMotion?.cancel()
             searchMotion = null
@@ -223,6 +213,7 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
             source.rootView === root && !source.isShown && selectedTab == 0
         if (chromeRoot.get() !== root) {
             chromeRoot = java.lang.ref.WeakReference(root)
+            (host as? GlassHostLayout)?.let(pageController::bindMessageHandoff)
             gestureContent = java.lang.ref.WeakReference(root.findViewById(android.R.id.content))
             sampledHomeChannel = null
             dwellSampleAt = -200L
@@ -230,7 +221,7 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
         }
         if (enabled) DouyinTopBar.recoverAttachedRow(root)
         (host as? io.github.offlineglass.hook.GlassHostLayout)?.let(DouyinTopBar::observeBottomHost)
-        if (!DouyinSidebarPages.isVisible(root)) pageController.update(host, barHeightPx, selectedTab)
+        if (!DouyinSidebarPages.isVisible(root)) pageController.update(host, barHeightPx)
     }
 
     override fun onHostDetached() {

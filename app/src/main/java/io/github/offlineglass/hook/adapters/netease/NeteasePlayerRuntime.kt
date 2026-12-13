@@ -421,6 +421,7 @@ internal fun GlassHostLayout.adjustNeteaseMiniPlayer() {
 
             neteaseRuntime.miniPlayerBlurTarget?.let(::disableOpticalSurfaceNativeBlur)
 
+            neteaseRuntime.miniPlayerGlassDrawable?.releaseGlass()
             val drawable = NeteaseMiniPlayerGlassDrawable(
 
                 ROUNDED_RECT_REFRACTION_SHADER,
@@ -517,6 +518,7 @@ internal fun GlassHostLayout.adjustNeteaseMiniPlayer() {
         neteaseRuntime.playerSceneProbeTarget = target
         neteaseRuntime.miniPlayerScene = playerPager
         neteaseRuntime.miniPlayerGlassDrawable?.prepareScene(
+            dark = dark,
             scene = playerPager.takeUnless { config.solidBarEnabled },
             target = target,
             blurRadius = if (config.solidBarEnabled) 0f else config.blurRadius * density,
@@ -573,7 +575,8 @@ internal fun GlassHostLayout.adjustNeteaseMiniPlayer() {
         // their own layout to avoid squeezing the title and controls.
         val playerParent = target.parent as? ViewGroup
         if (neteaseRuntime.hasNavigationBar && playerParent != null &&
-            playerParent.width - width >= 32f * density &&
+            playerParent.width - bottomBarReferenceWidth >= 32f * density &&
+            playerParent.width >= width &&
             target.layoutParams.width != width) {
             val hostWidth = width
             target.layoutParams = target.layoutParams.apply { this.width = hostWidth }

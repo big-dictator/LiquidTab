@@ -40,6 +40,7 @@ data class ManagerSettings(
     val miMarketTabEnabled: Map<String, Boolean>,
     val lastActivePackage: String?,
     val lastActiveTime: Long,
+    val assistantDesktopScalePercent: Int = 100,
     val appEntryLabels: Map<String, List<String>> = emptyMap(),
     val language: ManagerLanguage = ManagerLanguage.CHINESE,
     val douyinTopChannels: List<DouyinTopChannel> = emptyList(),
@@ -161,23 +162,39 @@ object LocalSettings {
             } else {
                 defaults
             }
+            val systemUi = target.packageName == "com.android.systemui"
             val independentMaterial = GlassMaterialMode.usesIndependentSettings(target.packageName)
             target.packageName to value.copy(
                 enabled = enabled,
+                assistantBackdropBlurPercent = if (target.packageName == io.github.offlineglass.hook.adapters.personalassistant.AssistantGlass.PACKAGE)
+                    p.assistantBackdropBlurPercent() else value.assistantBackdropBlurPercent,
+                assistantWidgetTintPercent = if (target.packageName == io.github.offlineglass.hook.adapters.personalassistant.AssistantGlass.PACKAGE)
+                    p.assistantWidgetTintPercent() else value.assistantWidgetTintPercent,
+                sidebarGlassBlurDp = if (target.packageName == io.github.offlineglass.hook.adapters.securitycenter.SECURITY_PACKAGE)
+                    sidebarGlassBlur(p) else value.sidebarGlassBlurDp,
+                sidebarGlassRefractionRangeDp = if (target.packageName == io.github.offlineglass.hook.adapters.securitycenter.SECURITY_PACKAGE)
+                    sidebarGlassRefractionRange(p) else value.sidebarGlassRefractionRangeDp,
+                sidebarGlassRefractionStrengthPercent = if (target.packageName == io.github.offlineglass.hook.adapters.securitycenter.SECURITY_PACKAGE)
+                    sidebarGlassRefractionStrength(p, configFor(context, DESKTOP_WIDGET_SETTINGS_PACKAGE).homeGlassRefractionPercent)
+                    else value.sidebarGlassRefractionStrengthPercent,
                 blurRadius = if (independentMaterial) value.blurRadius else global.blurRadius,
                 cornerRadiusPercent = 50f,
-                cornerSmoothing = global.cornerSmoothing,
+                cornerSmoothing = if (systemUi) value.cornerSmoothing else global.cornerSmoothing,
                 barHeight = global.barHeight,
+                glasmioBarHeight = global.glasmioBarHeight,
+                glasmioTransparency = global.glasmioTransparency,
+                fullBarSideMarginPercent = global.fullBarSideMarginPercent,
+                bottomBarMarginPercent = global.bottomBarMarginPercent,
                 feedScrollCollapse = global.feedScrollCollapse,
-                lightAlpha = global.lightAlpha,
-                darkAlpha = global.darkAlpha,
+                lightAlpha = if (systemUi) value.lightAlpha else global.lightAlpha,
+                darkAlpha = if (systemUi) value.darkAlpha else global.darkAlpha,
                 darkBarHighlightStrength = global.darkBarHighlightStrength,
                 highlightTransparency = global.highlightTransparency,
                 bottomGradientBlurEnabled = false,
             ).normalized(target.packageName)
         }
         return ManagerSettings(
-            language = ManagerLanguage.fromValue(p.getString("manager_language", "zh")),
+            language = ManagerLanguage.fromValue(p.getString(ConfigContract.KEY_MANAGER_LANGUAGE, "zh")),
             uiMode = UiMode.fromValue(p.getString("ui_mode", UiMode.MIUIX.value)),
             colorMode = ColorMode.fromValue(p.getString("color_mode", ColorMode.SYSTEM.value)),
             dynamicColor = p.getBoolean("dynamic_color", false),
@@ -189,6 +206,7 @@ object LocalSettings {
             appEnabled = apps,
             installedPackages = installedPackages,
             appConfigs = configs,
+            assistantDesktopScalePercent = p.assistantDesktopScalePercent(),
             appOverrides = overrides,
             miMarketTabEnabled = MI_MARKET_TAB_KEYS.associateWith { key ->
                 p.getBoolean(miMarketTabKey(key), true)
@@ -226,23 +244,43 @@ object LocalSettings {
         } else {
             defaults
         }
+        val systemUi = canonicalPackage == "com.android.systemui"
         val independentMaterial = GlassMaterialMode.usesIndependentSettings(canonicalPackage)
-        return config.copy(
+        val resolved = config.copy(
             enabled = p.getBoolean("app_$canonicalPackage", true),
             blurRadius = if (independentMaterial) config.blurRadius else global.blurRadius,
             cornerRadiusPercent = 50f,
-            cornerSmoothing = global.cornerSmoothing,
-            barHeight = global.barHeight,
+            cornerSmoothing = if (systemUi) config.cornerSmoothing else global.cornerSmoothing,
+            glassmioEnabled = global.glassmioEnabled && !independentMaterial && global.liquidGlassEnabled && !global.solidBarEnabled,
+            barHeight = if (global.glassmioEnabled && !independentMaterial && global.liquidGlassEnabled && !global.solidBarEnabled)
+                global.glasmioBarHeight else global.barHeight,
+            glasmioBarHeight = global.glasmioBarHeight,
+            glasmioTransparency = global.glasmioTransparency,
+            fullBarSideMarginPercent = global.fullBarSideMarginPercent,
+            bottomBarMarginPercent = global.bottomBarMarginPercent,
             feedScrollCollapse = global.feedScrollCollapse,
-            lightAlpha = global.lightAlpha,
-            darkAlpha = global.darkAlpha,
+            lightAlpha = if (systemUi) config.lightAlpha else global.lightAlpha,
+            darkAlpha = if (systemUi) config.darkAlpha else global.darkAlpha,
             darkBarHighlightStrength = global.darkBarHighlightStrength,
             highlightTransparency = global.highlightTransparency,
             liquidGlassEnabled = if (independentMaterial) config.liquidGlassEnabled else liquidGlassEnabled,
             bottomGradientBlurEnabled = false,
             solidBarEnabled = if (independentMaterial) config.solidBarEnabled else solidBarEnabled,
-            outlineEnabled = outlineEnabled,
+            outlineEnabled = if (systemUi) config.outlineEnabled else outlineEnabled,
         ).normalized(canonicalPackage)
+        if (canonicalPackage == io.github.offlineglass.hook.adapters.securitycenter.SECURITY_PACKAGE) {
+            val desktop = configFor(context, DESKTOP_WIDGET_SETTINGS_PACKAGE)
+            return resolved.withDesktopWidgetAppearance(desktop)
+                .copy(assistantWidgetTintPercent = p.assistantWidgetTintPercent(),
+                    sidebarGlassBlurDp = sidebarGlassBlur(p),
+                    sidebarGlassRefractionRangeDp = sidebarGlassRefractionRange(p),
+                    sidebarGlassRefractionStrengthPercent = sidebarGlassRefractionStrength(p, desktop.homeGlassRefractionPercent))
+        }
+        return if (canonicalPackage == io.github.offlineglass.hook.adapters.personalassistant.AssistantGlass.PACKAGE) {
+            resolved.copy(assistantBackdropBlurPercent = p.assistantBackdropBlurPercent(),
+                assistantDesktopScalePercent = p.assistantDesktopScalePercent(), assistantWidgetTintPercent = p.assistantWidgetTintPercent())
+                .withDesktopWidgetAppearance(configFor(context, DESKTOP_WIDGET_SETTINGS_PACKAGE))
+        } else resolved
     }
 
     fun setUiMode(context: Context, value: UiMode) = edit(context) { putString("ui_mode", value.value) }
@@ -251,14 +289,15 @@ object LocalSettings {
         // Publish the selected module language as part of the normal versioned
         // config so adapter-painted labels update in already-running targets.
         edit(context) {
-            putString("manager_language", value.value)
+            putString(ConfigContract.KEY_MANAGER_LANGUAGE, value.value)
             putBoolean(GLOBAL + ConfigContract.KEY_MANAGER_ENGLISH_LABELS, value == ManagerLanguage.ENGLISH)
         }
     }
     fun setColorMode(context: Context, value: ColorMode) = edit(context) { putString("color_mode", value.value) }
     fun setDynamicColor(context: Context, value: Boolean) = edit(context) { putBoolean("dynamic_color", value) }
-    fun setLiquidGlassEnabled(context: Context, value: Boolean) =
+    fun setLiquidGlassEnabled(context: Context, value: Boolean, glassmio: Boolean = false) =
         edit(context) {
+            putBoolean(ConfigContract.KEY_GLASSMIO, value && glassmio)
             if (value) putBoolean(ConfigContract.KEY_SOLID_BAR_ENABLED, false)
             putBoolean(ConfigContract.KEY_LIQUID_GLASS_ENABLED, value)
         }
@@ -266,6 +305,7 @@ object LocalSettings {
     fun setFrostedGlassEnabled(context: Context, value: Boolean) {
         val p = prefs(context)
         edit(context) {
+            putBoolean(ConfigContract.KEY_GLASSMIO, false)
             putBoolean(ConfigContract.KEY_SOLID_BAR_ENABLED, false)
             putBoolean(ConfigContract.KEY_LIQUID_GLASS_ENABLED, !value)
             if (value && p.getFloat(GLOBAL + ConfigContract.KEY_BLUR_RADIUS, 0f) == 0f) {
@@ -287,9 +327,9 @@ object LocalSettings {
         }
         if (!p.getBoolean(FORMAL_DEFAULTS_V1, false)) {
             edit.putBoolean(FORMAL_DEFAULTS_V1, true)
-            if (!p.contains(ConfigContract.KEY_LIQUID_GLASS_ENABLED)) edit.putBoolean(ConfigContract.KEY_LIQUID_GLASS_ENABLED, true)
-            if (!p.contains(ConfigContract.KEY_SOLID_BAR_ENABLED)) edit.putBoolean(ConfigContract.KEY_SOLID_BAR_ENABLED, false)
-            if (!p.contains(ConfigContract.KEY_OUTLINE_ENABLED)) edit.putBoolean(ConfigContract.KEY_OUTLINE_ENABLED, true)
+                .putBoolean(ConfigContract.KEY_LIQUID_GLASS_ENABLED, false)
+                .putBoolean(ConfigContract.KEY_SOLID_BAR_ENABLED, false)
+                .putBoolean(ConfigContract.KEY_OUTLINE_ENABLED, true)
             changed = true
         }
         if (!p.getBoolean(GLOBAL_DEFAULTS_V2, false)) {
@@ -304,10 +344,8 @@ object LocalSettings {
         }
         if (!p.getBoolean("manager_defaults_20261002", false)) {
             edit.putBoolean("manager_defaults_20261002", true)
-                .putFloat(GLOBAL + ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH,
-                    p.getFloat(GLOBAL + ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH, 0.60010695f))
-                .putFloat(GLOBAL + ConfigContract.KEY_HIGHLIGHT_TRANSPARENCY,
-                    p.getFloat(GLOBAL + ConfigContract.KEY_HIGHLIGHT_TRANSPARENCY, 0.45689443f))
+                .putFloat(GLOBAL + ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH, 0.5f)
+                .putFloat(GLOBAL + ConfigContract.KEY_HIGHLIGHT_TRANSPARENCY, 0f)
             changed = true
         }
         // A first launch must export a versioned snapshot before any manual toggle.
@@ -323,6 +361,7 @@ object LocalSettings {
         val previousLiquid = p.getBoolean(ConfigContract.KEY_LIQUID_GLASS_ENABLED, true)
         val previousGradient = false
         edit(context) {
+            putBoolean(ConfigContract.KEY_GLASSMIO, false)
             putBoolean(ConfigContract.KEY_SOLID_BAR_ENABLED, value)
             if (value) {
                 putBoolean(PREVIOUS_LIQUID_GLASS, previousLiquid)
@@ -378,6 +417,60 @@ object LocalSettings {
         putBoolean(overrideKey(packageName), false)
     }
 
+    fun restoreAssistant(context: Context) = edit(context) {
+        putInt(ASSISTANT_BACKDROP_BLUR_PREFERENCE, 30)
+        putInt(ASSISTANT_WIDGET_TINT_PREFERENCE, 25)
+        putInt(ASSISTANT_DESKTOP_SCALE_PREFERENCE, 30)
+    }
+
+    fun restoreSidebar(context: Context) = edit(context) {
+        putBoolean("app_com.miui.securitycenter", true)
+        putFloat(SidebarGlassSettings.BLUR, 2f)
+        putFloat(SidebarGlassSettings.REFRACTION_RANGE, 25f)
+        putFloat(SidebarGlassSettings.REFRACTION_STRENGTH, 150f)
+    }
+
+    fun setAssistantBackdropBlur(context: Context, percent: Int) = edit(context) {
+        putInt(ASSISTANT_BACKDROP_BLUR_PREFERENCE, percent.coerceIn(0, 100))
+    }
+
+    fun setAssistantDesktopScale(context: Context, percent: Int) = edit(context) {
+        putInt(ASSISTANT_DESKTOP_SCALE_PREFERENCE, percent.coerceIn(0, 100))
+    }
+
+    fun assistantDesktopScaleForLauncher(context: Context): Int {
+        val p = prefs(context)
+        val target = io.github.offlineglass.hook.adapters.personalassistant.AssistantGlass.PACKAGE
+        return if (AppCatalog.forPackage(target) != null && p.getBoolean("app_$target", true))
+            p.assistantDesktopScalePercent() else 100
+    }
+
+    fun setAssistantWidgetTint(context: Context, percent: Int) = edit(context) {
+        putInt(ASSISTANT_WIDGET_TINT_PREFERENCE, percent.coerceIn(0, 100))
+    }
+
+    private fun sidebarGlassBlur(p: SharedPreferences): Float =
+        SidebarGlassSettings.blur(p.getFloat(SidebarGlassSettings.BLUR, SidebarGlassSettings.DEFAULT_BLUR))
+
+    private fun sidebarGlassRefractionRange(p: SharedPreferences): Float =
+        SidebarGlassSettings.refraction(p.getFloat(SidebarGlassSettings.REFRACTION_RANGE,
+            SidebarGlassSettings.DEFAULT_REFRACTION_RANGE))
+
+    fun setSidebarGlassBlur(context: Context, dp: Float) = edit(context) {
+        putFloat(SidebarGlassSettings.BLUR, SidebarGlassSettings.blur(dp))
+    }
+
+    fun setSidebarGlassRefractionRange(context: Context, dp: Float) = edit(context) {
+        putFloat(SidebarGlassSettings.REFRACTION_RANGE, SidebarGlassSettings.refraction(dp))
+    }
+
+    private fun sidebarGlassRefractionStrength(p: SharedPreferences, desktopPercent: Float): Float =
+        SidebarGlassSettings.strength(p.getFloat(SidebarGlassSettings.REFRACTION_STRENGTH, desktopPercent))
+
+    fun setSidebarGlassRefractionStrength(context: Context, percent: Float) = edit(context) {
+        putFloat(SidebarGlassSettings.REFRACTION_STRENGTH, SidebarGlassSettings.strength(percent))
+    }
+
     fun setHomeDockGeometry(context: Context, margin: Float? = null, height: Float? = null) = editHomeConfig(context) { prefix ->
         if (margin != null) {
             putFloat(prefix + ConfigContract.KEY_HOME_DOCK_MARGIN_PERCENT,
@@ -429,23 +522,25 @@ object LocalSettings {
         indicatorInteractionLightEnabled = p.getBoolean(GLOBAL + ConfigContract.KEY_INDICATOR_INTERACTION_LIGHT, true),
         simplifyTabSwitch = p.getBoolean(GLOBAL + ConfigContract.KEY_SIMPLIFY_TAB_SWITCH, true),
         liquidViscosity = p.getFloat(GLOBAL + ConfigContract.KEY_LIQUID_VISCOSITY, 25f),
-        refractionStrength = p.getFloat(GLOBAL + ConfigContract.KEY_REFRACTION_STRENGTH, 100.937164f),
+        refractionStrength = p.getFloat(GLOBAL + ConfigContract.KEY_REFRACTION_STRENGTH, 100f),
         flowHorizontalStrength = p.getFloat(GLOBAL + ConfigContract.KEY_FLOW_HORIZONTAL, 100f),
         flowVerticalStrength = p.getFloat(GLOBAL + ConfigContract.KEY_FLOW_VERTICAL, 100f),
-        classicNavigation = if (prefix == GLOBAL) p.getBoolean(GLOBAL + ConfigContract.KEY_CLASSIC_NAVIGATION, false) else defaults.classicNavigation,
+        classicNavigation = false, // Bottom spacing is now controlled solely by the margin slider.
         bottomBarIconOnly = p.getBoolean(GLOBAL + ConfigContract.KEY_BOTTOM_BAR_ICON_ONLY, true),
         enabled = defaults.enabled,
         themeMode = p.getInt(prefix + ConfigContract.KEY_THEME_MODE, defaults.themeMode),
         tabWidth = p.getFloat(prefix + ConfigContract.KEY_TAB_WIDTH, defaults.tabWidth),
         bottomPadding = p.getFloat(prefix + ConfigContract.KEY_BOTTOM_PADDING, defaults.bottomPadding),
         blurRadius = p.getFloat(prefix + ConfigContract.KEY_BLUR_RADIUS, defaults.blurRadius),
-        // configFor/snapshot force legacy blurRadius to the global value. Inherit that
         homeShortcutBlurRadius = p.getFloat(prefix + ConfigContract.KEY_HOME_SHORTCUT_BLUR_RADIUS, defaults.homeShortcutBlurRadius),
         homeShortcutGlassBlurRadius = p.getFloat(prefix + ConfigContract.KEY_HOME_SHORTCUT_GLASS_BLUR_RADIUS, defaults.homeShortcutGlassBlurRadius),
         homeMenuTintOpacity = p.getFloat(prefix + ConfigContract.KEY_HOME_MENU_TINT_OPACITY, defaults.homeMenuTintOpacity),
         homeMenuDimAmount = p.getFloat(prefix + ConfigContract.KEY_HOME_MENU_DIM_AMOUNT, defaults.homeMenuDimAmount),
         homeLiquidGlassEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_LIQUID_GLASS_ENABLED, defaults.homeLiquidGlassEnabled),
-        homeWidgetGlassEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_WIDGET_GLASS_ENABLED, defaults.homeWidgetGlassEnabled),
+        homeDockEnabled = p.getBoolean(prefix + ConfigContract.KEY_HOME_DOCK_ENABLED, defaults.homeDockEnabled),
+        homeNativeDockBlur = p.getFloat(prefix + ConfigContract.KEY_HOME_NATIVE_DOCK_BLUR, defaults.homeNativeDockBlur),
+        homeNativeFolderBlur = p.getFloat(prefix + ConfigContract.KEY_HOME_NATIVE_FOLDER_BLUR, defaults.homeNativeFolderBlur),
+        homeNativeWidgetBlur = p.getFloat(prefix + ConfigContract.KEY_HOME_NATIVE_WIDGET_BLUR, defaults.homeNativeWidgetBlur),
         homeWidgetTintStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_WIDGET_TINT_STRENGTH, defaults.homeWidgetTintStrength),
         homeGlassHighlightStrength = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, defaults.homeGlassHighlightStrength),
             homeGlassTintOpacity = p.getFloat(prefix + ConfigContract.KEY_HOME_GLASS_TINT_OPACITY, defaults.homeGlassTintOpacity),
@@ -460,6 +555,10 @@ object LocalSettings {
         cornerRadiusPercent = p.getFloat(prefix + ConfigContract.KEY_CORNER_RADIUS_PERCENT, defaults.cornerRadiusPercent),
         cornerSmoothing = p.getFloat(prefix + ConfigContract.KEY_CORNER_SMOOTHING, defaults.cornerSmoothing),
         barHeight = p.getFloat(prefix + ConfigContract.KEY_BAR_HEIGHT, defaults.barHeight),
+        glasmioBarHeight = p.getFloat(GLOBAL + ConfigContract.KEY_GLASMIO_BAR_HEIGHT, defaults.glasmioBarHeight),
+        glasmioTransparency = p.getFloat(GLOBAL + ConfigContract.KEY_GLASMIO_TRANSPARENCY, defaults.glasmioTransparency),
+        fullBarSideMarginPercent = p.getFloat(GLOBAL + ConfigContract.KEY_FULL_BAR_SIDE_MARGIN_PERCENT, 100f),
+        bottomBarMarginPercent = p.getFloat(GLOBAL + ConfigContract.KEY_BOTTOM_BAR_MARGIN_PERCENT, 100f),
         lightAlpha = p.getFloat(prefix + ConfigContract.KEY_LIGHT_ALPHA, defaults.lightAlpha),
         darkAlpha = p.getFloat(prefix + ConfigContract.KEY_DARK_ALPHA, defaults.darkAlpha),
         darkBarHighlightStrength = p.getFloat(prefix + ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH, defaults.darkBarHighlightStrength),
@@ -470,29 +569,26 @@ object LocalSettings {
         hiddenMask = p.getInt(prefix + ConfigContract.KEY_HIDDEN_MASK, defaults.hiddenMask),
         detachedPublish = p.getBoolean(prefix + ConfigContract.KEY_DETACHED_PUBLISH, defaults.detachedPublish),
         meituanDetachedXiaotuan = p.getBoolean(prefix + ConfigContract.KEY_MEITUAN_DETACHED_XIAOTUAN, defaults.meituanDetachedXiaotuan),
-        bilibiliTopBar = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_TOP_BAR, defaults.bilibiliTopBar),
-        bilibiliEdgeToEdgeFeed = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_EDGE_TO_EDGE_FEED, defaults.bilibiliEdgeToEdgeFeed),
         bilibiliInDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_DETACHED_SEARCH, defaults.bilibiliInDetachedSearch),
         bilibiliDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_DETACHED_SEARCH, defaults.bilibiliDetachedSearch),
         bilibiliInVideoAmbient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_VIDEO_AMBIENT, defaults.bilibiliInVideoAmbient),
         bilibiliVideoAmbient = p.getBoolean(prefix + ConfigContract.KEY_BILIBILI_VIDEO_AMBIENT, defaults.bilibiliVideoAmbient),
-        douyinTopBar = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_TOP_BAR, defaults.douyinTopBar),
-        hongguoTopBar = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_TOP_BAR, defaults.hongguoTopBar),
         hongguoDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_DETACHED_SEARCH, defaults.hongguoDetachedSearch),
         hongguoAutoCollapse = p.getBoolean(prefix + ConfigContract.KEY_HONGGUO_AUTO_COLLAPSE, defaults.hongguoAutoCollapse),
         hongguoCollapseSeconds = p.getInt(prefix + ConfigContract.KEY_HONGGUO_COLLAPSE_SECONDS, defaults.hongguoCollapseSeconds),
         douyinDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_DETACHED_SEARCH, defaults.douyinDetachedSearch),
-        tiktokTopBar = p.getBoolean(prefix + ConfigContract.KEY_TIKTOK_TOP_BAR, defaults.tiktokTopBar),
-        xhsTopBar = p.getBoolean(prefix + ConfigContract.KEY_XHS_TOP_BAR, defaults.xhsTopBar),
+        tiktokDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_TIKTOK_DETACHED_SEARCH, defaults.tiktokDetachedSearch),
         xhsScrollCollapse = p.getBoolean(prefix + ConfigContract.KEY_XHS_SCROLL_COLLAPSE, defaults.xhsScrollCollapse),
         feedScrollCollapse = p.getBoolean(prefix + ConfigContract.KEY_FEED_SCROLL_COLLAPSE, defaults.feedScrollCollapse),
         douyinAutoCollapse = p.getBoolean(prefix + ConfigContract.KEY_DOUYIN_AUTO_COLLAPSE, defaults.douyinAutoCollapse),
         douyinCollapseSeconds = p.getInt(prefix + ConfigContract.KEY_DOUYIN_COLLAPSE_SECONDS, defaults.douyinCollapseSeconds),
         xhsDetachedSearch = p.getBoolean(prefix + ConfigContract.KEY_XHS_DETACHED_SEARCH, defaults.xhsDetachedSearch),
-        xhsEdgeToEdgeFeed = p.getBoolean(prefix + ConfigContract.KEY_XHS_EDGE_TO_EDGE_FEED, defaults.xhsEdgeToEdgeFeed),
         weiboHomeTopBar = p.getBoolean(prefix + ConfigContract.KEY_WEIBO_HOME_TOP_BAR, defaults.weiboHomeTopBar),
+        glassmioEnabled = p.getBoolean(ConfigContract.KEY_GLASSMIO, false),
+        managerLanguage = io.github.offlineglass.config.ManagerLanguage.fromValue(
+            p.getString(ConfigContract.KEY_MANAGER_LANGUAGE, null)),
         managerEnglishNavigationLabels = if (prefix == GLOBAL)
-            ManagerLanguage.fromValue(p.getString("manager_language", null)) == ManagerLanguage.ENGLISH
+            ManagerLanguage.fromValue(p.getString(ConfigContract.KEY_MANAGER_LANGUAGE, null)) == ManagerLanguage.ENGLISH
             else defaults.managerEnglishNavigationLabels,
         tiktokPinnedTabs = p.getString(prefix + ConfigContract.KEY_TIKTOK_PINNED_TABS, defaults.tiktokPinnedTabs).orEmpty(),
         douyinPinnedTabs = p.getString(prefix + ConfigContract.KEY_DOUYIN_PINNED_TABS, defaults.douyinPinnedTabs).orEmpty(),
@@ -506,11 +602,10 @@ object LocalSettings {
         selectedAccent = p.getBoolean(prefix + ConfigContract.KEY_SELECTED_ACCENT, defaults.selectedAccent),
         spotifyBarOpacity = p.getFloat(prefix + ConfigContract.KEY_SPOTIFY_BAR_OPACITY, defaults.spotifyBarOpacity),
         shortVideoBarOpacity = p.getFloat(prefix + ConfigContract.KEY_SHORT_VIDEO_BAR_OPACITY, defaults.shortVideoBarOpacity),
+        shortVideoBarCustom = p.getBoolean(prefix + ConfigContract.KEY_SHORT_VIDEO_BAR_CUSTOM, defaults.shortVideoBarCustom),
         spotifyProgressFill = p.getBoolean(prefix + ConfigContract.KEY_SPOTIFY_PROGRESS_FILL, defaults.spotifyProgressFill),
-        wechatFoldPlanB = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_FOLD_PLAN_B, defaults.wechatFoldPlanB),
-        wechatTopBarReconstruction = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BAR_RECONSTRUCTION, defaults.wechatTopBarReconstruction),
+        wechatDetachedFoldButton = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_DETACHED_FOLD_BUTTON, defaults.wechatDetachedFoldButton),
         appleMusicClassicAccent = p.getBoolean(prefix + ConfigContract.KEY_APPLE_MUSIC_CLASSIC_ACCENT, defaults.appleMusicClassicAccent),
-        wechatTopBlurGradient = p.getBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BLUR_GRADIENT, defaults.wechatTopBlurGradient),
         xAutoHideBar = p.getBoolean(prefix + ConfigContract.KEY_X_AUTO_HIDE_BAR, defaults.xAutoHideBar),
         miHealthSimplifyMine = p.getBoolean(prefix + ConfigContract.KEY_MI_HEALTH_SIMPLIFY_MINE, defaults.miHealthSimplifyMine),
         miHealthIosIcons = p.getBoolean(prefix + ConfigContract.KEY_MI_HEALTH_IOS_ICONS, defaults.miHealthIosIcons),
@@ -521,7 +616,31 @@ object LocalSettings {
         bottomGradientBlurEnabled = defaults.bottomGradientBlurEnabled,
         solidBarEnabled = defaults.solidBarEnabled,
         outlineEnabled = defaults.outlineEnabled,
-    ).normalized()
+    ).withStoredSystemUiSettings(p, prefix, defaults).normalized()
+
+    internal fun verifyGestureHintStorage(context: Context): Int {
+        val name = "liquidtab_debug_gesture_" + java.util.UUID.randomUUID()
+        val store = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        val target = "com.android.systemui"
+        val prefix = appPrefix(target)
+        var cases = 0
+        try {
+            check(readConfig(store, prefix, GlassConfig()).gestureHintFollowWindow)
+            check(GlassConfig.fromBundle(android.os.Bundle()).gestureHintFollowWindow)
+            for (bits in 0..7) {
+                val sample = GlassConfig(gestureHint = bits and 1 != 0, gestureHintAutoHide = bits and 2 != 0,
+                    gestureHintFollowWindow = bits and 4 != 0)
+                check(store.edit().apply { writeConfig(prefix, sample) }.commit())
+                val stored = readConfig(store, prefix, GlassConfig())
+                val restored = GlassConfig.fromBundle(stored.toBundle(target))
+                check(restored.gestureHint == sample.gestureHint &&
+                    restored.gestureHintAutoHide == sample.gestureHintAutoHide &&
+                    restored.gestureHintFollowWindow == sample.gestureHintFollowWindow)
+                cases++
+            }
+        } finally { context.deleteSharedPreferences(name) }
+        return cases
+    }
 
     private fun SharedPreferences.Editor.writeConfig(prefix: String, value: GlassConfig) {
         putBoolean(prefix + ConfigContract.KEY_POSTURE_EFFECTS, value.postureEffectsEnabled)
@@ -532,17 +651,46 @@ object LocalSettings {
         putFloat(prefix + ConfigContract.KEY_FLOW_HORIZONTAL, value.flowHorizontalStrength)
         putFloat(prefix + ConfigContract.KEY_FLOW_VERTICAL, value.flowVerticalStrength)
         if (prefix == GLOBAL) putBoolean(prefix + ConfigContract.KEY_CLASSIC_NAVIGATION, value.classicNavigation)
+        if (prefix == GLOBAL) putFloat(prefix + ConfigContract.KEY_FULL_BAR_SIDE_MARGIN_PERCENT, value.fullBarSideMarginPercent)
+        if (prefix == GLOBAL) putFloat(prefix + ConfigContract.KEY_BOTTOM_BAR_MARGIN_PERCENT, value.bottomBarMarginPercent)
         if (prefix == GLOBAL) putBoolean(prefix + ConfigContract.KEY_BOTTOM_BAR_ICON_ONLY, value.bottomBarIconOnly)
         putInt(prefix + ConfigContract.KEY_THEME_MODE, value.themeMode)
         putFloat(prefix + ConfigContract.KEY_TAB_WIDTH, value.tabWidth)
         putFloat(prefix + ConfigContract.KEY_BOTTOM_PADDING, value.bottomPadding)
         putFloat(prefix + ConfigContract.KEY_BLUR_RADIUS, value.blurRadius)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_BLUR_FRACTION, value.systemUiBlurFraction)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_GLASS_STRENGTH, value.systemUiGlassStrength)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_GLASS_STRENGTH, value.systemUiShadeGlassStrength)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_REFRACTION_RANGE, value.systemUiShadeRefractionRange)
+        putInt(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_BACKGROUND_SCALE, value.systemUiShadeBackgroundScalePercent)
+        putInt(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_BACKGROUND_BLEND, value.systemUiShadeBackgroundBlendPercent)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_EXTRA_BLUR_RADIUS, value.systemUiExtraBlurRadius)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_SOFT_GLASS, value.systemUiShadeSoftGlass)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_CORNER_PERCENT, value.systemUiShadeCornerPercent)
+        putString(prefix + ConfigContract.KEY_SYSTEM_UI_CONTROL_RADII, value.systemUiControlRadii)
+        putString(prefix + ConfigContract.KEY_SYSTEM_UI_CONTROL_ARRANGEMENT, value.systemUiControlArrangement)
+        putInt(prefix + ConfigContract.KEY_SYSTEM_UI_FUSION_PREVIEW_COUNT, value.systemUiFusionPreviewCount)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_NOTIFICATION_CORNER_PERCENT, value.systemUiNotificationCornerPercent)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_CONTINUOUS_CORNERS, value.systemUiShadeContinuousCorners)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_ENABLED, value.systemUiShadeEnabled)
+        putFloat(prefix + ConfigContract.KEY_SYSTEM_UI_SHADE_BUTTON_BLUR, value.systemUiShadeButtonBlur)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_GLASS_ENABLED, value.systemUiGlassEnabled)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_ISLAND_ENABLED, value.systemUiIslandEnabled)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_ISLAND_AUDIO, value.systemUiIslandAudio)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_ISLAND_CONTINUOUS_CORNERS, value.systemUiIslandContinuousCorners)
+        putBoolean(prefix + ConfigContract.KEY_SYSTEM_UI_ISLAND_ALWAYS_STROKE, value.systemUiIslandAlwaysStroke)
+        putBoolean(prefix + ConfigContract.KEY_GESTURE_HINT, value.gestureHint)
+        putBoolean(prefix + ConfigContract.KEY_GESTURE_HINT_AUTO_HIDE, value.gestureHintAutoHide)
+        putBoolean(prefix + ConfigContract.KEY_GESTURE_HINT_FOLLOW_WINDOW, value.gestureHintFollowWindow)
         putFloat(prefix + ConfigContract.KEY_HOME_SHORTCUT_BLUR_RADIUS, value.homeShortcutBlurRadius)
         putFloat(prefix + ConfigContract.KEY_HOME_SHORTCUT_GLASS_BLUR_RADIUS, value.homeShortcutGlassBlurRadius)
         putFloat(prefix + ConfigContract.KEY_HOME_MENU_TINT_OPACITY, value.homeMenuTintOpacity)
         putFloat(prefix + ConfigContract.KEY_HOME_MENU_DIM_AMOUNT, value.homeMenuDimAmount)
         putBoolean(prefix + ConfigContract.KEY_HOME_LIQUID_GLASS_ENABLED, value.homeLiquidGlassEnabled)
-        putBoolean(prefix + ConfigContract.KEY_HOME_WIDGET_GLASS_ENABLED, value.homeWidgetGlassEnabled)
+        putBoolean(prefix + ConfigContract.KEY_HOME_DOCK_ENABLED, value.homeDockEnabled)
+        putFloat(prefix + ConfigContract.KEY_HOME_NATIVE_DOCK_BLUR, value.homeNativeDockBlur)
+        putFloat(prefix + ConfigContract.KEY_HOME_NATIVE_FOLDER_BLUR, value.homeNativeFolderBlur)
+        putFloat(prefix + ConfigContract.KEY_HOME_NATIVE_WIDGET_BLUR, value.homeNativeWidgetBlur)
         putFloat(prefix + ConfigContract.KEY_HOME_WIDGET_TINT_STRENGTH, value.homeWidgetTintStrength)
         putFloat(prefix + ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, value.homeGlassHighlightStrength)
         putFloat(prefix + ConfigContract.KEY_HOME_GLASS_TINT_OPACITY, value.homeGlassTintOpacity)
@@ -557,6 +705,8 @@ object LocalSettings {
         putFloat(prefix + ConfigContract.KEY_CORNER_RADIUS_PERCENT, value.cornerRadiusPercent)
         putFloat(prefix + ConfigContract.KEY_CORNER_SMOOTHING, value.cornerSmoothing)
         putFloat(prefix + ConfigContract.KEY_BAR_HEIGHT, value.barHeight)
+        if (prefix == GLOBAL) putFloat(GLOBAL + ConfigContract.KEY_GLASMIO_BAR_HEIGHT, value.glasmioBarHeight)
+        if (prefix == GLOBAL) putFloat(GLOBAL + ConfigContract.KEY_GLASMIO_TRANSPARENCY, value.glasmioTransparency)
         putFloat(prefix + ConfigContract.KEY_LIGHT_ALPHA, value.lightAlpha)
         putFloat(prefix + ConfigContract.KEY_DARK_ALPHA, value.darkAlpha)
         putFloat(prefix + ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH, value.darkBarHighlightStrength)
@@ -567,26 +717,21 @@ object LocalSettings {
         putInt(prefix + ConfigContract.KEY_HIDDEN_MASK, value.hiddenMask)
         putBoolean(prefix + ConfigContract.KEY_DETACHED_PUBLISH, value.detachedPublish)
         putBoolean(prefix + ConfigContract.KEY_MEITUAN_DETACHED_XIAOTUAN, value.meituanDetachedXiaotuan)
-        putBoolean(prefix + ConfigContract.KEY_BILIBILI_TOP_BAR, value.bilibiliTopBar)
-        putBoolean(prefix + ConfigContract.KEY_BILIBILI_EDGE_TO_EDGE_FEED, value.bilibiliEdgeToEdgeFeed)
         putBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_DETACHED_SEARCH, value.bilibiliInDetachedSearch)
         putBoolean(prefix + ConfigContract.KEY_BILIBILI_DETACHED_SEARCH, value.bilibiliDetachedSearch)
         putBoolean(prefix + ConfigContract.KEY_BILIBILI_IN_VIDEO_AMBIENT, value.bilibiliInVideoAmbient)
         putBoolean(prefix + ConfigContract.KEY_BILIBILI_VIDEO_AMBIENT, value.bilibiliVideoAmbient)
         putBoolean(prefix + ConfigContract.KEY_DOUYIN_TOP_BAR, value.douyinTopBar)
-        putBoolean(prefix + ConfigContract.KEY_HONGGUO_TOP_BAR, value.hongguoTopBar)
         putBoolean(prefix + ConfigContract.KEY_HONGGUO_DETACHED_SEARCH, value.hongguoDetachedSearch)
         putBoolean(prefix + ConfigContract.KEY_HONGGUO_AUTO_COLLAPSE, value.hongguoAutoCollapse)
         putInt(prefix + ConfigContract.KEY_HONGGUO_COLLAPSE_SECONDS, value.hongguoCollapseSeconds)
         putBoolean(prefix + ConfigContract.KEY_DOUYIN_DETACHED_SEARCH, value.douyinDetachedSearch)
-        putBoolean(prefix + ConfigContract.KEY_TIKTOK_TOP_BAR, value.tiktokTopBar)
-        putBoolean(prefix + ConfigContract.KEY_XHS_TOP_BAR, value.xhsTopBar)
+        putBoolean(prefix + ConfigContract.KEY_TIKTOK_DETACHED_SEARCH, value.tiktokDetachedSearch)
         putBoolean(prefix + ConfigContract.KEY_XHS_SCROLL_COLLAPSE, value.xhsScrollCollapse)
         putBoolean(prefix + ConfigContract.KEY_FEED_SCROLL_COLLAPSE, value.feedScrollCollapse)
         putBoolean(prefix + ConfigContract.KEY_DOUYIN_AUTO_COLLAPSE, value.douyinAutoCollapse)
         putInt(prefix + ConfigContract.KEY_DOUYIN_COLLAPSE_SECONDS, value.douyinCollapseSeconds)
         putBoolean(prefix + ConfigContract.KEY_XHS_DETACHED_SEARCH, value.xhsDetachedSearch)
-        putBoolean(prefix + ConfigContract.KEY_XHS_EDGE_TO_EDGE_FEED, value.xhsEdgeToEdgeFeed)
         putBoolean(prefix + ConfigContract.KEY_WEIBO_HOME_TOP_BAR, value.weiboHomeTopBar)
         if (prefix == GLOBAL) putBoolean(prefix + ConfigContract.KEY_MANAGER_ENGLISH_LABELS, value.managerEnglishNavigationLabels)
         putString(prefix + ConfigContract.KEY_TIKTOK_PINNED_TABS, value.tiktokPinnedTabs)
@@ -601,11 +746,10 @@ object LocalSettings {
         putBoolean(prefix + ConfigContract.KEY_SELECTED_ACCENT, value.selectedAccent)
         putFloat(prefix + ConfigContract.KEY_SPOTIFY_BAR_OPACITY, value.spotifyBarOpacity)
         putFloat(prefix + ConfigContract.KEY_SHORT_VIDEO_BAR_OPACITY, value.shortVideoBarOpacity)
+        putBoolean(prefix + ConfigContract.KEY_SHORT_VIDEO_BAR_CUSTOM, value.shortVideoBarCustom)
         putBoolean(prefix + ConfigContract.KEY_SPOTIFY_PROGRESS_FILL, value.spotifyProgressFill)
-        putBoolean(prefix + ConfigContract.KEY_WECHAT_FOLD_PLAN_B, value.wechatFoldPlanB)
-        putBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BAR_RECONSTRUCTION, value.wechatTopBarReconstruction)
+        putBoolean(prefix + ConfigContract.KEY_WECHAT_DETACHED_FOLD_BUTTON, value.wechatDetachedFoldButton)
         putBoolean(prefix + ConfigContract.KEY_APPLE_MUSIC_CLASSIC_ACCENT, value.appleMusicClassicAccent)
-        putBoolean(prefix + ConfigContract.KEY_WECHAT_TOP_BLUR_GRADIENT, value.wechatTopBlurGradient)
         putBoolean(prefix + ConfigContract.KEY_X_AUTO_HIDE_BAR, value.xAutoHideBar)
         putBoolean(prefix + ConfigContract.KEY_MI_HEALTH_SIMPLIFY_MINE, value.miHealthSimplifyMine)
         putBoolean(prefix + ConfigContract.KEY_MI_HEALTH_IOS_ICONS, value.miHealthIosIcons)
@@ -671,15 +815,23 @@ object LocalSettings {
 
     fun publishConfig(context: Context, packageName: String) {
         if (packageName == "com.miui.home") io.github.offlineglass.hook.adapters.mi_home.HomeNativeSettings.publish(context)
+        if (packageName == "com.android.systemui" && io.github.offlineglass.BuildConfig.INCLUDE_SYSTEM_UI) {
+            val snapshot = configSnapshot(context, packageName)
+            for (owner in listOf("com.milink.service", "com.xiaomi.smarthome")) {
+                context.sendBroadcast(Intent(ConfigContract.ACTION_CONFIG_RESPONSE).setPackage(owner).putExtras(snapshot))
+            }
+        }
         val spec = AppCatalog.forPackage(packageName) ?: return
         val targets = buildList {
             add(spec.packageName)
             addAll(spec.aliasPackages)
         }
         targets.forEach { targetPackage ->
-            context.sendBroadcast(Intent(ConfigContract.ACTION_CONFIG_RESPONSE)
-                .setPackage(targetPackage)
-                .putExtras(configSnapshot(context, targetPackage)))
+            context.sendBroadcast(
+                Intent(ConfigContract.ACTION_CONFIG_RESPONSE)
+                    .setPackage(targetPackage)
+                    .putExtras(configSnapshot(context, targetPackage)),
+            )
         }
     }
 
@@ -723,7 +875,10 @@ object LocalSettings {
     private fun defaultsFor(packageName: String, global: GlassConfig): GlassConfig {
         val spec = AppCatalog.forPackage(packageName)
         val canonicalPackage = spec?.packageName ?: packageName
-        val material = global.materialDefaultsFor(canonicalPackage)
+        val material = global.materialDefaultsFor(canonicalPackage).let {
+            if (canonicalPackage == "com.miui.home") it.copy(homeGlassHighlightStrength = 100f, homeGlassTintOpacity = 8f, homeGlassBlurRadius = 0f)
+            else it
+        }
         if (spec == null) return material
         return material.copy(
             iconOnly = spec.defaultIconOnly || global.iconOnly,

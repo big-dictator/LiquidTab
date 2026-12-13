@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.xhs
 
+import io.github.offlineglass.hook.glasmio.GlasmioMenuMotion
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
@@ -82,14 +83,15 @@ internal class XhsChannelMotion(private val anchor: View) {
         val startAlpha = parent.alpha
         val endScale = if (native.close) .08f else 1f
         val endAlpha = if (native.close) 0f else 1f
+        val morph = material?.config?.let(GlasmioMenuMotion::enabled) == true
         val next = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (native.close) 180L else 240L
-            interpolator = if (native.close) AccelerateInterpolator(1.3f) else PathInterpolator(.2f, 0f, 0f, 1f)
+            duration = if (morph) GlasmioMenuMotion.durationMs else if (native.close) 180L else 240L
+            interpolator = if (morph) GlasmioMenuMotion else if (native.close) AccelerateInterpolator(1.3f) else PathInterpolator(.2f, 0f, 0f, 1f)
             addUpdateListener {
                 val t = it.animatedValue as Float
                 parent.scaleX = startScale + (endScale - startScale) * t
                 parent.scaleY = parent.scaleX
-                parent.alpha = startAlpha + (endAlpha - startAlpha) * t
+                parent.alpha = (startAlpha + (endAlpha - startAlpha) * t).coerceIn(0f, 1f)
                 material?.invalidate()
             }
             addListener(object : AnimatorListenerAdapter() {

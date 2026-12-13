@@ -98,11 +98,12 @@ internal class TaobaoArtwork(private val context: Context) {
     }
 
     @Synchronized fun drawFixedSlot(canvas: Canvas, index: Int, selectedIndex: Int, dark: Boolean,
-                      centerX: Float, centerY: Float, boxSize: Float, iconOnly: Boolean = false): Boolean {
+                      centerX: Float, centerY: Float, boxSize: Float, iconOnly: Boolean = false, iconPx: Float = 0f): Boolean {
         val artwork = load(index) ?: return false
         if (artwork.width <= 0 || artwork.height <= 0 || boxSize <= 0f) return false
-        val scale = boxSize / artwork.width
         val split = bands[index] ?: findBands(artwork).also { bands[index] = it }
+        val scale = if (iconPx > 0f) iconPx / (1.2f * maxOf(1, split.icon.width(), split.icon.height()))
+            else boxSize / artwork.width
         val iconHeight = split.icon.height() * scale * 1.2f
         val caption = split.label.takeUnless { iconOnly }
         val labelHeight = (caption?.height() ?: 0) * scale
