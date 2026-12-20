@@ -169,7 +169,7 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
         if (path.lastOrNull() !== face || branch.size != path.size + 1) return null
         val decorations = path.flatMap { layout ->
             val modifiers = Chain.read(layout) ?: return null
-            modifiers.mapNotNull { node -> drawTypes.get(node.javaClass)?.let { node to it } }
+            modifiers.mapNotNull { node -> drawTypes.get(node.javaClass)?.let { node to it } } + borders(layout)
         }
         return ToolbarItem(backdrop, abi.draw, icon, decorations) {
             abi.invalidateLayers.invoke(null, box)
@@ -186,12 +186,12 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
             if (branch === root) return null
             val candidates = localLayouts(branch, if (role == AppleMusicArtistGlass.Role.CARD) 6
                 else if (role.fixed) 3 else 2, limit = 64).mapNotNull { layout ->
-                if (roomBack) {
+                if (roomBack || role == AppleMusicArtistGlass.Role.SEARCH) {
                     val rect = Chain.bounds(layout) ?: return@mapNotNull null
                     if (kotlin.math.abs(rect.centerX() - bounds.exactCenterX()) > 2 * density ||
                         kotlin.math.abs(rect.centerY() - bounds.exactCenterY()) > 2 * density ||
                         rect.width() !in (bounds.width() - 16 * density)..(bounds.width() + 3 * density) ||
-                        kotlin.math.abs(rect.width() - rect.height()) > 2 * density
+                        kotlin.math.abs(rect.height() - (if (roomBack) rect.width() else bounds.height().toFloat())) > 2 * density
                     ) return@mapNotNull null
                 } else if (role.albumAction) {
                     val rect = Chain.bounds(layout) ?: return@mapNotNull null
@@ -339,6 +339,22 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
         return options.singleOrNull()
     }
 
+    // Start at the semantic action, then include its coincident wrappers
+    // (including sibling backdrops). Never enter the row of adjacent actions.
+    fun actionLayer(click: Any, root: Any, bounds: Rect, density: Float): PressLayer? {
+        var action = click
+        for (parent in generateSequence(abi.parentOf(click), abi::parentOf).take(7)) {
+            if (parent === root) break
+            val box = Chain.bounds(parent) ?: break
+            if (kotlin.math.abs(box.centerX() - bounds.exactCenterX()) > 3 * density ||
+                kotlin.math.abs(box.centerY() - bounds.exactCenterY()) > 3 * density ||
+                kotlin.math.abs(box.width() - box.height()) > 4 * density ||
+                box.width() !in (bounds.width() - 16 * density)..(bounds.width() + 8 * density)) break
+            action = parent
+        }
+        return exteriorLayer(action)
+    }
+
     private fun borders(layout: Any): List<Pair<Any, Draw>> = (Chain.read(layout) ?: emptyList()).mapNotNull { node ->
         val own = node.javaClass.declaredFields.filterNot { Modifier.isStatic(it.modifiers) }
             .onEach { it.isAccessible = true }
@@ -347,14 +363,15 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
             method.parameterCount == 3 && method.parameterTypes[0] == Long::class.javaPrimitiveType &&
                 method.parameterTypes[1].isEnum
         } } ?: return@mapNotNull null
-        val brush = own.singleOrNull { it.get(node)?.toString()?.startsWith("SolidColor(value=") == true }
+        val brush = own.singleOrNull { field -> !field.type.isPrimitive && field !== shape && node.javaClass.declaredConstructors.any { it.parameterTypes.contentEquals(arrayOf(width.type, field.type, shape.type)) } }
             ?: return@mapNotNull null
         if (node.javaClass.declaredConstructors.none { it.parameterTypes.contentEquals(arrayOf(
                 width.type, brush.type, shape.type)) }) return@mapNotNull null
         // Border delegates its cached draw to a separate Modifier.Node. Verify
         // the cache callback captures this exact border before suppressing it.
+        drawTypes.get(node.javaClass)?.let { return@mapNotNull node to it }
         own.mapNotNull { field ->
-            if (!field.type.isInterface || field === shape) return@mapNotNull null
+            if (field.type.isPrimitive || field === shape || field === brush) return@mapNotNull null
             val delegate = field.get(node) ?: return@mapNotNull null
             val draw = drawTypes.get(delegate.javaClass) ?: return@mapNotNull null
             val owns = fields.get(delegate.javaClass).filter { it.type.isInterface && it.type.methods.any {

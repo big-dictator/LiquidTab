@@ -253,6 +253,9 @@ fun MaterialManager(
             pageModifier = if (glasmioScene == null) Modifier.layerBackdrop(glassBackdrop) else Modifier) {
             ManagerPagePager(
                 pagerState = pagerState,
+                allowSwipe = selectedPage != ManagerPage.APPS ||
+                    (detailRoute != SystemUiSection.SHADE.route &&
+                        detailRoute?.startsWith(SystemUiSection.SHADE.route + "/") != true),
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 when (page) {

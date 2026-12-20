@@ -30,7 +30,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
@@ -264,7 +264,7 @@ internal fun ControlCenterOutlineEditor(
     val editingLayout = editing && selectedKey == null
     val panelSurface = MiuixTheme.colorScheme.surface
     val panelButton = Color(0xFFE2E2E2)
-    val liquidActions = editing && settings.liquidGlassEnabled && !settings.solidBarEnabled
+    val liquidActions = settings.liquidGlassEnabled && !settings.solidBarEnabled
     val actionBackdrop = rememberLayerBackdrop {
         drawRect(panelSurface)
         drawContent()
@@ -384,7 +384,7 @@ internal fun ControlCenterOutlineEditor(
                 x > control.x + control.width * .06f && x < control.x + control.width * .94f &&
                 y > control.y + control.height * .06f && y < control.y + control.height * .94f
         }?.let { control ->
-            val central = x > control.x + control.width * .19f && x < control.x + control.width * .81f &&
+            val central = x > control.x + control.width * .15f && x < control.x + control.width * .85f &&
                 y > control.y + control.height * .16f && y < control.y + control.height * .84f
             control.key to (central || liveArrangement.stack(control.key) != null)
         }
@@ -394,16 +394,7 @@ internal fun ControlCenterOutlineEditor(
     }
     val hoverKey = stackHover?.first
     val groupTarget = hoverKey.takeIf { stackHover?.second == true }
-    var armedStackTarget by remember { mutableStateOf<String?>(null) }
     val liveHover by rememberUpdatedState(hoverKey)
-    LaunchedEffect(hoverKey, groupTarget) {
-        if (armedStackTarget != hoverKey) armedStackTarget = null
-        if (groupTarget != null && armedStackTarget == null) {
-            if (liveArrangement.stack(groupTarget) == null) kotlinx.coroutines.delay(150)
-            armedStackTarget = groupTarget
-        }
-    }
-    val liveStackTarget by rememberUpdatedState(armedStackTarget)
     val proposed by remember(scroll, layoutTopInset) {
         derivedStateOf {
             drag?.takeIf { it.started }?.let { move ->
@@ -462,7 +453,7 @@ internal fun ControlCenterOutlineEditor(
             layoutError -> "当前尺寸无法放入网格，请调整位置后重试"
             stackDropError -> "每组最多叠放 7 个按钮，叠放需要 2×2 网格"
             drag?.started == true && drag?.stack == null && ControlCenterStack.accepts(drag?.key.orEmpty()) ->
-                "拖到另一按钮中央，等轮廓高亮后松手叠放"
+                "拖到另一按钮中央松手叠放，拖到边缘换位"
             else -> null
         }
         val end = with(density) { (width - start - right).coerceAtLeast(0f).toDp() }
@@ -497,7 +488,7 @@ internal fun ControlCenterOutlineEditor(
                     label = "control-center-reflow",
                 )
                 val inRadiusGroup = selectedGroup == control.cornerGroup
-                val isSelected = inRadiusGroup || editSelection == control.key || armedStackTarget == control.key
+                val isSelected = inRadiusGroup || editSelection == control.key || groupTarget == control.key
                 val stack = arrangement.stack(control.key)
                 val previewStack = proposed?.stack(control.key) ?: stack
                 val stackIcons = remember(previewStack, artworkRevision, cardLabels, icons) {
@@ -518,6 +509,8 @@ internal fun ControlCenterOutlineEditor(
                 val currentStack by rememberUpdatedState(stack)
                 var pressedMember by remember(control.key) { mutableIntStateOf(-1) }
                 val liveControl by rememberUpdatedState(control)
+                var dragCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                val currentTopOffset by rememberUpdatedState(topOffset)
                 val interaction = remember { MutableInteractionSource() }
                 val pressed = interaction.collectIsPressedAsState()
                 val value = if (inRadiusGroup) preview ?: percent(control) else percent(control)
@@ -640,9 +633,18 @@ internal fun ControlCenterOutlineEditor(
                                 pressedMember = hitMember(down.position)
                             }
                         })
-                        .then(if (control.key == "edit") Modifier else Modifier.pointerInput(control.key, topOffset) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { local ->
+                        .then(if (control.key == "edit") Modifier else Modifier
+                            .onGloballyPositioned { dragCoordinates = it }
+                            .pointerInput(control.key) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val press = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                                val local = press.position
+                                val origin = dragCoordinates?.takeIf { it.isAttached }?.localToRoot(local)
+                                    ?: return@awaitEachGesture
+                                // Track the same pointer in root coordinates while the tile moves,
+                                // resize handles appear and the board scrolls underneath it.
+                                try {
                                     val item = liveControl
                                     selectedKey = null
                                     if (draft == null) draft = liveBase
@@ -655,21 +657,26 @@ internal fun ControlCenterOutlineEditor(
                                     }
                                     selectedStackMember = member?.key
                                     drag = OutlineDrag(member?.key ?: item.key, item.x + (chip?.left ?: 0f).roundToInt(),
-                                        item.y + (chip?.top ?: 0f).roundToInt(), item.y + topOffset + local.y - scroll.value,
+                                        item.y + (chip?.top ?: 0f).roundToInt(), item.y + currentTopOffset + local.y - scroll.value,
                                         scroll.value, local.x - (chip?.left ?: 0f), stack = item.key.takeIf { chip != null }, chip = chip)
-                                },
-                                onDrag = { change, delta ->
-                                    change.consume()
-                                    drag = drag?.let {
-                                        val travel = it.delta + delta
-                                        it.copy(delta = travel, started = it.started || travel.getDistance() >= viewConfiguration.touchSlop)
+
+                                    while (true) {
+                                        val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                            .firstOrNull { it.id == press.id } ?: return@awaitEachGesture
+                                        val point = dragCoordinates?.takeIf { it.isAttached }?.localToRoot(change.position)
+                                            ?: return@awaitEachGesture
+                                        change.consume()
+                                        val travel = point - origin
+                                        drag = drag?.let {
+                                            it.copy(delta = travel, started = it.started || travel.getDistance() >= viewConfiguration.touchSlop)
+                                        }
+                                        if (!change.pressed) break
                                     }
-                                },
-                                onDragEnd = {
                                     val move = drag?.takeIf { it.started }
                                     // Use the final pointer position even if Compose has not
                                     // committed the hover highlight before ACTION_UP.
-                                    val destination = move?.let(::hoverAt)?.first
+                                    val hit = move?.let(::hoverAt)
+                                    val destination = hit?.first
                                     val existing = destination?.takeIf { liveArrangement.stack(it) != null }
                                     if (move != null && existing != null) {
                                         val merged = liveArrangement.stackWith(move.key, existing)
@@ -695,7 +702,7 @@ internal fun ControlCenterOutlineEditor(
                                             selectedStackMember = null
                                         }
                                     } else if (move != null) {
-                                        val merge = liveStackTarget?.takeIf { it == destination }
+                                        val merge = hit?.takeIf { it.second }?.first
                                         if (merge != null) {
                                             val merged = liveArrangement.stackWith(move.key, merge)
                                             if (merged != null) {
@@ -710,10 +717,10 @@ internal fun ControlCenterOutlineEditor(
                                                 ?.let(liveEdit)
                                         }
                                     }
+                                } finally {
                                     drag = null
-                                },
-                                onDragCancel = { drag = null },
-                            )
+                                }
+                            }
                         }),
                     contentAlignment = Alignment.Center,
                 ) {

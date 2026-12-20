@@ -101,6 +101,7 @@ internal object AppleMusicArtistOptics {
     }
     private val artwork = java.util.IdentityHashMap<Any, Surface>()
     private val toolbarItems = java.util.IdentityHashMap<Any, Surface>()
+    private val actionLayers = java.util.IdentityHashMap<Any, Surface>()
     private val movingLayouts = java.util.IdentityHashMap<Any, Surface>()
     private val nativePressLayouts = java.util.IdentityHashMap<Any, (Canvas) -> Int>()
     private val nativeToolbarFaces = java.util.IdentityHashMap<Any, () -> Boolean>()
@@ -132,12 +133,13 @@ internal object AppleMusicArtistOptics {
         }?.apply { isAccessible = true }
     }
     fun scaleMovingLayout(layout: Any, wrapper: Any): Pair<Canvas, Int>? {
+        val action = actionLayers[layout]
         val target = movingLayouts[layout]
         val native = nativePressLayouts[layout]
         val image = if (artwork.isEmpty()) null else artwork[layout]
-        if (target == null && native == null && image == null) return null
+        if (action == null && target == null && native == null && image == null) return null
         val canvas = canvasFields.get(wrapper.javaClass)?.get(wrapper) as? Canvas ?: return null
-        val count = image?.positionArtwork(canvas) ?: target?.scaleLayout(canvas) ?: native?.invoke(canvas) ?: -1
+        val count = action?.drawActionLayer(canvas) ?: image?.positionArtwork(canvas) ?: target?.scaleLayout(canvas) ?: native?.invoke(canvas) ?: -1
         return if (count >= 0) canvas to count else null
     }
     private val layers = WeakHashMap<RenderNode, Layer>()
@@ -185,6 +187,15 @@ internal object AppleMusicArtistOptics {
                 val target = surfaces[param.thisObject] ?: return
                 if (!target.enabled) return
                 val scope = param.args[0]
+                if (target.outerFace && target.grouped) {
+                    bridge.access.read(scope)?.let { (_, width, height) ->
+                        target.updateGeometry(width, height)
+                    }
+                    // Keep Compose content, including live tint and press feedback.
+                    bridge.content.invoke(scope)
+                    param.result = null
+                    return
+                }
                 val (canvas, width, height) = bridge.access.read(scope) ?: return
                 // The follower has no material of its own, even while its
                 // Compose draw bounds are changing during placement.
@@ -296,6 +307,13 @@ internal object AppleMusicArtistOptics {
     }
 
     fun bindToolbarPair(share: Surface, more: Surface) {
+        val first = share.pressLayer
+        val second = more.pressLayer
+        if (first != null && second != null && first.layout !== second.layout &&
+            first.draw == second.draw && share.sharesOwner(more)) {
+            share.claimAction(first)
+            more.claimAction(second)
+        } else ArtistDiagnostics.log("Pair has no distinct action layout branches")
         val left = share.native.toolbarItem ?: return
         val right = more.native.toolbarItem ?: return
         if (left.backdrop === right.backdrop || left.draw != right.draw) return
@@ -463,8 +481,56 @@ internal object AppleMusicArtistOptics {
         private var initialBackdropRetries = 0
         private var hasDrawnBackdrop = false
 
+        var outerFace = false
+            private set
+        private val glyphClip = Path()
+
+        fun claimAction(layer: AppleMusicArtistCompose.PressLayer) {
+            if (actionLayers.put(layer.layout, this) !== this) invalidateAppearance()
+        }
+
+        private fun releaseAction() {
+            pressLayer?.let { if (actionLayers[it.layout] === this) actionLayers.remove(it.layout) }
+            outerFace = false
+        }
+
+        // The layout hook runs in parent coordinates, outside the native circle.
+        // Draw the glass once here, then admit only the central glyph from each
+        // native branch. The hook restores the canvas after that LayoutNode.
+        fun drawActionLayer(canvas: Canvas): Int? {
+            outerFace = false
+            if (!enabled || !grouped) return null
+            val parent = pressLayer?.parentBounds?.invoke() ?: return null
+            val frame = faceBounds() ?: return null
+            val cx = frame.centerX() - parent.left
+            val cy = frame.centerY() - parent.top
+            val diameter = if (faceWidth > 0f) faceWidth else
+                (native.drawBounds?.invoke() ?: frame).width()
+            if (diameter <= 0f || !updateGeometry(diameter, diameter)) return null
+            val checkpoint = canvas.save()
+            try {
+                scaleLayout(canvas)
+                if (!groupBackgroundOwned) {
+                    val origin = canvas.save()
+                    canvas.translate(cx - diameter / 2f + groupLeft, cy - diameter / 2f)
+                    drawSolid(canvas)
+                    canvas.restoreToCount(origin)
+                }
+                glyphClip.rewind()
+                glyphClip.addCircle(cx, cy, min(diameter * .39f, 15f * density), Path.Direction.CW)
+                canvas.clipPath(glyphClip)
+                outerFace = true
+                return checkpoint
+            } catch (failure: Exception) {
+                canvas.restoreToCount(checkpoint)
+                ArtistDiagnostics.log("Action layer rejected: " + failure.javaClass.simpleName)
+                return null
+            }
+        }
+
         fun groupWith(partner: Surface?) {
             if (groupPartner === partner) return
+            releaseAction()
             groupPartner = partner
             ArtistDiagnostics.log("top group leader=$role partner=${partner?.role}")
             width = 0f
@@ -474,6 +540,7 @@ internal object AppleMusicArtistOptics {
 
         fun groupUnder(leader: Surface?) {
             if (groupLeader === leader) return
+            releaseAction()
             groupLeader = leader
             invalidateAppearance()
         }
@@ -710,6 +777,7 @@ internal object AppleMusicArtistOptics {
         }
 
         fun releaseResources() {
+            releaseAction()
             dropOutput()
             glass.release()
             ambient?.close()
@@ -734,6 +802,7 @@ internal object AppleMusicArtistOptics {
         fun invalidate() {
             if (owner.isAttachedToWindow) runCatching {
                 native.invalidate()
+                if (outerFace) pressLayer?.invalidate?.invoke()
             }
         }
 
@@ -741,7 +810,7 @@ internal object AppleMusicArtistOptics {
             invalidate()
             // The toolbar can retain its outer clipped recording even when
             // the inner background is dirty. A press also dirties this layer.
-            if (role.top && owner.isAttachedToWindow) pressLayer?.invalidate?.invoke()
+            if (role.top && !outerFace && owner.isAttachedToWindow) pressLayer?.invalidate?.invoke()
         }
 
         fun updateGeometry(nativeWidth: Float, h: Float): Boolean {
@@ -781,7 +850,7 @@ internal object AppleMusicArtistOptics {
                 contour.rewind()
                 val rect = RectF(0f, 0f, w, h)
                 if (continuous) contour.set(AppleMusicArtistCorners.glassPath(w, h, radius))
-                else if (role == Role.CARD || role.albumAction || partner != null) contour.setBottomBarSquircle(rect, radius, -1f)
+                else if (role == Role.CARD || role == Role.SEARCH || role.albumAction || partner != null) contour.setBottomBarSquircle(rect, radius, -1f)
                 else contour.addOval(rect, Path.Direction.CW)
                 refreshShadow(bottom.isDarkGlass())
                 cachedKey = null

@@ -1,6 +1,8 @@
 package io.github.offlineglass.hook.adapters.apple_music
 
 import android.content.Context
+import io.github.offlineglass.hook.adapters.spotify.SpotifyComposeIndex
+import io.github.offlineglass.hook.adapters.apple_music.AppleMusicArtistGlass.Role
 import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.view.View
@@ -51,6 +53,13 @@ internal class AppleMusicSearchGlass(private val context: Context) {
     private var observer: ViewTreeObserver? = null
     private var needsDiscovery = true
     private val layoutChanged = ViewTreeObserver.OnGlobalLayoutListener { needsDiscovery = true }
+    private var candidate: View? = null
+    private var owner: View? = null
+    private var surface: AppleMusicArtistOptics.Surface? = null
+    private var boundHost: GlassHostLayout? = null
+    private var validateAt = 0L
+    private var retryAt = 0L
+    private var attempts = 0
     private val bindings = LinkedHashMap<View, Binding>(4)
     private val location = IntArray(2)
 
@@ -73,12 +82,74 @@ internal class AppleMusicSearchGlass(private val context: Context) {
             needsDiscovery = false
             val scope = navigationScope?.takeIf { it.isAttachedToWindow && it.isShown }
                 ?: root.findViewById<View>(navHostId)?.also { navigationScope = it }
+            candidate = null
             discover(scope ?: root)
+            if (owner !== candidate || boundHost !== bottom) {
+                releaseCompose()
+                owner = candidate
+                boundHost = bottom
+            }
+            if (android.os.SystemClock.uptimeMillis() >= validateAt) attempts = 0
         }
         bindings.values.forEach { it.update(bottom) }
+        val compose = owner ?: return
+        if (!compose.isAttachedToWindow || !compose.isShown || bottom !== boundHost) {
+            releaseCompose()
+            needsDiscovery = true
+            return
+        }
+        if (bottom == null) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (attempts < 5 && now >= retryAt && (surface == null || attempts == 0 && now >= validateAt)) {
+            validateAt = now + 1200L
+            retryAt = now + (40L shl attempts++)
+            runCatching { bindCompose(compose, bottom) }.onFailure {
+                ArtistDiagnostics.log("Search binding rejected: " + it.javaClass.simpleName)
+            }
+            if (surface == null && attempts == 5) ArtistDiagnostics.log("Search: no unique input material")
+        }
+        surface?.let {
+            if (it.native.bounds()?.isEmpty != false) {
+                releaseCompose()
+                needsDiscovery = true
+            } else it.refresh()
+        }
     }
 
-    fun overlaps(other: Rect): Boolean = bindings.values.any { it.visible && Rect.intersects(it.bounds, other) }
+    private fun releaseCompose() {
+        surface?.let { AppleMusicArtistOptics.unbind(it.native.haze, it) }
+        surface = null
+        owner = null
+        boundHost = null
+        attempts = 0
+        retryAt = 0
+    }
+
+    private fun bindCompose(compose: View, bottom: GlassHostLayout) {
+        val density = resources.displayMetrics.density
+        val input = AppleMusicPageNodes.semantics(compose)?.singleOrNull {
+            it.editable && it.clickable && it.bounds.width() > compose.width / 2 &&
+                it.bounds.height().toFloat() in 32f * density..80f * density
+        } ?: return
+        val abi = OverflowDraw.abi(compose)
+        val layout = abi.root.invoke(compose) ?: return
+        val field = SpotifyComposeIndex.read(layout, abi.layoutNodes.invoke(compose))?.node(input.id) ?: return
+        val geometry = AppleMusicArtistCompose(abi)
+        val haze = geometry.material(field, layout, input.bounds, Role.SEARCH, density) ?: return
+        val face = geometry.solid(field, layout, input.bounds, density, Role.SEARCH, toolbarFace = true)
+        val native = haze.copy(covered = (haze.covered + face?.covered.orEmpty() +
+            listOfNotNull(face?.let { it.haze to it.draw })).filter { it.first !== haze.haze }.distinctBy { it.first })
+        val previous = surface
+        if (previous?.native?.haze === native.haze && previous.native.covered == native.covered) return
+        val next = AppleMusicArtistOptics.Surface(bottom, compose, Role.SEARCH, native, input.bounds)
+        if (AppleMusicArtistOptics.bind(native.haze, next)) {
+            previous?.let { AppleMusicArtistOptics.unbind(it.native.haze, it) }
+            surface = next
+        }
+        else AppleMusicArtistOptics.unbind(native.haze, next)
+    }
+
+    fun overlaps(other: Rect): Boolean = surface?.native?.bounds?.invoke()?.let { android.graphics.RectF.intersects(it, android.graphics.RectF(other)) } == true || bindings.values.any { it.visible && Rect.intersects(it.bounds, other) }
 
     fun restoreOptics() {
         needsDiscovery = true
@@ -86,6 +157,8 @@ internal class AppleMusicSearchGlass(private val context: Context) {
     }
 
     fun clear() {
+        releaseCompose()
+        candidate = null
         val tree = observer?.takeIf { it.isAlive } ?: root?.viewTreeObserver?.takeIf { it.isAlive }
         tree?.removeOnGlobalLayoutListener(layoutChanged)
         observer = null
@@ -148,6 +221,11 @@ internal class AppleMusicSearchGlass(private val context: Context) {
     }.getOrDefault(false)
 
     private fun discoverLanding(page: ViewGroup) {
+        val hosts = (0 until minOf(page.childCount, 16)).map { page.getChildAt(it) }.filter {
+            it.isShown && it.accessibilityNodeProvider != null &&
+                it.javaClass.methods.any { m -> m.name == "getLayoutNodes" && m.parameterCount == 0 }
+        }
+        hosts.singleOrNull()?.let { candidate = it }
         val target = page.uniqueChild(targetId) as? ViewGroup
         val blur = page.uniqueChild(blurId)
         if (target != null && blur != null) bind(page, landingId, blur, target)

@@ -22,7 +22,7 @@ internal object SystemUiFusionLayout {
     private data class Entry(val list: WeakReference<ViewGroup>, val nativeHeight: Int,
         val metrics: ControlCenterExpandedCardMetrics?,
         var size: ControlCenterLayout.Control? = null, var pendingRefresh: Boolean = false, var twoRows: Boolean = false,
-        var appliedRadius: Float? = null, var nativeExpandable: Boolean = false,
+        var appliedHeight: Int = 0, var appliedRadius: Float? = null, var nativeExpandable: Boolean = false,
         var restoreNativeMode: Boolean = false)
     private val entries = WeakHashMap<View, Entry>()
     private data class Circle(val background: WeakReference<View>, val more: Boolean)
@@ -165,7 +165,20 @@ internal object SystemUiFusionLayout {
         val listId = root.resources.getIdentifier("list", "id", PLUGIN)
         if (!binding.list.isInstance(list) || listId == 0 || list.id != listId) return null
         return Entry(WeakReference(list), list.layoutParams.height, ControlCenterExpandedCardMetrics.read(root.resources))
-            .also { entries[root] = it }
+            .also { state ->
+                entries[root] = state
+                // The outer panel can resize without laying out its fixed-height
+                // RecyclerView again. Only reconcile a missed height change.
+                root.addOnLayoutChangeListener { view, _, top, _, bottom, _, _, _, _ ->
+                    val height = bottom - top
+                    if (height > 0 && height != state.appliedHeight && !state.twoRows) {
+                        val child = state.list.get() ?: return@addOnLayoutChangeListener
+                        if (child.parent === view && child.isLaidOut) runCatching {
+                            arrange(binding, child, view, state)
+                        }.onFailure { SystemUiGlass.diagnostic("fusion resize: ${it.javaClass.simpleName}") }
+                    }
+                }
+            }
     }
 
     fun geometryChanged(root: View) {
@@ -223,8 +236,8 @@ internal object SystemUiFusionLayout {
     private fun arrange(binding: Binding, list: ViewGroup, root: View, entry: Entry) {
         val width = root.width
         val metrics = entry.metrics.takeIf { entry.twoRows && entry.size == null }
-        val height = metrics?.fusionHeight ?: entry.size?.height
-            ?: entry.metrics?.let { it.rowHeight + 2 * it.rowPadding } ?: root.height
+        // Center on the rendered card, not the plugin's nominal row height.
+        val height = root.height
         if (width <= 0 || height <= 0) return
         val columns = entry.size?.fixedFusionColumns ?: 4
         val items = binding.activeItems(list)
@@ -235,7 +248,8 @@ internal object SystemUiFusionLayout {
         }
         // Only the native device row owns these circles. The empty card and external service keep their own layout.
         if (circles.size != items.size || circles.isEmpty()) return
-        val rows = if (metrics == null) circles.groupBy { it.first.top }.toSortedMap()
+        val rows = if (metrics == null && !entry.twoRows) mapOf(0 to circles)
+        else if (metrics == null) circles.groupBy { it.first.top }.toSortedMap()
         else circles.groupBy { (item, background) ->
             if (list.top + item.top + background.top + background.height * .5f >= height * .5f) 1 else 0
         }.toSortedMap()
@@ -243,6 +257,7 @@ internal object SystemUiFusionLayout {
             metrics != null && rows.size > 2) return
         val radius = metrics?.radiusLimit ?: singleRowRadius(root, entry)
         if (!radius.isFinite()) return
+        entry.appliedHeight = height
         entry.appliedRadius = radius.takeIf { metrics == null }
         for ((rowPosition, row) in rows) {
             val ordered = row.sortedWith(compareBy<Pair<View, View>> { circlesByHolder[it.first]?.more == true }

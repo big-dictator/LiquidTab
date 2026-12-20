@@ -61,12 +61,13 @@ internal fun rememberManagerPagerState(
 internal fun BoxScope.ManagerPagePager(
     pagerState: PagerState,
     modifier: Modifier = Modifier,
+    allowSwipe: Boolean = true,
     content: @Composable (ManagerPage) -> Unit,
 ) {
     val pages = ManagerPage.available
     HorizontalPager(
         state = pagerState,
-        userScrollEnabled = LocalManagerSliderGesture.current?.active != true,
+        userScrollEnabled = allowSwipe && LocalManagerSliderGesture.current?.active != true,
         modifier = modifier,
         // Three bounded root pages: retain adjacent state instead of rebuilding
         // entire glass/control trees on repeated bottom-bar switches.

@@ -22,7 +22,7 @@ private val supportedVersions = mapOf(
     "com.netease.cloudmusic" to "9.6.45", // 网易云音乐
     "com.tencent.qqmusic" to "21.0.7.8", // QQ 音乐
     "com.spotify.music" to "9.2.8.2987", // Spotify
-    "com.apple.android.music" to "7.0.3", // Apple Music
+    "com.apple.android.music" to "7.1.0", // Apple Music
     "com.apple.android.music.classical" to "4.1", // Apple Music Classical
     "com.xingin.xhs" to "9.59.3", // 小红书
     "com.xunmeng.pinduoduo" to "8.36.0", // 拼多多
