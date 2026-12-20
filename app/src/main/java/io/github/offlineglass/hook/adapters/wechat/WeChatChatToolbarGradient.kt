@@ -7,7 +7,6 @@ import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
@@ -16,7 +15,6 @@ import android.widget.FrameLayout
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
-import io.github.offlineglass.hook.compat.XposedHelpers
 import io.github.offlineglass.hook.HookConfigReader
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -30,10 +28,30 @@ internal object WeChatChatToolbarGradient {
     private val clippingOwners = WeakHashMap<ViewGroup, State>()
     private val lastWindowBind = WeakHashMap<View, Long>()
     private var applying = false
-    private var bindingTypes: Pair<Class<*>, Class<*>>? = null
+    private var registeredContainer: Class<*>? = null
+    private const val CONTAINER = "androidx.appcompat.widget.ActionBarContainer"
+    private const val TOOLBAR = "androidx.appcompat.widget.Toolbar"
+
+    // Walk only the verified main pager's ancestors. An unrelated toolbar in
+    // an embedded conversation must not take ownership of the launcher header.
+    fun bindPager(pager: ViewGroup) {
+        if (!WeChatLauncherPages.isMainPager(pager)) return
+        var parent = pager.parent as? ViewGroup
+        repeat(16) {
+            val root = parent ?: return
+            if (root.childCount > 32) return
+            for (index in 0 until root.childCount) {
+                if (WeChatChatInsets.hasType(root.getChildAt(index), CONTAINER)) {
+                    refresh(root, pager)
+                    return
+                }
+            }
+            parent = root.parent as? ViewGroup
+        }
+    }
 
     fun bindWindow(window: View) {
-        val types = bindingTypes ?: return
+        val type = registeredContainer ?: return
         val now = android.os.SystemClock.uptimeMillis()
         if (now - (lastWindowBind[window] ?: 0L) < 400L) return
         lastWindowBind[window] = now
@@ -42,12 +60,14 @@ internal object WeChatChatToolbarGradient {
         var visited = 0
         while (queue.isNotEmpty() && visited++ < 384) {
             val view = queue.removeFirst()
-            if (types.first.isInstance(view)) {
+            if (type.isInstance(view)) {
                 val parent = view.parent as? ViewGroup ?: continue
-                refresh(parent, types.first, types.second)
+                refresh(parent)
             }
-            if (view is android.widget.AbsListView) continue
-            if (view is ViewGroup) for (i in 0 until view.childCount) queue += view.getChildAt(i)
+            if (view is android.widget.AbsListView || view.javaClass.name.contains("RecyclerView")) continue
+            if (view is ViewGroup) for (i in 0 until minOf(view.childCount, 384 - visited - queue.size)) {
+                queue += view.getChildAt(i)
+            }
         }
     }
 
@@ -78,7 +98,7 @@ internal object WeChatChatToolbarGradient {
             @Deprecated("Android no longer uses this value for rendering")
             override fun getOpacity(): Int = PixelFormat.TRANSPARENT
         }
-        val statusGradient = object : GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, statusColors(baseColor)) {
+        val statusGradient = object : WeChatStatusGradient(statusColors(baseColor)) {
             override fun draw(canvas: Canvas) {
                 if (!pullMaterial.isHidden) super.draw(canvas)
             }
@@ -88,7 +108,6 @@ internal object WeChatChatToolbarGradient {
         val originalOutline = container.outlineProvider
         var lastConfigCheck = 0L
         var layoutLogged = false
-        var evidenceWritten = false
         private val headerLocation = IntArray(2)
         private val rowLocation = IntArray(2)
 
@@ -136,7 +155,9 @@ internal object WeChatChatToolbarGradient {
             WeChatStatusGradientSurface.hide(status)
             return
         }
-        WeChatStatusGradientSurface.show(container, state.statusGradient, status)
+        val page = if (state.config?.topGradientBlurEnabled == true && !state.pullMaterial.isHidden)
+            state.pager.get() else null
+        WeChatStatusGradientSurface.show(container, state.statusGradient, status, page, state.config?.topGradientBlurEnabled == true)
     }
 
     private fun updatePullMaterial(state: State) {
@@ -183,23 +204,13 @@ internal object WeChatChatToolbarGradient {
     }
 
     fun install(loader: ClassLoader) {
-        WeChatStatusGradientSurface.install(loader)
-        XposedBridge.hookAllMethods(View::class.java, "setTranslationY", object : XC_MethodHook() {
+        val containerType = WeChatUiHooks.findClass(CONTAINER, loader)
+        WeChatUiHooks.findClass(TOOLBAR, loader).asSubclass(ViewGroup::class.java)
+        registeredContainer = containerType
+        WeChatUiHooks.hookAllMethods(View::class.java, "setTranslationY", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val state = containers[param.thisObject] ?: return
                 if (state.enabled) updatePullMaterial(state)
-            }
-        })
-        val containerType = XposedHelpers.findClass("androidx.appcompat.widget.ActionBarContainer", loader)
-        val toolbarType = XposedHelpers.findClass("androidx.appcompat.widget.Toolbar", loader)
-        bindingTypes = containerType to toolbarType
-        XposedBridge.hookAllMethods(android.app.Activity::class.java, "onPostResume", object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                val activity = param.thisObject as? android.app.Activity ?: return
-                if (activity.packageName != "com.tencent.mm") return
-                val decor = activity.window.decorView
-                decor.post { bindWindow(decor) }
-                decor.postDelayed({ bindWindow(decor) }, 400)
             }
         })
         // The launcher owns one AppCompat container paired with the main pager.
@@ -209,15 +220,15 @@ internal object WeChatChatToolbarGradient {
                 Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType, Int::class.javaPrimitiveType))
         }) containerOwner = containerOwner.superclass
-        XposedBridge.hookAllMethods(containerOwner ?: error("Missing AppCompat layout contract"), "onLayout", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(containerOwner ?: error("Missing AppCompat layout contract"), "onLayout", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val container = param.thisObject as? ViewGroup ?: return
                 if (!containerType.isInstance(container)) return
                 val parent = container.parent as? ViewGroup ?: return
-                refresh(parent, containerType, toolbarType)
+                refresh(parent)
             }
         })
-        XposedBridge.hookAllMethods(containerType, "setPrimaryBackground", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(containerType, "setPrimaryBackground", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (applying) return
                 val target = param.thisObject as? View ?: return
@@ -229,7 +240,7 @@ internal object WeChatChatToolbarGradient {
                 (native as? ColorDrawable)?.let { state.updateColor(it.color) }
             }
         })
-        XposedBridge.hookAllMethods(View::class.java, "setBackgroundDrawable", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(View::class.java, "setBackgroundDrawable", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (applying) return
                 val view = param.thisObject as? View ?: return
@@ -253,7 +264,7 @@ internal object WeChatChatToolbarGradient {
             }
         })
         for (method in listOf("setClipToPadding", "setClipChildren")) {
-            XposedBridge.hookAllMethods(ViewGroup::class.java, method, object : XC_MethodHook() {
+            WeChatUiHooks.hookAllMethods(ViewGroup::class.java, method, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (applying) return
                     val group = param.thisObject as? ViewGroup ?: return
@@ -266,7 +277,6 @@ internal object WeChatChatToolbarGradient {
                 }
             })
         }
-        WeChatTaskbarTitleGuard.install(loader)
     }
 
     private fun findLauncherPager(parent: ViewGroup): View? {
@@ -286,16 +296,18 @@ internal object WeChatChatToolbarGradient {
         return null
     }
 
-    private fun refresh(root: ViewGroup, containerType: Class<*>, toolbarType: Class<*>) {
+    private fun refresh(root: ViewGroup, livePager: ViewGroup? = null) {
         if (root.width <= 0 || root.height <= 0) return
-        var state = states[root]?.takeIf { it.valid(root) }
+        var state = states[root]?.takeIf { it.valid(root) && (livePager == null || it.pager.get() === livePager) }
         if (state == null) {
-            val pager = findLauncherPager(root) ?: return
+            val pager = livePager ?: findLauncherPager(root) ?: return
+            if (root.childCount > 32) return
             val candidates = (0 until root.childCount).mapNotNull { root.getChildAt(it) as? ViewGroup }
-                .filter { containerType.isInstance(it) }
+                .filter { WeChatChatInsets.hasType(it, CONTAINER) }
             val container = candidates.singleOrNull() ?: return
+            if (container.childCount > 32) return
             val toolbar = (0 until container.childCount).mapNotNull { container.getChildAt(it) as? ViewGroup }
-                .filter { toolbarType.isInstance(it) }.singleOrNull() ?: return
+                .filter { WeChatChatInsets.hasType(it, TOOLBAR) }.singleOrNull() ?: return
             states[root]?.actions?.dispose()
             states[root]?.title?.clear()
             val installed = State(root, container, toolbar, pager)
@@ -322,33 +334,6 @@ internal object WeChatChatToolbarGradient {
                         try { applyStatus(current) } finally { applying = false }
                     }
                     if (root.isShown) {
-                        if (current.enabled) {
-                            if (!current.evidenceWritten) {
-                                current.evidenceWritten = true
-                                val report = StringBuilder("header=${current.container.get()?.background?.javaClass?.name}\n")
-                                val pending = ArrayDeque<View>(); pending += root
-                                var visited = 0
-                                while (pending.isNotEmpty() && visited++ < 384) {
-                                    val view = pending.removeFirst()
-                                    if (WeChatLauncherPages.isConversationList(view)) {
-                                        var node: View? = view
-                                        while (node != null) {
-                                            val bg = node.background
-                                            report.append("${node.javaClass.name} top=${node.top} height=${node.height} pad=${node.paddingTop} clip=${node.clipBounds} bg=${bg?.javaClass?.name} color=${(bg as? ColorDrawable)?.color} flags=${(node as? ViewGroup)?.clipChildren}/${(node as? ViewGroup)?.clipToPadding}\n")
-                                            node = node.parent as? View
-                                        }
-                                        break
-                                    }
-                                    if (view is android.widget.AbsListView) continue
-                                    if (view is ViewGroup) for (i in 0 until view.childCount) pending += view.getChildAt(i)
-                                }
-                                val context = root.context.applicationContext
-                                val content = report.toString()
-                                if (io.github.offlineglass.BuildConfig.DEBUG) Thread {
-                                    runCatching { java.io.File(context.getExternalFilesDir(null), "liquidtab-wechat-top-evidence.txt").writeText(content) }
-                                }.start()
-                            }
-                        }
                         val now = android.os.SystemClock.uptimeMillis()
                         if (now - current.lastConfigCheck >= 1000L) {
                             current.lastConfigCheck = now
@@ -400,6 +385,7 @@ internal object WeChatChatToolbarGradient {
             if (view is ViewGroup && depth < 4) for (i in 0 until view.childCount) pending += view.getChildAt(i) to depth + 1
         }
         val config = HookConfigReader.cachedSnapshot("com.tencent.mm") ?: return
+        bound.config = config
         setEnabled(bound, config.enabled)
     }
 

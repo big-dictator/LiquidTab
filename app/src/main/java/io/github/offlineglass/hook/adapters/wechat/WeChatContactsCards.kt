@@ -12,7 +12,6 @@ import android.widget.RelativeLayout
 import android.widget.TextView
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.setBottomBarSquircle
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -22,11 +21,12 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 /** Draw continuous corners around the native address book sections. */
 internal object WeChatContactsCards {
     private val lists = WeakHashMap<ViewGroup, Cards>()
+    private var recyclerType: Class<*>? = null
     private var searchType: Class<*>? = null
     private var indexType: Class<*>? = null
 
     fun update(list: ViewGroup) {
-        val search = searchType ?: return
+        if (recyclerType?.isInstance(list) != true) return
         val cards = lists.getOrPut(list, ::Cards)
         if (HookConfigReader.cachedSnapshot("com.tencent.mm")?.enabled != true) {
             if (cards.clearMask()) list.invalidate()
@@ -35,7 +35,7 @@ internal object WeChatContactsCards {
         }
         // The baked clip is owned by the recycler's display list. Android can
         // reposition the native children without recording that parent again.
-        if (cards.refreshMask(list, search)) list.invalidate()
+        if (cards.refreshMask(list, searchType)) list.invalidate()
         indexType?.let { cards.updateIndex(list, it) }
     }
 
@@ -44,13 +44,13 @@ internal object WeChatContactsCards {
     }
 
     fun install(loader: ClassLoader) {
-        val recycler = Class.forName("com.tencent.mm.view.recyclerview.WxRecyclerView", false, loader)
-        val search = Class.forName("com.tencent.mm.ui.SearchEntranceBarView", false, loader)
+        val recycler = WeChatUiHooks.findClass("com.tencent.mm.view.recyclerview.WxRecyclerView", loader)
+        val search = runCatching { WeChatUiHooks.findClass("com.tencent.mm.ui.SearchEntranceBarView", loader) }.getOrNull()
         val draw = generateSequence(recycler as Class<*>) { it.superclass }
             .firstNotNullOf { type ->
                 runCatching { type.getDeclaredMethod("dispatchDraw", Canvas::class.java) }.getOrNull()
             }
-        XposedBridge.hookMethod(draw, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(draw, object : XC_MethodHook() {
             private val saves = WeakHashMap<MethodHookParam, Int>()
 
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -68,8 +68,9 @@ internal object WeChatContactsCards {
                 (param.args[0] as Canvas).restoreToCount(save)
             }
         })
+        recyclerType = recycler
         searchType = search
-        indexType = runCatching { Class.forName("com.tencent.mm.ui.base.AlphabetScrollBar", false, loader) }.getOrNull()
+        indexType = runCatching { WeChatUiHooks.findClass("com.tencent.mm.ui.base.AlphabetScrollBar", loader) }.getOrNull()
     }
 
     private class MaskSegments {
@@ -169,7 +170,7 @@ internal object WeChatContactsCards {
                 !it.isMarginRelative && it.getRule(RelativeLayout.ALIGN_PARENT_RIGHT) != 0
             }
 
-        private fun updateInsets(list: ViewGroup, searchType: Class<*>) {
+        private fun updateInsets(list: ViewGroup, searchType: Class<*>?) {
             val currentDensity = list.resources.displayMetrics.density
             if (width != list.width || density != currentDensity) {
                 width = list.width
@@ -208,7 +209,7 @@ internal object WeChatContactsCards {
             return true
         }
 
-        fun refreshMask(list: ViewGroup, searchType: Class<*>): Boolean {
+        fun refreshMask(list: ViewGroup, searchType: Class<*>?): Boolean {
             updateInsets(list, searchType)
             val count = list.childCount
             if (count == 0 || leftInset == 0 || rightInset == 0) return clearMask()
@@ -267,8 +268,8 @@ internal object WeChatContactsCards {
             return true
         }
 
-        private fun searchBar(header: LinearLayout, searchType: Class<*>): View? =
-            header.getChildAt(0)?.takeIf(searchType::isInstance)
+        private fun searchBar(header: LinearLayout, searchType: Class<*>?): View? =
+            header.getChildAt(0)?.takeIf { searchType?.isInstance(it) == true }
 
         private fun isShortcutHeader(row: LinearLayout): Boolean =
             row.orientation == LinearLayout.VERTICAL && row.width == width && row.childCount >= 3 &&

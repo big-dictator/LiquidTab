@@ -32,6 +32,7 @@ internal class NeteasePlayerState {
     var nativeBarTitle: View? = null
     var playerSceneProbeTarget: View? = null
     val visiblePlayerChildren = ArrayList<View>()
+    var discLayout: NeteaseDiscLayout? = null
     var visibleChildrenTarget: View? = null
     var hasNavigationBar = true
     var lastHomeSelected = -1

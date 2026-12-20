@@ -3,6 +3,7 @@ package io.github.offlineglass.hook.glasmio
 import android.graphics.Canvas
 import android.graphics.RenderNode
 import android.view.SurfaceView
+import android.webkit.WebView
 import android.view.View
 import android.view.ViewGroup
 import io.github.offlineglass.hook.compat.XC_MethodHook
@@ -19,19 +20,26 @@ internal object SurfaceSafeScene {
         override fun onViewDetachedFromWindow(v: View) { changes.incrementAndGet() }
     }
 
-    private fun track(surface: SurfaceView) {
+    private fun track(surface: View) {
         if (surfaces.put(surface, Unit) != null) return
         surface.addOnAttachStateChangeListener(listener)
         changes.incrementAndGet()
     }
 
     fun revision(): Long = changes.get()
-    private val surfaces = WeakHashMap<SurfaceView, Unit>()
+    private val surfaces = WeakHashMap<View, Unit>()
     private val node by lazy {
         runCatching { View::class.java.getDeclaredField("mRenderNode").apply { isAccessible = true } }.getOrNull()
     }
+
+    fun retained(view: View): RenderNode? =
+        (node?.get(view) as? RenderNode)?.takeIf { it.hasDisplayList() }
+
+    fun canReplay(): Boolean = node != null && observing
     private val observing by lazy {
         runCatching {
+            // Chromium Vulkan functors must not execute again in an offscreen
+            // blur pass. Keep the native window traversal as their only owner.
             XposedBridge.hookMethod(SurfaceView::class.java.getDeclaredMethod("onAttachedToWindow"),
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
@@ -39,11 +47,20 @@ internal object SurfaceSafeScene {
                         synchronized(surfaces) { track(surface) }
                     }
                 })
+            runCatching {
+                XposedBridge.hookMethod(WebView::class.java.getDeclaredMethod("onAttachedToWindow"),
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val web = param.thisObject as? WebView ?: return
+                            synchronized(surfaces) { track(web) }
+                        }
+                    })
+            }.onFailure { android.util.Log.w("LiquidTabGlasmio", "WebView tracking unavailable", it) }
         }.onFailure { android.util.Log.w("LiquidTabGlasmio", "Surface tracking unavailable", it) }.isSuccess
     }
 
     private fun seed(view: View, depth: Int) {
-        if (view is SurfaceView) track(view)
+        if (view is SurfaceView || view is WebView) track(view)
         if (view is ViewGroup && depth < 96)
             for (i in 0 until view.childCount) seed(view.getChildAt(i), depth + 1)
     }
@@ -66,8 +83,8 @@ internal object SurfaceSafeScene {
     }
 
     fun draw(c: Canvas, view: View, original: RenderNode, path: Set<View>?) {
-        if (view is SurfaceView || (path != null && !observing)) return
-        if (path == null || view !in path) {
+        if (view is SurfaceView || (view is WebView && view.layerType != View.LAYER_TYPE_HARDWARE) || (path != null && !observing)) return
+        if (view is WebView || path == null || view !in path) {
             c.drawRenderNode(original)
             return
         }

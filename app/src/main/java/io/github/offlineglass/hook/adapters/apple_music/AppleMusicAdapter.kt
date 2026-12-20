@@ -37,6 +37,9 @@ import kotlin.math.roundToInt
 
 internal object AppleMusicAdapter : TargetAdapter {
     private val toolbars = WeakHashMap<Activity, AppleMusicOverflowGlass>()
+    private val edges = WeakHashMap<Activity, AppleMusicEdgeGradients>()
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    override val rendersBottomEdgeInPage = true
     override val allowRenderNodeRefresh = true
     override val key = "apple_music"
     override val ownsNavigationFinding = true
@@ -71,6 +74,7 @@ internal object AppleMusicAdapter : TargetAdapter {
 
     override fun acceptPushedConfig(config: io.github.offlineglass.config.GlassConfig): Boolean {
         AppleMusicClassicAccent.applyConfig(config)
+        main.post { edges.values.forEach { it.configure(config) } }
         return true
     }
 
@@ -84,14 +88,22 @@ internal object AppleMusicAdapter : TargetAdapter {
         XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val activity = param.thisObject as? Activity ?: return
-                if (activity.javaClass.name !in spec.activityHints || !HookConfigReader.read(activity, spec.packageName).enabled) return
+                if (activity.javaClass.name !in spec.activityHints) return
+                val config = HookConfigReader.read(activity, spec.packageName)
+                val content = activity.findViewById<ViewGroup>(android.R.id.content)
+                if (content != null) {
+                    edges.getOrPut(activity) { AppleMusicEdgeGradients(content) }.configure(config)
+                }
+                if (!config.enabled) return
                 toolbars.getOrPut(activity) { AppleMusicOverflowGlass(activity) }
                     .watchFirstDraw(activity.window.decorView)
             }
         })
         XposedBridge.hookAllMethods(Activity::class.java, "onDestroy", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                toolbars.remove(param.thisObject as? Activity)?.dispose()
+                val activity = param.thisObject as? Activity ?: return
+                edges.remove(activity)?.dispose()
+                toolbars.remove(activity)?.dispose()
             }
         })
     }

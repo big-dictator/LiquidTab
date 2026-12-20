@@ -19,6 +19,27 @@ import io.github.offlineglass.targets.TargetSpec
 internal object NeteaseAdapter : TargetAdapter {
     private val viewportHookedClasses = HashSet<Class<*>>()
     override val key = "netease"
+    override val alwaysFullTabWidth = true
+    override val useGlasmioContour = true
+    override val managesNativeTabVisibility = true
+    override val ownsNavigationTap = true
+    override val managesHostSiblingOrder = true
+    override val snapIndicatorToSelectionOnRebind = true
+    override fun estimateSlotCount(group: ViewGroup, spec: TargetSpec) =
+        if (acceptsNavigationSource(group)) NETEASE_LABELS.size else 0
+    override fun acceptsNavigationSource(navigation: ViewGroup) =
+        if (navigation.javaClass.name == NETEASE_NAVIGATION_TAB_LAYOUT_CLASS)
+            NeteaseTabs.read(navigation) != null
+        else AdapterNavigationSearch.resourceEntryName(navigation) in miniPlayerIds
+    private val miniPlayerIds = setOf("minPlayerBarContainer", "minPlayerBar", "miniPlayBarReallyRoot")
+    override val recheckNavigationBindingOnLayout = true
+    override fun normalizeConfig(config: io.github.offlineglass.config.GlassConfig) =
+        config.copy(hiddenMask = config.hiddenMask and 6.inv())
+
+    override fun acceptPushedConfig(config: io.github.offlineglass.config.GlassConfig): Boolean {
+        NeteaseTabsSync.onConfig(config.hiddenMask and 6)
+        return false
+    }
     override fun surfaceOpacityScale(config: io.github.offlineglass.config.GlassConfig) = config.spotifyBarOpacity
     // The same finder can return a mini-player outside the home navigation.
     // Playback/queue actions are not page visits and must remain immediate.
@@ -39,12 +60,12 @@ internal object NeteaseAdapter : TargetAdapter {
         val navigation = AdapterNavigationSearch.findFirst(root) { view ->
             view.javaClass.name == "com.netease.cloudmusic.theme.ui.NavigationTabLayout" &&
                 view.isAttachedToWindow && view.visibility == View.VISIBLE &&
-                view.width > 0 && view.height > 0 && view.childCount in 3..6
+                view.width > 0 && view.height > 0 && view.childCount in 2..4
         }
         if (navigation != null) {
-            return NavigationCandidate(navigation, navigation.childCount.coerceIn(2, 7), 1_000)
+            if (NeteaseTabs.read(navigation) == null) return null
+            return NavigationCandidate(navigation, NETEASE_LABELS.size, 1_000)
         }
-        val miniPlayerIds = setOf("minPlayerBarContainer", "minPlayerBar", "miniPlayBarReallyRoot")
         val miniPlayer = AdapterNavigationSearch.findFirst(root) { view ->
             view.isAttachedToWindow && view.visibility == View.VISIBLE &&
                 view.width > 0 && view.height > 0 &&

@@ -33,13 +33,14 @@ internal object SystemUiMediaCardCorners {
         private val device = WeakReference(device)
         private var nativeLeft = device.left
         private var nativeTop = device.top
+        private var coverGlasmio = false
         private var appliedCoverRadius: Float? = null
         private var nativeCoverOutline: ViewOutlineProvider? = null
         private val wideOutline = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
                 val radius = appliedCoverRadius ?: return
                 if (view.width <= 0 || view.height <= 0) return
-                outline.setPath(SystemUiGlassCurve.contour(view.width.toFloat(), view.height.toFloat(), radius, slider = true))
+                outline.setPath(SystemUiGlassCurve.contour(view.width.toFloat(), view.height.toFloat(), radius, slider = true, glasmio = coverGlasmio))
             }
         }
         private var stockCoverBackground: Drawable? = null
@@ -152,7 +153,9 @@ internal object SystemUiMediaCardCorners {
                 artwork.outlineProvider = nativeCoverOutline
                 nativeCoverOutline = null
             }
-            if (appliedCoverRadius != artworkRadius) {
+            val glasmio = continuous && SystemUiGlass.config?.systemUiGlasmioCurve == true
+            if (appliedCoverRadius != artworkRadius || coverGlasmio != glasmio) {
+                coverGlasmio = glasmio
                 appliedCoverRadius = artworkRadius
                 artwork.invalidateOutline()
             }

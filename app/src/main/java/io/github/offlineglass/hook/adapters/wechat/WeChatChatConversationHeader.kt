@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.Matrix
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
@@ -19,7 +18,6 @@ import android.widget.TextView
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.roundToInt
@@ -122,7 +120,7 @@ internal class WeChatChatConversationHeader(private val scene: View) {
         private var touchRoot: View? = null
         private val clipStates = (ancestors + listOf(header, toolbar, layout) +
             generateSequence(back.parent as? ViewGroup) { it.parent as? ViewGroup }
-                .takeWhile { it !== layout }.take(4)).distinct().map(::ClipState)
+                .takeWhile { it !== layout }.take(4)).distinct().map(::WeChatChatClip)
         private val surfaces = listOf(header, toolbar, layout)
         private val statusPainter = ancestors.firstOrNull { view ->
             generateSequence<Class<*>>(view.javaClass) { it.superclass }.any { it.name == NATIVE_STATUS }
@@ -130,7 +128,7 @@ internal class WeChatChatConversationHeader(private val scene: View) {
         private var leftGlass: WeChatConversationGlassPanel? = null
         private var rightGlass: WeChatConversationGlassPanel? = null
         private var backButton: View? = null
-        private var statusGradient: GradientDrawable? = null
+        private var statusGradient: WeChatStatusGradient? = null
         private var darkGradient = false
         private var nativeOutline: ViewOutlineProvider? = null
         private val typography = WeChatActionTitleTypography(titleLabel)
@@ -169,7 +167,7 @@ internal class WeChatChatConversationHeader(private val scene: View) {
             val y = (header.height - side) / 2
 
             if (leftGlass == null) {
-                clipStates.forEach(ClipState::open)
+                clipStates.forEach(WeChatChatClip::open)
                 surfaces.forEach(WeChatChatComposerGlass::maskBackground)
                 // The native toolbar outline still casts a full-width shadow
                 // after its drawable stops painting. Keep the Z order and let
@@ -205,15 +203,13 @@ internal class WeChatChatConversationHeader(private val scene: View) {
                 GlassConfig.THEME_DARK -> true
                 else -> owner.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
             }
-            val gradient = statusGradient ?: GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, WeChatStatusGradientSurface.conversationColors(dark),
-            )
+            val gradient = statusGradient ?: WeChatStatusGradient(WeChatStatusGradientSurface.conversationColors(dark))
                 .also { statusGradient = it }
             if (darkGradient != dark) {
                 darkGradient = dark
                 gradient.colors = WeChatStatusGradientSurface.conversationColors(dark)
             }
-            WeChatStatusGradientSurface.showConversation(owner, gradient)
+            WeChatStatusGradientSurface.showConversation(owner, gradient, scene.takeIf { settings.topGradientBlurEnabled }, settings.topGradientBlurEnabled)
             return true
         }
 
@@ -328,7 +324,7 @@ internal class WeChatChatConversationHeader(private val scene: View) {
             backButton = null
             surfaces.forEach(WeChatChatComposerGlass::restoreBackground)
             if (header.outlineProvider == null) header.outlineProvider = nativeOutline
-            clipStates.asReversed().forEach(ClipState::restore)
+            clipStates.asReversed().forEach(WeChatChatClip::restore)
         }
     }
 
@@ -373,23 +369,6 @@ internal class WeChatChatConversationHeader(private val scene: View) {
         }
     }
 
-    private class ClipState(private val group: ViewGroup) {
-        private var children = group.clipChildren
-        private var padding = group.clipToPadding
-
-        fun open() {
-            children = group.clipChildren
-            padding = group.clipToPadding
-            group.clipChildren = false
-            group.clipToPadding = false
-        }
-
-        fun restore() {
-            if (!group.clipChildren) group.clipChildren = children
-            if (!group.clipToPadding) group.clipToPadding = padding
-        }
-    }
-
     companion object {
         private const val CHAT_LAYOUT = "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout"
         private const val ACTION_BAR_CONTAINER = "androidx.appcompat.widget.ActionBarContainer"
@@ -403,7 +382,7 @@ internal class WeChatChatConversationHeader(private val scene: View) {
             (44f * density).roundToInt().coerceAtMost(availableHeight)
 
         fun installTouchObserver() {
-            XposedBridge.hookAllMethods(Activity::class.java, "dispatchTouchEvent", object : XC_MethodHook() {
+            WeChatUiHooks.hookAllMethods(Activity::class.java, "dispatchTouchEvent", object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (touchOwners.isEmpty()) return
                     val root = (param.thisObject as? Activity)?.window?.peekDecorView() ?: return

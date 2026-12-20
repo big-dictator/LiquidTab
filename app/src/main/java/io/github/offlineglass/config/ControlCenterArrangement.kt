@@ -178,6 +178,18 @@ internal data class ControlCenterArrangement(
         )
     }
 
+    // Temporary projection only. Never serialize a system-hidden card as a user-hidden tile.
+    fun withoutDeviceCenter(): ControlCenterArrangement? {
+        if ("fusion" in hidden || board.controls.none { it.key == "fusion" }) return this
+        val group = stacks.firstOrNull { stack -> stack.members.any { it.key == "fusion" } }
+        val flat = if (group == null) this else removeStackMember(group.key, "fusion")
+        if ("fusion" in flat.stackedKeys) return null
+        return flat.copy(hidden = flat.hidden + "fusion").compact()
+    }
+
+    fun forStorage(): ControlCenterArrangement? =
+        if ("fusion" in hidden) copy(hidden = hidden - "fusion").compact() else this
+
     fun compact(): ControlCenterArrangement? {
         val grid = Grid(board, top)
         return pack(grid, visible.filterNot { it.key == "edit" }.sortedBy(grid::index))

@@ -47,7 +47,7 @@ internal class TiebaNavigationState(private val glassHost: GlassHostLayout) : Ap
         wasFeedCollapsed = isEnabled && collapsed
         feedBottomInsets.update(glassHost, isEnabled)
         if (isEnabled) bottomArtwork.prepareOptical(glassHost.navigationSource)
-        bottomGradient.updateBottom(glassHost, isEnabled)
+        bottomGradient.updateBottom(glassHost, isEnabled && !glassHost.config.bottomGradientBlurEnabled)
     }
 
     override fun navigationOpticalMixEnabled(): Boolean = isEnabled && bottomArtwork.opticalReady

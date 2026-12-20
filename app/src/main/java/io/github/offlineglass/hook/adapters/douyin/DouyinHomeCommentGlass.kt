@@ -314,12 +314,12 @@ internal object DouyinHomeCommentGlass {
                 appliedPadding = padding
                 list.setPaddingRelative(list.paddingStart, list.paddingTop, list.paddingEnd, padding)
             }
-            list.clipToPadding = false
+            if (list.clipToPadding) list.clipToPadding = false
 
             updateComposerClearance(footer, insets)
             appliedFooterZ = maxOf(originalFooterZ, branch.z + 1f - footer.elevation)
-            footer.translationZ = appliedFooterZ
-            divider?.alpha = 0f
+            if (footer.translationZ != appliedFooterZ) footer.translationZ = appliedFooterZ
+            if (divider != null && divider.alpha != 0f) divider.alpha = 0f
 
             // Inert trailing spacer views may have their own opaque fill.
             for (index in column.indexOfChild(footer) + 1 until column.childCount) {
@@ -510,7 +510,8 @@ internal object DouyinHomeCommentGlass {
         override val backdropSceneViewsAreDescendants = true
         override val allowsSoftwareBackdropCapture = false
         override fun resolveBackdropScene(host: View): View = binding.column
-        override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> = listOf(binding.listBranch)
+        private val sceneViews = listOf(binding.listBranch)
+        override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> = sceneViews
         // The list's RenderNode omits the sheet background. Restore it inside
         // the sampled scene so filtered text cannot blend with its sharp copy.
         override fun backdropSceneBaseColor(scene: View, fallback: Int): Int =

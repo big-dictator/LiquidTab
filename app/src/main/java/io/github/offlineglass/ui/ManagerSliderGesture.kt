@@ -8,6 +8,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 
@@ -49,5 +52,39 @@ internal fun Modifier.managerSliderGesture(): Modifier {
                 owner.release()
             }
         }
+    }
+}
+
+// Same callback ABI as Glasmio 0.1.6. Keep its native lens, value mapping and
+// release animation, but a down on the slider owns both axes until up/cancel.
+internal suspend fun AwaitPointerEventScope.awaitHorizontalControlGesture(
+    down: PointerInputChange,
+    allowPointerHandoff: Boolean = true,
+    onTap: ((PointerInputChange) -> Unit)? = null,
+    onDrag: ((PointerInputChange, Offset, Offset) -> Unit)? = null,
+    onDragEnd: (PointerInputChange, Offset) -> Unit = { _, _ -> },
+) {
+    down.consume()
+    var id = down.id
+    var shift = Offset.Zero
+    var dragged = false
+    while (true) {
+        val event = awaitPointerEvent()
+        val finger = event.changes.firstOrNull { it.id == id } ?: return
+        val position = finger.position + shift
+        val dx = finger.position.x - finger.previousPosition.x
+        finger.consume()
+        if (dx != 0f && (dragged || kotlin.math.abs(position.x - down.position.x) >= viewConfiguration.touchSlop)) {
+            dragged = true
+            onDrag?.invoke(finger, position, Offset(dx, 0f))
+        }
+        if (finger.pressed) continue
+        val next = event.changes.firstOrNull { allowPointerHandoff && it.pressed && !it.isConsumed }
+        if (next == null) {
+            if (dragged) onDragEnd(finger, position) else onTap?.invoke(finger)
+            return
+        }
+        id = next.id
+        shift = position - next.position
     }
 }

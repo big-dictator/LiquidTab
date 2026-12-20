@@ -1,22 +1,20 @@
 package io.github.offlineglass.hook.adapters.douyin
 
 import android.content.Context
-import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Path
 import android.view.View
 import android.view.ViewGroup
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
-import io.github.offlineglass.hook.adapters.AdapterBarLayout
 import io.github.offlineglass.hook.adapters.AppNavigationState
 import io.github.offlineglass.hook.adapters.AppVideoBackdrop
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.navigation.FeedCollapsePage
-import io.github.offlineglass.hook.navigation.EdgeNavigationCollapse
 
 /** All per-host Douyin navigation and page state lives with the Douyin adapter. */
 internal class DouyinNavigationState(context: Context) : AppNavigationState {
+    override val reserveContactHairline = true
     private val haloPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE
         color = android.graphics.Color.argb(28, 255, 255, 255)
@@ -45,9 +43,9 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
     private var chromeRoot = java.lang.ref.WeakReference<View>(null)
     override val blocksBackdropSampling: Boolean get() = pageController.shopPageActive
     override fun pauseBackdropWork(host: View): Boolean =
-        (pageController.profilePageActive() || pageController.messageComposerVisible(host.rootView) ||
-            DouyinSidebarPages.isVisible(host.rootView)) &&
-            (!host.isShown || host.alpha <= 0.001f)
+        (!host.isShown || host.alpha <= 0.001f) &&
+            (commentSheetVisible(host.rootView) || pageController.profilePageActive() ||
+                pageController.messageComposerVisible(host.rootView) || DouyinSidebarPages.isVisible(host.rootView))
 
     // The shared host retains its outer RenderNode while the live view scene is
     // active. Douyin's PixelCopy bitmap is painted into that node by value, so
@@ -134,65 +132,23 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
 
     override fun feedCollapseGestureScene(): View? = gestureContent.get()
 
-    private var searchTarget: Boolean? = null
-    private var searchProgress = 0f
-    private var searchMotion: ValueAnimator? = null
-    private var searchLayoutBase: AdapterBarLayout? = null
-    private var searchLayoutProgress = -1f
-    private var searchLayout: AdapterBarLayout? = null
-
     override fun onHostFrame(host: View) {
         val panel = host as? GlassHostLayout ?: return
-        val config = panel.config
-        if (config.enabled) pageController.updateMessageViewport(panel)
-        if (!config.enabled || !config.douyinTopBar || !config.douyinDetachedSearch) {
-            searchMotion?.cancel()
-            searchMotion = null
-            searchTarget = null
-            return
-        }
-        val show = panel.adapterSelectedIndex == 0
-        val previous = searchTarget
-        if (show == previous) return
-        searchTarget = show
-        searchMotion?.cancel()
-        val end = if (show) 1f else 0f
-        if (previous == null || !panel.isShown || searchProgress == end) {
-            searchMotion = null
-            searchProgress = end
-            panel.refreshAnimatedBarGeometry()
-        } else {
-            searchMotion = EdgeNavigationCollapse.animatePanels(searchProgress, end) {
-                searchProgress = it
-                panel.refreshAnimatedBarGeometry()
-            }.also { it.start() }
+        if (panel.config.enabled && !commentSheetVisible(host.rootView)) {
+            pageController.updateMessageViewport(panel)
         }
     }
 
-    override fun animatedBarLayout(base: AdapterBarLayout?, width: Int, height: Int): AdapterBarLayout? {
-        if (base?.actionIndex != DouyinTopBar.SEARCH_INDEX || searchTarget == null || searchProgress >= 1f) {
-            return base
-        }
-        if (searchLayoutBase == base && searchLayoutProgress == searchProgress) return searchLayout
-        val availableWidth = base.actionLeft + base.actionSize
-        val mainWidth = availableWidth - (availableWidth - base.mainWidth) * searchProgress
-        val actionSize = base.actionSize * searchProgress
-        return base.copy(
-            mainWidth = mainWidth,
-            expandedMainWidth = mainWidth,
-            actionLeft = availableWidth - actionSize,
-            actionSize = actionSize,
-            actionIndex = if (actionSize > 0f) base.actionIndex else -1,
-        ).also {
-            searchLayoutBase = base
-            searchLayoutProgress = searchProgress
-            searchLayout = it
+    override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean {
+        if (index != DouyinTopBar.SEARCH_INDEX || host !is GlassHostLayout ||
+            !host.config.enabled || !host.config.douyinDetachedSearch) return false
+        return when (host.adapterSelectedIndex) {
+            0, 1 -> DouyinTopBar.openSearch(host.rootView)
+            3 -> DouyinPageSearch.open(host.rootView, messages = true)
+            4 -> DouyinPageSearch.open(host.rootView, messages = false) || DouyinTopBar.openSearch(host.rootView)
+            else -> false
         }
     }
-
-    override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int): Boolean =
-        index == DouyinTopBar.SEARCH_INDEX && (host as? GlassHostLayout)?.adapterSelectedIndex == 0 &&
-            DouyinTopBar.openSearch(host.rootView)
 
     override fun onHostPreDraw(
         host: View,
@@ -219,15 +175,13 @@ internal class DouyinNavigationState(context: Context) : AppNavigationState {
             dwellSampleAt = -200L
             DouyinCommentLayoutHooks.markHome(root)
         }
+        if (commentSheetVisible(root)) return
         if (enabled) DouyinTopBar.recoverAttachedRow(root)
         (host as? io.github.offlineglass.hook.GlassHostLayout)?.let(DouyinTopBar::observeBottomHost)
         if (!DouyinSidebarPages.isVisible(root)) pageController.update(host, barHeightPx)
     }
 
     override fun onHostDetached() {
-        searchMotion?.cancel()
-        searchMotion = null
-        searchTarget = null
         nativeFeedRowHidden = false
         DouyinBottomDecorations.restore(chromeRoot.get())
         pageController.dispose()

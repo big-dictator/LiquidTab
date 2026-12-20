@@ -60,10 +60,9 @@ internal object BilibiliHomeFeedEdges {
         val invalidateDecorations: Method,
         private val grid: Class<*>,
     ) {
-        private data class FeedPadding(var left: Int, var right: Int, var applied: Boolean = false)
-        private val count = grid.getMethod("getSpanCount")
-        private val orientation = grid.getMethod("getOrientation")
-        private val paramsAccess = HashMap<Class<*>, Pair<Method, Method>?>()
+        private data class FeedPadding(var left: Int, var right: Int, var applied: Boolean = false,
+                                       var spans: BilibiliGridAccess.Spans? = null)
+        private val access = BilibiliGridAccess(grid, ViewGroup.MarginLayoutParams::class.java)
         private val feeds = WeakHashMap<ViewGroup, FeedPadding>()
         private var inlineComponentId = 0
         private var enabled = false
@@ -104,8 +103,10 @@ internal object BilibiliHomeFeedEdges {
 
         fun reconcilePadding(list: ViewGroup) {
             val state = feeds[list] ?: return
-            val useOuterEdges = enabled && runCatching { verticalGridSpanCount(list) == 2 }.getOrDefault(false)
-            if (useOuterEdges) {
+            state.spans = if (!enabled) null else runCatching {
+                layoutManager.invoke(list)?.takeIf(grid::isInstance)?.let(access::verticalPair)
+            }.getOrNull()
+            if (state.spans != null) {
                 if (!state.applied || list.paddingLeft != 0 || list.paddingRight != 0) {
                     if (!state.applied || list.paddingLeft != 0) state.left = list.paddingLeft
                     if (!state.applied || list.paddingRight != 0) state.right = list.paddingRight
@@ -128,23 +129,18 @@ internal object BilibiliHomeFeedEdges {
         }
 
         fun trim(list: ViewGroup, child: View, offsets: Rect) {
-            if (!enabled || feeds[list]?.applied != true) return
+            if (!enabled) return
+            val spans = feeds[list]?.spans ?: return
             val params = child.layoutParams as? ViewGroup.MarginLayoutParams ?: return
             if (offsets.left <= 0 && offsets.right <= 0 && params.leftMargin <= 0 && params.rightMargin <= 0) return
-            val access = paramsAccess.getOrPut(params.javaClass) {
-                runCatching {
-                    params.javaClass.getMethod("getSpanIndex") to params.javaClass.getMethod("getSpanSize")
-                }.getOrNull()
-            } ?: return
-            val index = runCatching { access.first.invoke(params) as Int }.getOrNull() ?: return
-            val size = runCatching { access.second.invoke(params) as Int }.getOrNull() ?: return
+            val slot = runCatching { spans.slot(params) }.getOrNull() ?: return
             val oldLeft = offsets.left
             val oldRight = offsets.right
-            if (size == 1 && index in 0..1) {
+            if (slot in 0..1) {
                 val rtl = list.layoutDirection == View.LAYOUT_DIRECTION_RTL
-                if ((index == 0) != rtl) offsets.left = minOf(0, oldLeft)
-                else offsets.right = minOf(0, oldRight)
-            } else if (size == 2 && index == 0 && inlineComponentId != 0 &&
+                if ((slot == 0) != rtl) offsets.left = minOf(oldLeft, -params.leftMargin.coerceAtLeast(0))
+                else offsets.right = minOf(oldRight, -params.rightMargin.coerceAtLeast(0))
+            } else if (slot == 2 && inlineComponentId != 0 &&
                 child is ViewGroup && (0 until child.childCount).any { child.getChildAt(it).id == inlineComponentId }) {
                 // The wide inline card can also have margins on its item layout params.
                 // Compensate in the decoration rect so recycled params stay native.
@@ -155,12 +151,6 @@ internal object BilibiliHomeFeedEdges {
                 reported = true
                 android.util.Log.i("LiquidTabBiliFeed", "$packageName home grid outer offsets active")
             }
-        }
-
-        private fun verticalGridSpanCount(list: ViewGroup): Int? {
-            val manager = layoutManager.invoke(list) ?: return null
-            if (!grid.isInstance(manager) || orientation.invoke(manager) != 1) return null
-            return count.invoke(manager) as Int
         }
 
     }

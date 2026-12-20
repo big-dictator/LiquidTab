@@ -100,8 +100,8 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
         val toolbarItem: ToolbarItem? = null,
         val drawBounds: (() -> RectF?)? = null,
     )
-    data class Artwork(val layout: Any, val draw: Method, val rect: RectF, val radiusX: Float,
-        val radiusY: Float, val clip: Clip?)
+    data class Artwork(val layout: Any, val draw: Method, val rect: RectF, val radius: Float,
+        val offsetX: Float, val clip: Clip?)
     data class Source(val node: RenderNode, val x: Float, val y: Float)
 
     data class PressLayer(val layout: Any, val draw: Method, val parentBounds: () -> RectF?,
@@ -401,10 +401,12 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
         val local = RectF(box)
         local.offset(-parent.left, -parent.top)
         val radius = 24f * density
-        val x = radius - (box.left - frame.left)
-        val y = radius - (box.top - frame.top)
-        return Artwork(layout, abi.draw, local, x, y,
-            clip(layout, layout, x / density, y / density, density, outerRadius = radius))
+        val inset = (frame.height() - box.height()) * .5f
+        val shift = inset - (box.left - frame.left)
+        if (inset <= 0f || inset >= radius || kotlin.math.abs(shift) > 8f * density) return null
+        val inner = radius - inset
+        return Artwork(layout, abi.draw, local, inner, shift,
+            clip(layout, layout, inner / density, inner / density, density, outerRadius = radius))
     }
 
     private fun clip(
@@ -443,6 +445,7 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
         private var original = field.get(modifier)
         private var cachedSize = 0L
         private var cachedOutline: Any? = null
+        private var glasmio = false
         private val replacement = Proxy.newProxyInstance(field.type.classLoader, arrayOf(field.type)) { proxy, method, args ->
             when {
                 method == outline -> {
@@ -453,7 +456,8 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
                         method.invoke(original, *args)
                     else {
                         if (cachedSize != size || cachedOutline == null) {
-                            val path = if (outerRadius > 0f) AppleMusicArtistCorners.artwork(w, h,
+                            val path = if (glasmio) AppleMusicArtistCorners.glassPath(w, h, rx)
+                            else if (outerRadius > 0f) AppleMusicArtistCorners.artwork(w, h,
                                 outerRadius, outerRadius - rx, outerRadius - ry) else Path().apply {
                                 val radius = if (albumPlay) AppleMusicArtistCorners.albumPlayRadius(h) else rx
                                 setBottomBarSquircle(RectF(0f, 0f, w, h), radius, -1f)
@@ -478,8 +482,13 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
             }
         }
 
-        fun update(enabled: Boolean): Boolean = runCatching {
+        fun update(enabled: Boolean, continuousGlass: Boolean = false): Boolean = runCatching {
             val current = field.get(modifier)
+            val changed = glasmio != continuousGlass
+            if (changed) {
+                glasmio = continuousGlass
+                cachedOutline = null
+            }
             if (enabled && current !== replacement) {
                 original = current
                 field.set(modifier, replacement)
@@ -487,6 +496,8 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
                     field.set(modifier, original)
                     throw error
                 }
+            } else if (enabled && changed) {
+                refresh()
             } else if (!enabled && current === replacement) {
                 field.set(modifier, original)
                 refresh()
@@ -505,7 +516,8 @@ internal class AppleMusicArtistCompose(private val abi: OverflowDraw.Abi) {
                             method.parameterTypes[1].isEnum && method.returnType.declaredClasses.isNotEmpty()
                     }
                 } ?: return null
-                if (member.get(node)?.toString()?.startsWith("RoundedCornerShape(") != true) return null
+                val current = member.get(node)?.toString() ?: return null
+                if (!current.startsWith("RoundedCornerShape(") && current != "ArtistContinuousOutline") return null
                 val outline = member.type.declaredMethods.singleOrNull {
                     it.parameterCount == 3 && it.parameterTypes[0] == Long::class.javaPrimitiveType
                 } ?: return null

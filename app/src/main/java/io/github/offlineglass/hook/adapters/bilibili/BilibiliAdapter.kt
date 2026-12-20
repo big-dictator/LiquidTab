@@ -45,6 +45,7 @@ internal object BilibiliAdapter : TargetAdapter {
             "story comments" to { BilibiliStoryCommentHooks.install(lpparam.classLoader) },
             "story video viewport" to { BilibiliStoryVideoViewport.install(lpparam.classLoader) },
             "playlist glass" to { BilibiliPlaylistGlassHooks.install() },
+            "search page" to { BilibiliSearchPage.install() },
             "home layout" to { BilibiliHomeLayoutHooks.install(lpparam.classLoader) },
             "home feed edges" to { BilibiliHomeFeedEdges.install(lpparam.classLoader, spec.packageName) },
         ).forEach { (name, install) ->
@@ -53,6 +54,7 @@ internal object BilibiliAdapter : TargetAdapter {
     }
     override fun acceptPushedConfig(config: GlassConfig): Boolean {
         BilibiliHomeFeedEdges.configChanged("tv.danmaku.bili", config)
+        BilibiliSearchPage.configChanged(config)
         return false
     }
     override val ownsNavigationFinding = true

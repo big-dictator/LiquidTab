@@ -19,9 +19,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.offlineglass.config.DESKTOP_WIDGET_SETTINGS_PACKAGE
+import io.github.offlineglass.config.DESKTOP_GLASMIO_CURVE_PERCENT
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.config.ManagerSettings
 import io.github.offlineglass.hook.adapters.mi_home.HomeNativeSettings
+import io.github.offlineglass.hook.adapters.mi_home.DesktopGlasmioCorner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -37,9 +39,12 @@ internal fun HomeMaterialMenu(settings: ManagerSettings, config: GlassConfig, ac
     val selected = if (config.homeLiquidGlassEnabled) 0 else 1
     ManagerAnchoredPopup(settings, materials, onSelect = {
         if (it != selected) actions.setAppConfig(DESKTOP_WIDGET_SETTINGS_PACKAGE,
-            config.copy(homeLiquidGlassEnabled = it == 0))
-    }, selectedIndex = selected) { row(materials[selected], it) }
+            config.copy(homeLiquidGlassEnabled = it == 0, homeGlasmioEnabled = false))
+    }, selectedIndex = selected, choiceTitle = "材质") { row(materials[selected], it) }
 }
+
+internal const val HOME_MATERIAL_DESCRIPTION =
+    "小组件透明度只调节小组件的底色，100% 时底色完全透明。"
 
 @Composable
 internal fun HomeNativeParameters(config: GlassConfig, actions: UiActions, miuix: Boolean) {
@@ -59,7 +64,7 @@ internal fun HomeNativeParameters(config: GlassConfig, actions: UiActions, miuix
 internal fun RestoreShadeMaterialAction(pkg: String, settings: ManagerSettings, actions: UiActions) {
     val config = settings.appConfigs[pkg] ?: settings.glass
     val maximum = io.github.offlineglass.hook.adapters.systemui.rememberSystemUiNativeBlurMaximum()
-    RestoreParametersButton {
+    val restore = {
         val limit = maximum.takeIf { it > 0 } ?: 130
         actions.setAppConfig(pkg, config.copy(
             systemUiBlurFraction = io.github.offlineglass.hook.adapters.systemui.systemUiBlurFractionAtRadius(30f, limit),
@@ -69,14 +74,21 @@ internal fun RestoreShadeMaterialAction(pkg: String, settings: ManagerSettings, 
             systemUiShadeRefractionRange = 1.7f,
         ))
     }
+    RestoreParametersButton(restore)
 }
 
 @Composable
-internal fun RestoreParametersButton(restore: () -> Unit) {
-    Row(Modifier.height(48.dp).clickable(onClick = restore), verticalAlignment = Alignment.CenterVertically) {
+internal fun RestoreParametersButton(restore: () -> Unit) =
+    RestoreToolbarButton("恢复默认", 0.dp, restore)
+
+@Composable
+private fun RestoreToolbarButton(label: String, inset: androidx.compose.ui.unit.Dp, restore: () -> Unit) {
+    if (LocalDemoScene.current != null) return SystemToolbarButton(label, Icons.Filled.Restore, restore)
+    Row(Modifier.height(48.dp).clickable(onClick = restore).padding(horizontal = inset),
+        verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(4.dp))
-        ManagerMiuixText("恢复默认", fontSize = 14.sp, maxLines = 1)
+        ManagerMiuixText(label, fontSize = 14.sp, maxLines = 1)
     }
 }
 
@@ -84,8 +96,12 @@ internal fun restoreSettingsSliders(settings: ManagerSettings, actions: UiAction
     val c = settings.glass
     val defaults = io.github.offlineglass.config.GlassConfig()
     val layout = c.copy(fullBarSideMarginPercent = 100f, bottomBarMarginPercent = 100f)
-    val restored = if (c.glassmioEnabled) layout.copy(
+    val restored = if (settings.usesGlasmioControls) layout.copy(
         glasmioBarHeight = defaults.glasmioBarHeight, glasmioTransparency = defaults.glasmioTransparency,
+        glasmioDiffusionFill = defaults.glasmioDiffusionFill,
+        glasmioBlendWeight = defaults.glasmioBlendWeight,
+        glasmioDarkRollOff = defaults.glasmioDarkRollOff,
+        glasmioBlurRadius = defaults.glasmioBlurRadius,
     ) else layout.copy(
         barHeight = defaults.barHeight, liquidViscosity = defaults.liquidViscosity,
         flowHorizontalStrength = defaults.flowHorizontalStrength, flowVerticalStrength = defaults.flowVerticalStrength,
@@ -105,7 +121,7 @@ internal fun RestoreDesktopParameters(pkg: String, menu: Boolean, settings: Mana
             homeShortcutGlassBlurRadius = 1.8f, homeShortcutBlurRadius = 10f,
             homeMenuTintOpacity = 50f, homeMenuDimAmount = 50f,
         ) else c.copy(
-            homeGlassHighlightStrength = 50f, homeGlassTintOpacity = 10f,
+            homeWidgetTintStrength = 40f,
             homeGlassBlurRadius = 0f, homeGlassRefractionPercent = 350f,
         ))
     }
@@ -114,14 +130,10 @@ internal fun RestoreDesktopParameters(pkg: String, menu: Boolean, settings: Mana
 @Composable
 internal fun RestoreDockAction(settings: ManagerSettings, actions: UiActions) {
     val config = settings.appConfigs[DESKTOP_WIDGET_SETTINGS_PACKAGE] ?: settings.glass
-    Row(Modifier.height(48.dp).clickable {
+    RestoreToolbarButton("恢复原生布局", 6.dp) {
         actions.setAppConfig(DESKTOP_WIDGET_SETTINGS_PACKAGE, config.copy(
             homeDockMarginPercent = 100f, homeDockHeightPercent = 100f,
-            homeDockRadiusPercent = 100f, homeDockCurvePercent = 100f))
-    }.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(4.dp))
-        ManagerMiuixText("恢复原生布局", fontSize = 14.sp, maxLines = 1)
+            homeDockRadiusPercent = 100f))
     }
 }
 
@@ -190,7 +202,6 @@ internal fun HomeDockEditor(config: GlassConfig, padding: PaddingValues, actions
     val margin = remember(config.homeDockMarginPercent) { mutableFloatStateOf(config.homeDockMarginPercent) }
     val height = remember(config.homeDockHeightPercent) { mutableFloatStateOf(config.homeDockHeightPercent) }
     val radius = remember(config.homeDockRadiusPercent) { mutableFloatStateOf(config.homeDockRadiusPercent) }
-    val curve = remember(config.homeDockCurvePercent) { mutableFloatStateOf(config.homeDockCurvePercent) }
     @Composable fun slider(label: String, value: Float, range: ClosedFloatingPointRange<Float>,
         preview: MutableFloatState, save: (Float) -> Unit) {
         key(value) {
@@ -205,9 +216,6 @@ internal fun HomeDockEditor(config: GlassConfig, padding: PaddingValues, actions
         slider("高度", config.homeDockHeightPercent, 75f..130f, height, actions.setHomeDockHeight)
         slider("圆角大小", config.homeDockRadiusPercent, 0f..200f, radius) {
             actions.setAppConfig(DESKTOP_WIDGET_SETTINGS_PACKAGE, config.copy(homeDockRadiusPercent = it))
-        }
-        slider("连续曲线强度", config.homeDockCurvePercent, 0f..200f, curve) {
-            actions.setAppConfig(DESKTOP_WIDGET_SETTINGS_PACKAGE, config.copy(homeDockCurvePercent = it))
         }
     }
     val ink = if (miuix) MiuixTheme.colorScheme.primary else MaterialTheme.colorScheme.primary
@@ -231,6 +239,7 @@ internal fun HomeDockEditor(config: GlassConfig, padding: PaddingValues, actions
         if (g != null) {
             val path = remember { Path() }
             val iconPath = remember { Path() }
+            val corners = remember { DesktopGlasmioCorner() }
             Canvas(Modifier.fillMaxSize()) {
                 val sx = size.width / g[0]
                 val sy = size.height / g[1]
@@ -238,26 +247,10 @@ internal fun HomeDockEditor(config: GlassConfig, padding: PaddingValues, actions
                 val h = max(g[3] * height.floatValue.toInt() * .01f, min(g[3], g[4]))
                 val w = g[0] - 2 * inset
                 val r = min(min(w, h) * .5f, g[5] * radius.floatValue.toInt() * .01f)
-                val strength = curve.floatValue.toInt() * .01f
+                val strength = DESKTOP_GLASMIO_CURVE_PERCENT / 100f
                 path.reset()
-                for (corner in 0..3) {
-                    val right = corner == 1 || corner == 2
-                    val bottom = corner >= 2
-                    val cx = if (right) g[0] - inset - r else inset + r
-                    val cy = g[1] - inset - if (bottom) r else h - r
-                    for (j in 0..32) {
-                        val step = if (corner % 2 == 0) j else 32 - j
-                        val angle = step * (PI / 64)
-                        val x = cos(angle).toFloat()
-                        val y = sin(angle).toFloat()
-                        val fourth = 1f / sqrt(sqrt(x*x*x*x + y*y*y*y))
-                        val vendor = g.getOrNull(8 + step) ?: 1f
-                        val k = if (strength <= 1f) 1f + strength * (vendor - 1f)
-                            else vendor + (strength - 1f) * (fourth - vendor)
-                        val px = (cx + (if (right) r else -r) * k * x) * sx
-                        val py = (cy + (if (bottom) r else -r) * k * y) * sy
-                        if (corner == 0 && j == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                    }
+                corners.outline(inset, g[1]-inset-h, w, h, r, strength) { x, y, first ->
+                    if (first) path.moveTo(x*sx, y*sy) else path.lineTo(x*sx, y*sy)
                 }
                 path.close()
                 if (config.homeDockEnabled) drawPath(path, ink.copy(alpha = .09f))

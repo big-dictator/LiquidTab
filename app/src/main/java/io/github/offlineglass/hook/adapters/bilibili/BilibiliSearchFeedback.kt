@@ -16,7 +16,10 @@ import io.github.offlineglass.hook.GlassHostLayout
 import java.lang.ref.WeakReference
 
 /** Shared Bilibili search feedback; the native search action keeps touch ownership. */
-internal class BilibiliSearchFeedback(private val wholeView: Boolean = false) {
+internal class BilibiliSearchFeedback(
+    private val wholeView: Boolean = false,
+    private val onProgress: ((Float) -> Unit)? = null,
+) {
     var progress = 0f; private set
     private var held = false
     private var host = WeakReference<View>(null)
@@ -60,6 +63,7 @@ internal class BilibiliSearchFeedback(private val wholeView: Boolean = false) {
             interpolator = if (pressed) DecelerateInterpolator() else OvershootInterpolator(1.1f)
             addUpdateListener {
                 progress = it.animatedValue as Float
+                onProgress?.invoke(progress)
                 host.get()?.let { view ->
                     if (wholeView) {
                         view.scaleX = 1f + .035f * progress
@@ -81,7 +85,7 @@ internal class BilibiliSearchFeedback(private val wholeView: Boolean = false) {
             kotlin.math.abs(drawnBounds.right - bounds.right) > 1f) return
         val radius = maxOf(bounds.width() * .65f, bounds.height())
         lightMatrix.setScale(radius, radius)
-        lightMatrix.postTranslate(bounds.left + lightX * bounds.width(), lightY * bounds.height())
+        lightMatrix.postTranslate(bounds.left + lightX * bounds.width(), bounds.top + lightY * bounds.height())
         light.setLocalMatrix(lightMatrix)
         paint.alpha = (progress.coerceIn(0f, 1f) * 255f).toInt()
         val saved = canvas.save()
@@ -96,6 +100,7 @@ internal class BilibiliSearchFeedback(private val wholeView: Boolean = false) {
         animator = null
         held = false
         progress = 0f
+        onProgress?.invoke(0f)
         host.get()?.let {
             if (wholeView) { it.scaleX = 1f; it.scaleY = 1f }
             it.invalidate()

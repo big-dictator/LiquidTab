@@ -1,11 +1,7 @@
 package io.github.offlineglass.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.isSystemInDarkTheme
 import io.github.offlineglass.config.ColorMode
@@ -63,7 +59,6 @@ fun ManagerRoot(settings: ManagerSettings, actions: UiActions) {
     CompositionLocalProvider(LocalManagerSliderGesture provides sliderGestures,
         LocalControlCenterStackPage provides controlCenterStackPage,
         LocalOutlineToolbar provides outlineToolbar,
-        LocalDialogSettings provides settings,
         LocalManagerControlPrimary provides (if (settings.uiMode == UiMode.MATERIAL) androidx.compose.material3.MaterialTheme.colorScheme.primary
             else top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primary),
         LocalManagerLanguage provides settings.language,
@@ -71,20 +66,39 @@ fun ManagerRoot(settings: ManagerSettings, actions: UiActions) {
         LocalIosAccentColor provides controlAccent,
         LocalIosDark provides dark, LocalIosSmoothing provides settings.glass.cornerSmoothing) {
     val rootBackdrop = rememberLayerBackdrop()
-    var rootNoticeVisible by androidx.compose.runtime.remember { mutableStateOf(false) }
+    val alertScene = rememberManagerGlasmioScene(Color.Transparent)
+    var alertMounted by remember { mutableStateOf(false) }
     var popupMenu by androidx.compose.runtime.remember { mutableStateOf<ManagerPopupMenu?>(null) }
     var confirmation by remember { mutableStateOf<ManagerConfirmation?>(null) }
-    val confirmationTransition = androidx.compose.animation.core.updateTransition(confirmation, label = "managerConfirmation")
     var frostConfirmation by rememberSaveable { mutableStateOf(false) }
     val settingsActions = actions.copy(setFrostedGlassEnabled = { enabled ->
         if (enabled && settings.glass.blurRadius == 0f) frostConfirmation = true
         else actions.setFrostedGlassEnabled(enabled)
     })
+    val notice = rememberRootPermissionNotice()
+    val alert = confirmation?.let { request ->
+        ManagerAlert(request.title, request.body,
+            onDismiss = { if (confirmation === request) confirmation = null },
+            onConfirm = {
+                if (confirmation === request) {
+                    confirmation = null
+                    request.confirm()
+                }
+            })
+    } ?: if (frostConfirmation) {
+        ManagerAlert("开启磨砂玻璃", "当前模糊半径为 0。确认后将半径设为 4，并开启磨砂玻璃。",
+            onDismiss = { frostConfirmation = false },
+            onConfirm = {
+                if (frostConfirmation) {
+                    frostConfirmation = false
+                    actions.setFrostedGlassEnabled(true)
+                }
+            })
+    } else notice.takeIf { popupMenu == null }
     Box(Modifier.fillMaxSize()) {
-    val needsBackdrop = rootNoticeVisible || frostConfirmation ||
-        ((confirmation != null || confirmationTransition.currentState != null) && !settings.solidBarEnabled) ||
-        (popupMenu != null && !settings.solidBarEnabled)
-    Box(Modifier.fillMaxSize().then(if (needsBackdrop) Modifier.layerBackdrop(rootBackdrop) else Modifier)) {
+    Box(Modifier.fillMaxSize()
+        .then(if (alert != null || alertMounted) Modifier.managerGlasmioSource(alertScene) else Modifier)
+        .then(if (popupMenu != null && !settings.solidBarEnabled) Modifier.layerBackdrop(rootBackdrop) else Modifier)) {
         CompositionLocalProvider(LocalOpenManagerPopupMenu provides { popupMenu = it }, LocalManagerConfirmation provides { confirmation = it }) {
             when (settings.uiMode) {
                 UiMode.MATERIAL -> MaterialManager(settings, selectedPage, onSelected, settingsActions)
@@ -95,30 +109,7 @@ fun ManagerRoot(settings: ManagerSettings, actions: UiActions) {
     popupMenu?.let { menu ->
         ManagerGlassPopupMenu(settings, rootBackdrop, menu, dark, onDismiss = { popupMenu = null })
     }
-    RootPermissionNotice(rootBackdrop, dark, settings.glass.blurRadius, suppressed = frostConfirmation || popupMenu != null || confirmation != null,
-        highlightStrength = settings.glass.darkBarHighlightStrength) {
-        rootNoticeVisible = it
-    }
-    confirmationTransition.AnimatedContent(modifier = Modifier.fillMaxSize(), transitionSpec = {
-        (fadeIn(tween(180)) togetherWith fadeOut(tween(150))).using(null)
-    }) { request ->
-        if (request == null) return@AnimatedContent
-        ManagerGlassDialog(rootBackdrop, dark, settings.glass.blurRadius, request.title, request.body,
-            "取消", "确认", onDismiss = { confirmation = null }, onConfirm = {
-                if (confirmation === request) {
-                    confirmation = null
-                    request.confirm()
-                }
-            }, highlightStrength = settings.glass.darkBarHighlightStrength)
-    }
-    if (frostConfirmation) {
-        ManagerGlassDialog(rootBackdrop, dark, settings.glass.blurRadius, "开启磨砂玻璃",
-            "当前模糊半径为 0。确认后将半径设为 4，并开启磨砂玻璃。",
-            "取消", "确认", onDismiss = { frostConfirmation = false }, onConfirm = {
-                actions.setFrostedGlassEnabled(true)
-                frostConfirmation = false
-            }, highlightStrength = settings.glass.darkBarHighlightStrength)
-    }
+    ManagerGlassDialog(alertScene, alert) { alertMounted = it }
     }
     }
 }

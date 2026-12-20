@@ -601,18 +601,19 @@ internal object SystemUiControlArrangement {
     }
 
     private fun plan(api: Api, panel: Panel, manager: Any, recycler: Any?, count: Int): Plan? {
-        val saved = arrangement ?: return null
+        val stored = arrangement ?: return null
         val view = panel.view.get() ?: return null
         val adapter = panel.adapter.get() ?: return null
         if (count !in 1..160 || view.width <= 0 || view.height <= 0 || view.rootView.width <= 0 ||
-            kotlin.math.abs(view.rootView.width - saved.board.width) > 2) {
-            panel.stage = "viewport-${view.width}x${view.height}-${view.rootView.width}-${saved.board.width}-$count"
+            kotlin.math.abs(view.rootView.width - stored.board.width) > 2) {
+            panel.stage = "viewport-${view.width}x${view.height}-${view.rootView.width}-${stored.board.width}-$count"
             return null
         }
         val entries = api.entries(adapter)
         if (entries.size != count) { panel.stage = "count-${entries.size}-$count"; return null }
         val nativeKeys = entries.mapNotNull { it.first }
         if (nativeKeys.distinct().size != nativeKeys.size) { panel.stage = "duplicate-roles"; return null }
+        val saved = if ("fusion" in nativeKeys) stored else stored.withoutDeviceCenter() ?: return null
         val fusion = saved.visible.firstOrNull { it.key == "fusion" }
         var supported = if (fusion?.fixedFusionColumns != null && !SystemUiFusionLayout.available(view.javaClass.classLoader)) {
             val full = saved.resizeFusion(4, fromLeft = false) ?: saved.resizeFusion(4, fromLeft = true) ?: return null

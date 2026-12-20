@@ -13,12 +13,11 @@ internal object SystemUiGlassCurve {
     private const val MAX_SPLITS = 8
     private const val CORNER_SAMPLES = 17
 
-    fun stackDetail(width: Float, height: Float, radius: Float, continuous: Boolean): Path =
-        if (continuous) contour(width, height, radius, slider = true)
+    fun stackDetail(width: Float, height: Float, radius: Float, continuous: Boolean, glasmio: Boolean = false): Path =
+        if (continuous) contour(width, height, radius, slider = true, glasmio = glasmio)
         else Path().apply { addRoundRect(0f, 0f, width, height, radius, radius, Path.Direction.CW) }
 
-    // Sample the same corner the editor draws. Each ray is parameterized by
-    // y / (x + y) in corner coordinates, so the lens needs no trigonometry.
+    // Legacy slider and stack rims use the same sampled corner as their editor.
     fun cornerRim(path: Path, width: Float, height: Float, extentX: Float, extentY: Float): FloatArray {
         val points = path.approximate(.12f)
         val cornerX = width - extentX
@@ -44,11 +43,10 @@ internal object SystemUiGlassCurve {
     }
 
     fun contour(width: Float, height: Float, radius: Float, bottomRadius: Float = radius,
-        slider: Boolean = false, preserveRadiusExtent: Boolean = false): Path {
+        slider: Boolean = false, preserveRadiusExtent: Boolean = false, glasmio: Boolean = false): Path {
+        if (glasmio) return SystemUiGlasmioCurve.contour(width, height, radius, bottomRadius)
         if (slider) return Path().apply { setBottomBarSquircle(RectF(0f, 0f, width, height), radius, -1f) }
         if (radius != bottomRadius) {
-            // Compose two MIUIX contours in geometry space. Both have straight
-            // sides at the midline, including when either end has square corners.
             fun end(r: Float, from: Float, to: Float): Path {
                 val half = Path().apply { addRect(0f, from, width, to, Path.Direction.CW) }
                 return contour(width, height, r, preserveRadiusExtent = preserveRadiusExtent)
@@ -66,8 +64,9 @@ internal object SystemUiGlassCurve {
 
     @JvmOverloads
     fun build(width: Float, height: Float, radius: Float, bottomRadius: Float = radius,
-        slider: Boolean = false, preserveRadiusExtent: Boolean = false): Path {
-        val squircle = contour(width, height, radius, bottomRadius, slider, preserveRadiusExtent)
+        slider: Boolean = false, preserveRadiusExtent: Boolean = false, glasmio: Boolean = false): Path {
+        val squircle = contour(width, height, radius, bottomRadius, slider, preserveRadiusExtent, glasmio)
+        if (glasmio) return squircle // Already composed entirely of lines and quadratics.
         val native = Path().apply { fillType = squircle.fillType }
         val points = FloatArray(8)
         val iterator = squircle.pathIterator
@@ -82,9 +81,6 @@ internal object SystemUiGlassCurve {
             PathIterator.VERB_DONE -> break
             else -> error("Unsupported native glass path segment")
         }
-        // Skia's convexity classifier rejects these subdivided quadratic contours.
-        // The native glass prepass accepts them. Verify the extent and use the
-        // per-segment error bound above to constrain the approximation.
         val bounds = RectF()
         native.computeBounds(bounds, true)
         check(!native.isEmpty && kotlin.math.abs(bounds.left) <= MAX_ERROR_PX &&

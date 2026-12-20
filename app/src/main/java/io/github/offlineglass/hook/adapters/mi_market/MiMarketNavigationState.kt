@@ -46,6 +46,7 @@ internal class MiMarketNavigationState(private val context: Context) : AppNaviga
     private var hostRef = WeakReference<GlassHostLayout>(null)
     private var scrollObserver: ViewTreeObserver? = null
     private val backdropScrollListener = ViewTreeObserver.OnScrollChangedListener(::invalidateNativeBackdrop)
+    private val backdropLayoutListener = ViewTreeObserver.OnGlobalLayoutListener { sceneCheckedAt = 0L }
     private val renderHandler = android.os.Handler(android.os.Looper.getMainLooper())
     override fun opticalSurfaceCopyHandler() = renderHandler
     override fun deferOpticalCopyRenderToUi() = true
@@ -84,6 +85,7 @@ internal class MiMarketNavigationState(private val context: Context) : AppNaviga
         if (observer !== scrollObserver && observer.isAlive) {
             detachBackdropScrollListener()
             observer.addOnScrollChangedListener(backdropScrollListener)
+            observer.addOnGlobalLayoutListener(backdropLayoutListener)
             scrollObserver = observer
         }
     }
@@ -92,7 +94,10 @@ internal class MiMarketNavigationState(private val context: Context) : AppNaviga
         chrome.invalidateBackdropPanels()
     }
     private fun detachBackdropScrollListener() {
-        scrollObserver?.takeIf { it.isAlive }?.removeOnScrollChangedListener(backdropScrollListener)
+        scrollObserver?.takeIf { it.isAlive }?.let {
+            it.removeOnScrollChangedListener(backdropScrollListener)
+            it.removeOnGlobalLayoutListener(backdropLayoutListener)
+        }
         scrollObserver = null
     }
     override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> = listOfNotNull(nativeScene())
@@ -194,13 +199,19 @@ internal class MiMarketNavigationState(private val context: Context) : AppNaviga
 
     private fun nativeScene(): View? {
         val page = currentNativePage() ?: return null
-        val candidate = if (currentVisualPage() == 3) {
+        return nativeScene(page, currentVisualPage())
+    }
+
+    internal fun nativeScene(page: Any, index: Int): View? {
+        val candidate = if (index == 3) {
             callNoArgs(page, "getView") as? View
         } else {
             chrome.selectedBackdropRoot(page)
         }
         val now = android.os.SystemClock.uptimeMillis()
-        if (candidate !== sceneCandidate || now - sceneCheckedAt >= 8L) {
+        // The veil and all glass controls share one safety check, including misses.
+        // Layout invalidates it before drawing a changed hierarchy.
+        if (candidate !== sceneCandidate || sceneCheckedAt == 0L || now - sceneCheckedAt >= 500L) {
             sceneCandidate = candidate
             sceneCheckedAt = now
             val next = candidate?.takeIf(::isSafeMarketBackdrop)

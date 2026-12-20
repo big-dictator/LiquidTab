@@ -28,7 +28,7 @@ internal object XhsAdapter : TargetAdapter {
         XhsHomeFeedEdges.install(lpparam.classLoader, spec.packageName)
     }
     override fun acceptPushedConfig(config: GlassConfig): Boolean {
-        XhsGlassFace.commit(config.glasmioTransparency)
+        XhsGlassFace.commit(config.activeGlasmioFace)
         XhsHomeFeedEdges.configChanged(config)
         return false
     }

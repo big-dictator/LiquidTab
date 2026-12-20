@@ -71,23 +71,23 @@ internal fun managerMaterialShape(): BottomBarSquircleShape {
 @Composable
 internal fun ManagerMaterialSettingsRow(
     settings: ManagerSettings, ink: Color, selectMaterial: (Int) -> Unit,
+    items: List<String> = managerMaterialItems,
+    selected: Int = settings.managerMaterialIndex,
+    summary: String = "选择模块与适配应用的玻璃材质。",
 ) {
+    val choose: (Int) -> Unit = { if (it in items.indices && it != selected) selectMaterial(it) }
     if (LocalDemoScene.current != null) {
-        DemoChoice("材质", "选择模块与适配应用的玻璃材质。", managerMaterialItems, settings.managerMaterialIndex) {
-            if (it != settings.managerMaterialIndex) selectMaterial(it)
-        }
+        DemoChoice("材质", items, selected, choose)
         return
     }
     if (settings.solidBarEnabled || !settings.liquidGlassEnabled) {
         WindowDropdownPreference(
             modifier = Modifier.fillMaxWidth(),
             title = managerText("材质"),
-            summary = managerText("选择模块与适配应用的玻璃材质。"),
-            items = managerMaterialItems.map { managerText(it) },
-            selectedIndex = settings.managerMaterialIndex,
-            onSelectedIndexChange = { index ->
-                if (index != settings.managerMaterialIndex) selectMaterial(index)
-            },
+            summary = managerText(summary),
+            items = items.map { managerText(it) },
+            selectedIndex = selected,
+            onSelectedIndexChange = choose,
         )
         return
     }
@@ -99,11 +99,9 @@ internal fun ManagerMaterialSettingsRow(
             .clickable(role = Role.Button) {
                 if (!anchor[0].isEmpty) open(ManagerPopupMenu(
                     anchor = anchor[0],
-                    items = managerMaterialItems,
-                    selectedIndex = settings.managerMaterialIndex,
-                    onSelect = { index ->
-                        if (index != settings.managerMaterialIndex) selectMaterial(index)
-                    },
+                    items = items,
+                    selectedIndex = selected,
+                    onSelect = choose,
                 ))
             }
             .padding(horizontal = 18.dp, vertical = 14.dp),
@@ -112,10 +110,10 @@ internal fun ManagerMaterialSettingsRow(
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             ManagerMaterialText("材质", color = ink, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            ManagerMaterialText("选择模块与适配应用的玻璃材质。", color = ink.copy(alpha = .65f), fontSize = 13.sp)
+            ManagerMaterialText(summary, color = ink.copy(alpha = .65f), fontSize = 13.sp)
         }
         ManagerMaterialText(
-            managerMaterialItems.getOrNull(settings.managerMaterialIndex) ?: "无模糊",
+            items.getOrNull(selected) ?: "无模糊",
             color = ink.copy(alpha = .72f), fontSize = 14.sp,
         )
         ManagerMaterialText("›", color = ink.copy(alpha = .72f), fontSize = 18.sp)
@@ -223,10 +221,14 @@ internal fun ManagerAnchoredPopup(
     items: List<String>,
     onSelect: (Int) -> Unit,
     selectedIndex: Int? = null,
+    choiceTitle: String? = null,
+    leading: (@Composable () -> Unit)? = null,
     content: @Composable (openMenu: () -> Unit) -> Unit,
 ) {
     if (LocalDemoScene.current != null) {
-        DemoMenu(items, selectedIndex, onSelect, content)
+        if (choiceTitle != null && selectedIndex != null && selectedIndex in items.indices) {
+            DemoChoice(choiceTitle, items, selectedIndex, onSelect, leading)
+        } else DemoMenu(items, selectedIndex, onSelect, content)
         return
     }
     val liquid = settings.liquidGlassEnabled && !settings.solidBarEnabled
@@ -276,6 +278,7 @@ internal fun ManagerShortcutMenu(
             settings = settings,
             items = items,
             selectedIndex = selected,
+            choiceTitle = "独立快捷键",
             onSelect = { index ->
                 if (index != selected) {
                     actions.setAppConfig(target.packageName, config.copy(wechatDetachedFoldButton = index == 1))
@@ -319,6 +322,7 @@ internal fun ManagerShortcutMenu(
         settings = settings,
         items = options.map(ShortcutOption::label),
         selectedIndex = options.indexOf(selected),
+        choiceTitle = "独立快捷键",
         onSelect = { index ->
             val option = options[index]
             if (option != selected) {

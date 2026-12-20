@@ -9,26 +9,32 @@ import io.github.offlineglass.hook.compat.XposedBridge
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
-/** One structural scene for all home materials. Live native RenderNodes remain the input. */
-internal class XhsBackdropScene(private val root: ViewGroup, private val excluded: Set<View>, private val structureChanged: () -> Unit) {
+/** One structural scene per window. Live native RenderNodes remain the input. */
+internal class XhsBackdropScene(
+    private val root: ViewGroup,
+    private val excluded: Set<View>,
+    private val noteWindow: Boolean = false,
+    private val structureChanged: () -> Unit,
+) {
     private var content: ViewGroup? = null
     private var failed = false
     private var released = false
     private val graph = XhsSceneGraph(object : XhsSceneGraph.Access<View> {
         override fun count(view: View) = (view as? ViewGroup)?.childCount ?: 0
         override fun child(view: View, index: Int): View = (view as ViewGroup).getChildAt(index)
-        override fun blocked(view: View) = view in excluded || view is GlassHostLayout || view is AdapterOwnedOverlay
+        override fun blocked(view: View) = view in excluded || view is GlassHostLayout || view is AdapterOwnedOverlay ||
+            (noteWindow && (view is android.webkit.WebView || view is android.view.SurfaceView))
         override fun visible(view: View) = view.visibility == View.VISIBLE && view.alpha > .001f
         override fun watch(view: View) { if (view is ViewGroup) owners[view] = WeakReference(this@XhsBackdropScene) }
     })
     fun changed(view: View) { graph.changed(view) }
     private fun structuralChange(view: View) { graph.changed(view); structureChanged() }
     fun reset() { content = null; failed = false; graph.reset(null) }
-    fun views(): List<View> {
+    fun views(branch: View? = null): List<View> {
         if (released || failed || !observeStructure()) return emptyList()
-        val next = root.findViewById<ViewGroup>(android.R.id.content) ?: root
+        val next = if (noteWindow) root else root.findViewById<ViewGroup>(android.R.id.content) ?: root
         if (next !== content) { content = next; graph.reset(next) }
-        return runCatching { graph.scene() }.getOrElse {
+        return runCatching { graph.scene(branch) }.getOrElse {
             failed = true
             android.util.Log.w("LiquidTabXhsScene", "unsafe/incomplete topology rejected", it)
             emptyList()

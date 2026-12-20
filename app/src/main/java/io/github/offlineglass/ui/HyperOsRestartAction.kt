@@ -1,5 +1,7 @@
 package io.github.offlineglass.ui
 
+import androidx.compose.ui.unit.dp
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -36,8 +38,14 @@ internal fun HyperOsRestartAction(route: String?, target: TargetSpec?, settings:
 
 @Composable
 private fun RestartIcon(onClick: () -> Unit) {
-    IconButton(onClick = onClick) {
-        Icon(Icons.Filled.Refresh, contentDescription = managerText("重启"))
+    val scene = LocalDemoScene.current
+    val label = managerText("重启")
+    if (scene != null) DemoSurface {
+        io.github.neoruaa.glasmio.ui.GlasmioIconButton(onClick = onClick, backdrop = scene, size = 44.dp) {
+            Icon(Icons.Filled.Refresh, contentDescription = label)
+        }
+    } else IconButton(onClick = onClick) {
+        Icon(Icons.Filled.Refresh, contentDescription = label)
     }
 }
 

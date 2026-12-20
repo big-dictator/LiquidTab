@@ -10,7 +10,7 @@ import io.github.offlineglass.hook.adapters.home_glass.HomeEdgeColorGradient
 
 /** Screen-anchored color fades only. No capture, blur, touch or extra frame pump. */
 internal class QuoraEdgeGradients {
-    private class Layer(context: android.content.Context) : View(context), AdapterOwnedOverlay
+    private class Layer(context: android.content.Context) : io.github.offlineglass.hook.glasmio.TopGradientView(context)
     private val topTint = HomeEdgeColorGradient(top = true, topAlpha = 160)
     private val bottomTint = HomeEdgeColorGradient(top = false)
     private var topLayer: Layer? = null
@@ -31,6 +31,7 @@ internal class QuoraEdgeGradients {
             }
             topLayer = add(topTint); bottomLayer = add(bottomTint)
         }
+        topLayer?.updateBlur(bottom.config.topGradientBlurEnabled, bottom.appNavigationState?.resolveBackdropScene(bottom))
         val dark = bottom.isDarkGlass()
         topTint.setDark(dark); bottomTint.setDark(dark)
         val inset = parent.rootWindowInsets?.getInsets(
@@ -42,7 +43,7 @@ internal class QuoraEdgeGradients {
         // Layout top excludes the animated translation: no per-frame resizing.
         val bottomTop = bottom.top.coerceIn(0, parent.height)
         place(bottomLayer, parent.width, bottomTop,
-            (parent.height - bottomTop).coerceAtLeast(1), bottom)
+            (parent.height - bottomTop).coerceAtLeast(1), bottom.takeUnless { it.config.bottomGradientBlurEnabled })
     }
 
     private fun place(layer: Layer?, width: Int, top: Int, height: Int, host: View?) {

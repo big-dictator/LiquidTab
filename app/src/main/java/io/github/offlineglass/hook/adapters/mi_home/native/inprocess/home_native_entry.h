@@ -97,7 +97,38 @@ static void home_complete_initial_config(){
  }
  home_widget_startup_changed.notify_all();
 }
+// The authenticated configuration is available before the visual payloads
+// finish loading. Native/liquid ownership changes already restart this process.
+static std::atomic<bool> home_full_resolution;
+static std::atomic<unsigned> home_capture_binding,home_capture_changes;
+using HomeWindowAction=uintptr_t(*)(void*);
+static HomeWindowAction home_add_window,home_update_window;
+template<bool Creating>
+static uintptr_t home_window_action(void* window){
+ if(home_capture::full_size(window,launcher_platform_sites().capture,Creating,
+       home_full_resolution.load(std::memory_order_acquire)))
+  home_capture_changes.fetch_add(1,std::memory_order_relaxed);
+ return (Creating?home_add_window:home_update_window)(window);
+}
+static void home_bind_capture(){
+ unsigned unseen=0;
+ if(!home_capture_binding.compare_exchange_strong(unseen,1))return;
+ const auto& sites=launcher_platform_sites().capture;
+ if(!sites.add||!sites.enhance){
+  home_capture_binding.store(4);
+  return;
+ }
+ // Both Rust entries own a single mutable window. Preserve the native result.
+ // No on_vsync calls, locks, synthetic lifecycle callbacks or per-frame scan.
+ unsigned status=0;
+ if(!home_api->hook(reinterpret_cast<void*>(sites.add),reinterpret_cast<void*>(home_window_action<true>),
+      reinterpret_cast<void**>(&home_add_window)))status|=1;
+ if(!home_api->hook(reinterpret_cast<void*>(sites.enhance),reinterpret_cast<void*>(home_window_action<false>),
+      reinterpret_cast<void**>(&home_update_window)))status|=2;
+ home_capture_binding.store(8|status);
+}
 static void home_share_initial_widget_config(const int* values){
+ home_full_resolution.store(values[0]&&values[3],std::memory_order_release);
  {
   std::lock_guard<std::mutex>hold(home_widget_startup_mutex);
   if(home_widget_startup!=HomeWidgetStartup::WaitingForSettings)return;
@@ -171,9 +202,25 @@ static std::string home_metrics(){
  else if(glass&2)glass_state=(glass>>8)?"filter_applied":"waiting_for_draw";
  else if(glass&1)glass_state="available";
  result+=" glass_state="+std::string(glass_state);
+ result+=" capture="+std::to_string(home_capture_binding.load())+"/"+std::to_string(home_capture_changes.load());
  if(parts[8].handle){
+  if(auto texture=reinterpret_cast<uint32_t(*)()>(dlsym(parts[8].handle,"mi_home_wallpaper_size"))){
+   const auto dim=texture();
+   result+=" wallpaper="+std::to_string(dim>>16)+"x"+std::to_string(dim&65535u);
+  }
+  if(previous[3]){
+   result+=" glasmio_diffusion="+std::to_string(previous[35]);
+  }
   if(auto events=reinterpret_cast<unsigned(*)()>(dlsym(parts[8].handle,"mi_home_surface_events")))
-   result+=" surfaces="+std::to_string(events())+" dock_bg="+std::to_string(previous[31]);
+  {
+   const unsigned bits=events();
+   result+=" surfaces="+std::to_string(bits)+" dock_bg="+std::to_string(previous[31]);
+   if(bits&1024)result+=" dock_scene=mapped";
+   if(bits&2048)result+=" dock_slot=measured";
+   if(bits&4096)result+=" dock_key=anonymous";
+   if(bits&8192)result+=" dock_rebound=1";
+   if(bits&16384)result+=" dock_missing_clip=1";
+  }
   if((glass&8)&&parts[8].mode){
    if(auto edges=reinterpret_cast<void(*)(uint64_t*)>(dlsym(parts[8].handle,"mi_home_native_edges"))){
     uint64_t values[4]{};edges(values);result+=" native_edges=";
@@ -388,7 +435,7 @@ static std::string home_report(const std::string&state){
  return metrics;
 }
 static void home_wake(){uint64_t one=1;if(home_wakeup>=0)(void)write(home_wakeup,&one,sizeof(one));}
-enum HomeDrawReport : unsigned { HomeGlassReport=1u,HomeGeometryReport=2u };
+enum HomeDrawReport : unsigned { HomeGlassReport=1u,HomeGeometryReport=2u,HomeDockReport=HomeGlassReport|HomeGeometryReport };
 static std::atomic<unsigned> home_draw_reports;
 static void home_queue_draw_report(HomeDrawReport report){
  if(!home_draw_reports.fetch_or(report,std::memory_order_release))home_wake();
@@ -404,7 +451,8 @@ extern "C" __attribute__((visibility("default"))) void mi_home_report_dock_geome
   std::lock_guard<std::mutex> hold(home_menu_draw_mutex);
   snprintf(home_dock_geometry,sizeof(home_dock_geometry)," dock_layout_generation=%u actual_h=%.3f expected_h=%.3f",generation,actual,expected);
  }
- home_queue_draw_report(HomeGeometryReport);
+ // Update the launcher file and the module ACK in the same worker pass.
+ home_queue_draw_report(HomeDockReport);
 }
 extern "C" __attribute__((visibility("default"))) void mi_home_report_menu_draw(const char*record){
  if(!record)return;
@@ -702,6 +750,7 @@ static void home_library_loaded(const char*name,void*){
  if(!home_runtime.load(std::memory_order_acquire))home_install_runtime_observers();
  const bool ready=home_images_ready.load(std::memory_order_acquire)||native_ready();
  const char* leaf=name?strrchr(name,'/'):nullptr;
+ if(ready||(name&&!strcmp(leaf?leaf+1:name,"libapp_launcher.so")))home_bind_capture();
  if(ready||(name&&!strcmp(leaf?leaf+1:name,"libapp.so")))home_bind_widget_startup();
  if(ready&&!home_images_ready.exchange(true,std::memory_order_acq_rel))home_wake();
  home_maybe_worker();

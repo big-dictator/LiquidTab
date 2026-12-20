@@ -35,6 +35,8 @@ internal object SystemUiBootstrap {
         installed = true
         runCatching { SystemUiWake.install(loader) }
             .onFailure { XposedBridge.log("LiquidTab SystemUI wake lifecycle unavailable: $it") }
+        runCatching { SystemUiLockscreen.install(loader) }
+            .onFailure { XposedBridge.log("LiquidTab keyguard shortcut contract unavailable: $it") }
         runCatching { SystemUiGestureHint.install(loader) }
             .onFailure { XposedBridge.log("LiquidTab gesture hint unavailable: $it") }
         runCatching { SystemUiGlass.install(loader) }

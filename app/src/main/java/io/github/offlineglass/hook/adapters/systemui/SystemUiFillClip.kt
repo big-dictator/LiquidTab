@@ -28,13 +28,15 @@ internal class SystemUiFillClip(host: View) {
     fun backdrop(width: Int, height: Int, radius: Float, smoothing: Float): Path {
         val fitted = SystemUiMaterial.fittedRadius(width.toFloat(), height.toFloat(), radius)
         val smooth = when (smoothing) {
-            0f, SystemUiGlass.SHADE_MIUIX_CURVE, SystemUiGlass.SLIDER_CURVE -> smoothing
+            0f, SystemUiGlass.GLASMIO_CURVE, SystemUiGlass.SHADE_MIUIX_CURVE, SystemUiGlass.SLIDER_CURVE -> smoothing
             else -> -if (smoothing.isFinite()) kotlin.math.abs(smoothing).coerceIn(.5f, 1f) else 1f
         }
         if (fullWidth != width || fullHeight != height || fullRadius != fitted || fullSmoothing != smooth) {
             fullWidth = width; fullHeight = height; fullRadius = fitted; fullSmoothing = smooth
             fullBounds.set(0f, 0f, width.toFloat(), height.toFloat())
             if (smooth == 0f) { backdrop.reset(); backdrop.addRoundRect(fullBounds, fitted, fitted, Path.Direction.CW) }
+            else if (smooth == SystemUiGlass.GLASMIO_CURVE)
+                SystemUiGlasmioCurve.setContour(backdrop, width.toFloat(), height.toFloat(), fitted)
             else if (smooth == SystemUiGlass.SHADE_MIUIX_CURVE || smooth == SystemUiGlass.SLIDER_CURVE)
                 backdrop.set(SystemUiGlassCurve.contour(width.toFloat(), height.toFloat(), fitted, slider = smooth == SystemUiGlass.SLIDER_CURVE))
             else backdrop.setBottomBarSquircle(fullBounds, fitted, smooth)
@@ -45,7 +47,7 @@ internal class SystemUiFillClip(host: View) {
     fun clipBackdrop(canvas: Canvas, width: Int, height: Int, radius: Float, smoothing: Float) {
         val contour = backdrop(width, height, radius, smoothing)
         canvas.clipPath(contour)
-        if (smoothing == SystemUiGlass.SLIDER_CURVE && radius > 0f)
+        if ((smoothing == SystemUiGlass.SLIDER_CURVE || smoothing == SystemUiGlass.GLASMIO_CURVE) && radius > 0f)
             edgeCoverage.clip(canvas, contour, width, height)
     }
 

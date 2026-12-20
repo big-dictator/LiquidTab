@@ -5,11 +5,11 @@ import android.graphics.drawable.Drawable
 import android.view.SurfaceControl
 import android.view.View
 import io.github.offlineglass.config.GlassConfig
+import io.github.offlineglass.config.LockScreenMaterial
+import io.github.offlineglass.hook.adapters.mi_home.DESKTOP_GLASMIO_OPTICS
 import io.github.offlineglass.hook.setBottomBarSquircle
 import io.github.offlineglass.rendering.FlowingLiquid
 import io.github.offlineglass.rendering.LiquidMotion
-import io.github.offlineglass.rendering.NativeGlassEdge
-import io.github.offlineglass.rendering.GlassEdgeHighlight
 import io.github.offlineglass.rendering.PostureGlass
 import java.lang.ref.WeakReference
 import kotlin.math.min
@@ -53,23 +53,29 @@ internal class SystemUiMaterial(view: View) : Drawable() {
     private var shadeBottom = -1f
     private var shadeCircular = false
     private var shadeContinuousRim = false
+    private var shadeGlasmio = false
     private var rimWidth = 0
     private var rimHeight = 0
     private var rimRadius = 0f
     private var rimSamples: FloatArray? = null
+    private var pathPreservesRadiusExtent = false
     private var shadeAmount = -1f
     private var shadeRange = -1f
     private val legacyNode = lazy(LazyThreadSafetyMode.NONE) { RenderNode("LiquidTab-SystemUiPlate") }
     private val node by legacyNode
     private val path = Path()
     private val edgeCoverage by lazy(LazyThreadSafetyMode.NONE) { SystemUiEdgeCoverage() }
-    private val glassEdge by lazy(LazyThreadSafetyMode.NONE) { NativeGlassEdge() }
-    // These targets resize throughout the native volume transition. A bitmap
-    // distance mask would be rasterized and uploaded again for each new size.
     var volumeMorphTarget = false
+    private val light by lazy(LazyThreadSafetyMode.NONE) { SystemUiGlasmioLight(edgeCoverage) }
+    /* Archived SystemUI legacy highlights. Keep the shared renderer for other apps.
+    private val glassEdge by lazy(LazyThreadSafetyMode.NONE) { io.github.offlineglass.rendering.NativeGlassEdge() }
     private val volumeEdge by lazy(LazyThreadSafetyMode.NONE) {
         io.github.offlineglass.rendering.NativeGlassEdge(animatedContour = true)
     }
+    val edge = if (dynamic || headsUp) volumeEdge else glassEdge
+    val strength = (if (dark) .40f else .55f) * 2f * config.darkBarHighlightStrength
+    edge.draw(canvas, contour, density, dark, strength * opacity / 255f * fade, parentClips = parentClips)
+    */
     private val rect = RectF()
     // In-window shade lenses use the compositor directly. They never need
     // display-capture transforms or the legacy spring / RT mapping scratch.
@@ -94,13 +100,14 @@ internal class SystemUiMaterial(view: View) : Drawable() {
     private val recordedMatrix by lazy(LazyThreadSafetyMode.NONE) { Matrix() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var opacity = 255
+    private var headsUpLeft = 0f
+    private var headsUpGain = 0f
     private var pathWidth = -1f
     private var pathHeight = -1f
     private var pathRadius = -1f
     private var pathBottom = -1f
     private var pathSmoothing = Float.NaN
     private var pathCircular = false
-    private var pathPreservesRadiusExtent = false
     private var recordedWidth = 0
     private var recordedHeight = 0
     private var recordedPad = 0
@@ -110,9 +117,24 @@ internal class SystemUiMaterial(view: View) : Drawable() {
     private var effectBottomRadius = -1f
     private var effectRadius = -1f
     private var effectCircular = false
+    private var effectContinuous = false
     private var effectRefraction = -1f
     private var effectRefractionRange = -1f
     private var effectLiquid = false
+    private var lockLens: LockCardGlass? = null
+    // A hidden or recycled notification may have missed the settings broadcast
+    // while it belonged to the shade. Don't reuse its old optical display list.
+    fun invalidateLockEffect(material: LockScreenMaterial?): Boolean {
+        if (effectWidth == 0 || (lockLens != null) == (material == LockScreenMaterial.GLASMIO)) return false
+        release()
+        return true
+    }
+    fun lockCardState(): String = when {
+        recordedInput == null || !node.hasDisplayList() || effectWidth <= 0 -> "waiting"
+        lockLens != null -> "glasmio-desktop"
+        effectLiquid -> "legacy"
+        else -> "inactive"
+    }
     private val preparedMatrix by lazy(LazyThreadSafetyMode.NONE) { Matrix() }
     private var prepared = false
     private val drawnTransform by lazy(LazyThreadSafetyMode.NONE) { Matrix() }
@@ -145,6 +167,7 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         readTransform(view)
         preparedMatrix.set(matrix); prepared = true
         val moved = drawnTransform != matrix
+        if (moved && notificationSurface) SystemUiGlass.headsUpMotion(view)
         if (inputWidth > 0 && inputHeight > 0 && drawnWidth == view.width && drawnHeight == view.height) {
             drawnTransform.set(matrix)
             matrix.preTranslate(inputOriginX, inputOriginY)
@@ -188,12 +211,13 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         val bottom = fittedRadius(width, height, bottomRadius)
         if (width != pathWidth || height != pathHeight || fitted != pathRadius || bottom != pathBottom ||
             smoothing != pathSmoothing || circular != pathCircular || preserveRadiusExtent != pathPreservesRadiusExtent) {
+            pathPreservesRadiusExtent = preserveRadiusExtent
             pathWidth = width; pathHeight = height; pathRadius = fitted; pathBottom = bottom
             pathSmoothing = smoothing; pathCircular = circular
-            pathPreservesRadiusExtent = preserveRadiusExtent
             rect.set(0f, 0f, width, height)
-            // Force the canonical continuous transition even with an old round-rect preference.
             if (circular) { path.reset(); path.addCircle(width * .5f, height * .5f, min(width, height) * .5f, Path.Direction.CW) }
+            else if (smoothing == SystemUiGlass.GLASMIO_CURVE)
+                SystemUiGlasmioCurve.setContour(path, width, height, fitted, bottom)
             else if (view != null && SystemUiControlGeometry.isStackDetail(view)) {
                 path.set(SystemUiGlassCurve.stackDetail(width, height, fitted, smoothing != 0f))
             } else if (smoothing == 0f && bottom != fitted) {
@@ -202,8 +226,7 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             } else if (smoothing == 0f) { path.reset(); path.addRoundRect(rect, fitted, fitted, Path.Direction.CW) }
             else if (smoothing == SystemUiGlass.SHADE_MIUIX_CURVE || smoothing == SystemUiGlass.SLIDER_CURVE)
                 path.set(SystemUiGlassCurve.contour(width, height, fitted, bottom,
-                    slider = smoothing == SystemUiGlass.SLIDER_CURVE,
-                    preserveRadiusExtent = preserveRadiusExtent))
+                    slider = smoothing == SystemUiGlass.SLIDER_CURVE, preserveRadiusExtent = preserveRadiusExtent))
             else path.setBottomBarSquircle(rect, fitted,
                 -if (smoothing.isFinite()) kotlin.math.abs(smoothing).coerceIn(.5f, 1f) else 1f)
         }
@@ -221,7 +244,11 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         val width = bounds.width()
         val height = bounds.height()
         if (!canvas.isHardwareAccelerated || width <= 0 || height <= 0) return
-        val smoothing = if (config.systemUiShadeContinuousCorners) SystemUiGlass.SLIDER_CURVE else 0f
+        val smoothing = when {
+            !config.systemUiShadeContinuousCorners -> 0f
+            config.systemUiGlasmioCurve -> SystemUiGlass.GLASMIO_CURVE
+            else -> SystemUiGlass.SLIDER_CURVE
+        }
         val contour = outline(width.toFloat(), height.toFloat(), radius, smoothing, preserveExtent = true)
         val save = canvas.save()
         try {
@@ -249,6 +276,10 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         val scene = SystemUiGlass.sceneFor(view)
         val lockscreen = scene.mode == SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION
         val headsUp = nativeNotificationPalette != null
+        if (nativeNotificationPalette != null) {
+            headsUpLeft = originX
+            headsUpGain = config.systemUiLightGain() * nativeNotificationPalette.materialOpacity()
+        }
         val notification = nativeNotificationPalette ?:
             if (scene.mode == SystemUiScope.Mode.OVERLAY) SystemUiGlass.notificationPalette(view) else null
         val plainFill = if (lockscreen) SystemUiGlass.lockscreenNotificationFill(view, config) else null
@@ -264,6 +295,10 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         // transform. Reuse that exact result, including late canvas spring motion.
         if (prepared) matrix.set(preparedMatrix) else readTransform(view)
         prepared = false
+        // Bounds can change in the native spring draw after pre-draw. Only
+        // real motion should renew sampling, never an input-only redraw.
+        if (headsUp && (drawnTransform != matrix || inputWidth != width || inputHeight != height ||
+                inputOriginX != originX || inputOriginY != originY)) scene.backgroundChanged()
         drawnTransform.set(matrix); drawnWidth = view.width; drawnHeight = view.height
         val sample = frame(view) ?: run {
             if (headsUp) return false
@@ -272,54 +307,83 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             paint.color = plainFill ?: SystemUiGlass.tint(view, config)
             paint.alpha = Color.alpha(paint.color) * opacity / 255
             canvas.drawPath(contour, paint); paint.alpha = 255
+            if (lockscreen && (config.outlineEnabled || config.lockMaterial == LockScreenMaterial.GLASMIO)) {
+                light.draw(canvas, contour, width, height, fitted, bottom, smoothing, SystemUiGlass.circular(view),
+                    density, SystemUiGlass.darkSurface(view), 0f, hairline = opacity / 255f)
+            }
             return true
         }
         // Extra blur already belongs to the shared input, so private layers need
         // only enough sampling margin for the configured optical displacement.
+        val glasmio = lockscreen && config.lockMaterial == LockScreenMaterial.GLASMIO
         val strength = if (scene.mode.usesShadeSettings) config.systemUiShadeGlassStrength
             else config.systemUiGlassStrength
-        val refraction = 12f * density * strength * config.refractionScale
+        val refraction = if (glasmio) 0f else 12f * density * strength * config.refractionScale
         val overshoot = if (headsUp) refraction else 12f * density * strength - min(width, height)
-        val pad = kotlin.math.ceil(maxOf(24f * density, overshoot) + 2f).toInt()
+        val pad = if (glasmio) LockCardGlass.inset(width, height, density)
+            else kotlin.math.ceil(maxOf(24f * density, overshoot) + 2f).toInt()
         matrix.preTranslate(originX, originY)
         if (!recordInput(sample, width, height, pad)) return false
         inputWidth = width; inputHeight = height; inputPad = pad
         inputOriginX = originX; inputOriginY = originY
         val circular = SystemUiGlass.circular(view)
-        val refractionRange = if (scene.mode.usesShadeSettings) config.systemUiShadeRefractionRange else 1f
-        val lensShader = if (notification != null) capturedNotificationShader else shader
-        val percent = if (headsUp) 100 else SystemUiShadeBlend.percent(config)
-        val paletteChanged = capturePalette !== notification || notification != null && captureBlendPercent != percent
-        if (paletteChanged) {
-            notification?.bind(lensShader, percent)
-            capturePalette = notification
-            captureBlendPercent = percent
-        }
-        val opticsChanged = paletteChanged || effectWidth != width || effectHeight != height || effectPad != pad ||
+        val refractionRange = if (!glasmio && scene.mode.usesShadeSettings) config.systemUiShadeRefractionRange else 1f
+        val liquid = lockscreen || notification != null || config.liquidGlassEnabled && !config.solidBarEnabled
+        val continuous = smoothing == SystemUiGlass.GLASMIO_CURVE && !circular
+        // Only the G2 and round-rect contours match the lock lens analytically.
+        // With the legacy curve selected, draw once on the actual clip instead.
+        val lensRim = glasmio && (continuous || smoothing == 0f && !circular)
+        val opticsChanged = continuous != effectContinuous || glasmio != (lockLens != null) ||
+            glasmio && (lockLens?.baseColor != plainFill || lockLens?.hairline != lensRim ||
+                lockLens?.edge != config.systemUiLightGain() ||
+                lockLens?.density != density || lockLens?.continuous != (smoothing != 0f)) ||
+            effectWidth != width || effectHeight != height || effectPad != pad ||
             effectRadius != fitted || effectBottomRadius != bottom || effectCircular != circular || effectRefraction != refraction ||
             effectRefractionRange != refractionRange
+        if (glasmio) {
+            if (opticsChanged) {
+                if (lockLens == null) stopMotion()
+                val lens = lockLens ?: LockCardGlass()
+                node.setRenderEffect(lens.effect(width, height, density, pad, fitted, bottom,
+                    checkNotNull(plainFill), config.systemUiLightGain(), smoothing != 0f, lensRim))
+                lockLens = lens
+                capturePalette = null
+            }
+        } else {
+            lockLens = null
+            val lensShader = if (notification != null) capturedNotificationShader else shader
+            val percent = if (headsUp) 100 else SystemUiShadeBlend.percent(config)
+            val paletteChanged = capturePalette !== notification || notification != null && captureBlendPercent != percent
+            if (paletteChanged) {
+                notification?.bind(lensShader, percent)
+                capturePalette = notification
+                captureBlendPercent = percent
+            }
+            if (opticsChanged || paletteChanged) {
+                lensShader.setFloatUniform("size", width.toFloat(), height.toFloat())
+                setSourceBounds(lensShader, 0, width, width)
+                lensShader.setFloatUniform("offset", -pad.toFloat(), -pad.toFloat())
+                lensShader.setFloatUniform("radii", fitted, bottom)
+                lensShader.setFloatUniform("continuousCurve", if (continuous) 1f else 0f)
+                lensShader.setFloatUniform("shapeCircular", if (circular) 1f else 0f)
+                lensShader.setFloatUniform("refractionAmount", refraction)
+                lensShader.setFloatUniform("refractionRange", refractionRange)
+            }
+            PostureGlass.sync(lensShader, view, SystemUiWake.ready && config.postureEffectsEnabled && liquid && strength > 0f,
+                config.liquidViscosity, config.flowHorizontalStrength, config.flowVerticalStrength)
+            val postureChanged = PostureGlass.effectChanged(lensShader)
+            if (opticsChanged || paletteChanged || effectLiquid != liquid || postureChanged) {
+                node.setRenderEffect(if (liquid) RenderEffect.createRuntimeShaderEffect(lensShader, "content") else null)
+            }
+        }
         if (opticsChanged) {
-            lensShader.setFloatUniform("size", width.toFloat(), height.toFloat())
-            setSourceBounds(lensShader, 0, width, width)
-            lensShader.setFloatUniform("offset", -pad.toFloat(), -pad.toFloat())
-            lensShader.setFloatUniform("radii", fitted, bottom)
+            effectContinuous = continuous
             effectBottomRadius = bottom
-            lensShader.setFloatUniform("shapeCircular", if (circular) 1f else 0f)
-            lensShader.setFloatUniform("refractionAmount", refraction)
-            lensShader.setFloatUniform("refractionRange", refractionRange)
             effectRefractionRange = refractionRange
             effectWidth = width; effectHeight = height; effectPad = pad
             effectRadius = fitted; effectCircular = circular; effectRefraction = refraction
         }
-        val liquid = lockscreen || notification != null || config.liquidGlassEnabled && !config.solidBarEnabled
-        PostureGlass.sync(lensShader, view, SystemUiWake.ready && config.postureEffectsEnabled && liquid && strength > 0f,
-            config.liquidViscosity, config.flowHorizontalStrength, config.flowVerticalStrength)
-        val postureChanged = PostureGlass.effectChanged(lensShader)
-        if (opticsChanged || effectLiquid != liquid || postureChanged) {
-            val lens = if (liquid) RenderEffect.createRuntimeShaderEffect(lensShader, "content") else null
-            node.setRenderEffect(lens)
-            effectLiquid = liquid
-        }
+        effectLiquid = liquid
         val opticalAlpha = (nativeNotificationPalette?.materialOpacity() ?: 1f) * opacity / 255f
         node.alpha = if (headsUp) opticalAlpha else 1f
         val save = if (headsUp || opacity == 255) canvas.save()
@@ -328,21 +392,24 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             if (!headsUp) canvas.clipPath(contour)
             val inputSave = canvas.save()
             try {
-                if (!headsUp && !circular && (fitted > 0f || bottom > 0f) &&
-                    (smoothing == SystemUiGlass.SHADE_MIUIX_CURVE || smoothing == SystemUiGlass.SLIDER_CURVE))
+                if (!glasmio && !headsUp && !circular && (fitted > 0f || bottom > 0f) &&
+                    smoothing != 0f)
                     edgeCoverage.clip(canvas, contour, width, height)
                 canvas.translate(-pad.toFloat(), -pad.toFloat())
                 canvas.drawRenderNode(node)
             } finally { canvas.restoreToCount(inputSave) }
+            // A heads-up row paints its native tint next. Finish its rim after that draw.
+            if (headsUp || lensRim) return true
             val dark = SystemUiGlass.darkSurface(view)
-            if (!headsUp && (plainFill != null || notification == null)) {
+            if (!glasmio && (plainFill != null || notification == null)) {
                 paint.color = plainFill ?: SystemUiGlass.tint(view, config)
                 canvas.drawPath(contour, paint)
             }
-            if (config.outlineEnabled) {
+            if (glasmio || config.outlineEnabled) {
                 if (liquid) {
-                    val edge = if (headsUp) volumeEdge else glassEdge
-                    edge.draw(canvas, contour, density, dark, (if (dark) .40f else .55f) * 2f * config.darkBarHighlightStrength)
+                    light.draw(canvas, contour, width, height, fitted, bottom, smoothing, circular, density, dark,
+                        config.systemUiLightGain(), hairline = if (lockscreen || notification != null ||
+                            mode == SystemUiScope.Mode.KEYGUARD) 1f else 0f)
                 }
                 else {
                 paint.style = Paint.Style.STROKE; paint.strokeWidth = density
@@ -353,6 +420,17 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         } finally { canvas.restoreToCount(save); paint.alpha = 255 }
         return true
     }
+    // The native notification background is still clipped to this frame's path.
+    // Use the same origin, radii and row alpha even during a freeform drag.
+    fun finishHeadsUpRim(canvas: Canvas, view: View) {
+        if (opacity <= 0 || path.isEmpty) return
+        canvas.translate(headsUpLeft, 0f)
+        val progress = opacity / 255f
+        light.draw(canvas, path, pathWidth.toInt(), pathHeight.toInt(), pathRadius, pathBottom,
+            pathSmoothing, pathCircular, view.resources.displayMetrics.density, SystemUiGlass.darkSurface(view),
+            headsUpGain * progress, hairline = progress)
+    }
+
     // The sampler is local to the visible backdrop. Shape distances stay
     // relative to the entire plate, including a row's animated drawable inset.
     private fun readShadeCrop(view: View, width: Int, height: Int, originX: Int, originY: Int,
@@ -492,6 +570,7 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             val rotation = if (!directPanelInput && (amount > 0f || panel)) backdropRotation(view) else 0
             if ((!directPanelInput || clampCrop) && amount > 0f) readShadeCrop(view, width, height, originX, originY, rotation, clampCrop, circular)
             else visibleRect.set(0, 0, width, height)
+            val glasmioCurve = smoothing == SystemUiGlass.GLASMIO_CURVE && !circular
             val continuousRim = smoothing == SystemUiGlass.SLIDER_CURVE && radius > 0f &&
                 (externalDeviceCenter || SystemUiControlGeometry.isStackDetail(view) || smallButton)
             val init = shaderChanged || shadeWidth < 0
@@ -499,12 +578,14 @@ internal class SystemUiMaterial(view: View) : Drawable() {
                 sizeChanged || clampCrop != shadeClampCrop
             val radiusChanged = init || radius != shadeRadius || bottom != shadeBottom
             val opticsChanged = cropChanged || radiusChanged || circular != shadeCircular ||
-                continuousRim != shadeContinuousRim || amount != shadeAmount || config.systemUiShadeRefractionRange != shadeRange
+                glasmioCurve != shadeGlasmio || continuousRim != shadeContinuousRim || amount != shadeAmount || config.systemUiShadeRefractionRange != shadeRange
             if (opticsChanged) {
                 if (init || sizeChanged) lensShader.setFloatUniform("size", width.toFloat(), height.toFloat())
                 if (cropChanged) setShadeCrop(lensShader, width, height, rotation, clampCrop)
                 if (radiusChanged) lensShader.setFloatUniform("radii", radius, bottom)
                 if (init || circular != shadeCircular) lensShader.setFloatUniform("shapeCircular", if (circular) 1f else 0f)
+                if (init || glasmioCurve != shadeGlasmio)
+                    lensShader.setFloatUniform("continuousCurve", if (glasmioCurve) 1f else 0f)
                 if (continuousRim && (radiusChanged || sizeChanged || !shadeContinuousRim)) {
                     val extentX = minOf(width * .5f, radius * 2f)
                     val extentY = minOf(height * .5f, radius * 2f)
@@ -515,6 +596,7 @@ internal class SystemUiMaterial(view: View) : Drawable() {
                     lensShader.setFloatUniform("cornerExtent", extentX, extentY)
                     lensShader.setFloatUniform("cornerRim", checkNotNull(rimSamples))
                 } else if (!continuousRim && (init || shadeContinuousRim)) lensShader.setFloatUniform("cornerExtent", 0f, 0f)
+                shadeGlasmio = glasmioCurve
                 if (init || amount != shadeAmount) lensShader.setFloatUniform("refractionAmount", amount)
                 if (init || config.systemUiShadeRefractionRange != shadeRange)
                     lensShader.setFloatUniform("refractionRange", config.systemUiShadeRefractionRange)
@@ -549,7 +631,7 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             val save = canvas.save()
             try {
                 val continuousEdge = (radius > 0f || bottom > 0f) && !circular &&
-                    (smoothing == SystemUiGlass.SHADE_MIUIX_CURVE || smoothing == SystemUiGlass.SLIDER_CURVE)
+                    smoothing != 0f
                 // The geometric clip bounds HWUI's backdrop read. Shader alpha
                 // only feathers pixels inside that footprint.
                 if (!parentClips) {
@@ -578,17 +660,20 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         }
         if (opacity > 0 && config.outlineEnabled) {
             val dark = SystemUiGlass.darkSurface(view)
-            val strength = (if (dark) .40f else .55f) * 2f * config.darkBarHighlightStrength * opacity / 255f * fade
+            val progress = opacity / 255f * fade
+            val strength = config.systemUiLightGain() * progress
+            val hairline = mode == SystemUiScope.Mode.SHADE
+            if (progress <= 0f || (!hairline && strength <= 0f)) return
             val dynamic = (media || morphing || volumeMorphTarget || smallButton) && radius == bottom
-            if (!dynamic && !parentClips && !externalDeviceCenter && !notificationSurface &&
+            if (hairline && !dynamic && !parentClips && !externalDeviceCenter && !notificationSurface &&
                 fade == 1f && opacity == 255 && radius == bottom && width in 1..1600 && height in 1..800 &&
                 (SystemUiControlGeometry.isStackDetail(view) || circular && SystemUiScope.inControlCenter(view))) {
                 val key = RimKey(width, height, if (circular) 0f else radius, if (circular) 0f else smoothing,
-                    circular, density, dark, strength, GlassEdgeHighlight.transparency)
+                    circular, density, dark, strength)
                 canvas.drawRenderNode(sharedRim(key, contour))
             } else {
-                val edge = if (dynamic) volumeEdge else glassEdge
-                edge.draw(canvas, contour, density, dark, strength, parentClips = parentClips)
+                light.draw(canvas, contour, width, height, radius, bottom, smoothing, circular, density, dark, strength,
+                    hairline = if (hairline) progress else 0f)
             }
         }
     }
@@ -620,6 +705,8 @@ internal class SystemUiMaterial(view: View) : Drawable() {
     }
     fun trim() {
         stopMotion()
+        if (lockLens != null) node.setRenderEffect(null)
+        lockLens = null
         shadeNode?.discardDisplayList()
         if (panelBackdrop.isInitialized()) panelBackdrop.value?.release()
         shadeNode = null
@@ -679,7 +766,7 @@ internal class SystemUiMaterial(view: View) : Drawable() {
         // Only immutable shape lighting is shared. Every owner still reads its
         // own live backdrop, blur, color, tilt and motion. Never cache view pixels.
         private data class RimKey(val width: Int, val height: Int, val radius: Float, val smoothing: Float,
-            val circle: Boolean, val density: Float, val dark: Boolean, val strength: Float, val transparency: Float)
+            val circle: Boolean, val density: Float, val dark: Boolean, val strength: Float)
         private val rims = object : android.util.LruCache<RimKey, RenderNode>(2 * 1024 * 1024) {
             // One alpha byte per mask pixel and a minimum charge to cap the node count.
             override fun sizeOf(key: RimKey, value: RenderNode) = maxOf(128 * 1024, key.width * key.height)
@@ -689,7 +776,10 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             val node = RenderNode("LiquidTab-SharedControlRim")
             node.setPosition(0, 0, key.width, key.height)
             val canvas = node.beginRecording()
-            try { NativeGlassEdge().draw(canvas, path, key.density, key.dark, key.strength) }
+            try {
+                SystemUiGlasmioLight().draw(canvas, path, key.width, key.height, key.radius, key.radius,
+                    key.smoothing, key.circle, key.density, key.dark, key.strength, hairline = 1f)
+            }
             finally { node.endRecording() }
             // Existing display lists can still reference an evicted node.
             rims.put(key, node)
@@ -752,7 +842,20 @@ internal class SystemUiMaterial(view: View) : Drawable() {
                 check(SystemUiGlass.enabled(shadeMode, config) == shade)
                 check(SystemUiGlass.enabled(SystemUiScope.Mode.KEYGUARD, config) == other)
                 check(SystemUiScene.blurDp(SystemUiScope.Mode.KEYGUARD, config) == 7f)
-                for (mode in listOf(SystemUiScope.Mode.OVERLAY, SystemUiScope.Mode.POPUP, SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION)) {
+                val lock = SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION
+                for (material in LockScreenMaterial.entries) {
+                    val test = config.copy(lockMaterial = material, lockBlurPx = 43)
+                    check(SystemUiGlass.enabled(lock, test) == (material != LockScreenMaterial.NATIVE))
+                    check(SystemUiGlass.enabled(shadeMode, test) == shade)
+                    check(SystemUiScene.lockBlurPx(test, 130) == 43f)
+                    check(SystemUiScene.lockBlurPx(test, 22) == 22f)
+                    check(SystemUiScene.lockBlurPx(test.copy(lockBlurPx = 0), 130) == 0f)
+                    val off = test.copy(lockEnabled = false)
+                    check(!SystemUiGlass.enabled(lock, off) && !SystemUiGlass.enabled(SystemUiScope.Mode.KEYGUARD, off))
+                    check(SystemUiGlass.enabled(shadeMode, off) == shade)
+                    check(SystemUiScene.blurDp(shadeMode, test) == 18f)
+                }
+                for (mode in listOf(SystemUiScope.Mode.OVERLAY, SystemUiScope.Mode.POPUP)) {
                     check(SystemUiGlass.enabled(mode, config) == shade)
                     check(SystemUiScene.blurDp(mode, config) == 18f)
                 }
@@ -775,18 +878,19 @@ internal class SystemUiMaterial(view: View) : Drawable() {
                 check(restored.systemUiIslandAudio && restored.systemUiBlurFraction == .2f)
             }
             val legacy = GlassConfig.fromBundle(android.os.Bundle())
+            check(legacy.systemUiGlasmioCurve)
             check(legacy.systemUiShadeCornerPercent == 100f && legacy.systemUiNotificationCornerPercent == 120f)
             val oldSnapshot = legacy.copy(systemUiShadeCornerPercent = 137f).toBundle("com.android.systemui")
             oldSnapshot.remove(io.github.offlineglass.config.ConfigContract.KEY_SYSTEM_UI_NOTIFICATION_CORNER_PERCENT)
             check(GlassConfig.fromBundle(oldSnapshot).systemUiNotificationCornerPercent == 120f)
             for (percent in listOf(0f, 50f, 100f, 200f)) for (continuous in listOf(false, true)) {
-                val configured = legacy.copy(systemUiShadeCornerPercent = percent,
+                val configured = legacy.copy(systemUiGlasmioCurve = continuous, systemUiShadeCornerPercent = percent,
                     systemUiNotificationCornerPercent = 200f - percent)
                 val snapshot = configured.toBundle("com.android.systemui")
                 snapshot.putBoolean(io.github.offlineglass.config.ConfigContract.KEY_SYSTEM_UI_SHADE_CONTINUOUS_CORNERS, continuous)
                 val restored = GlassConfig.fromBundle(snapshot)
                 check(restored.systemUiShadeCornerPercent == percent && restored.systemUiNotificationCornerPercent == 200f - percent &&
-                    restored.systemUiShadeContinuousCorners)
+                    restored.systemUiShadeContinuousCorners && restored.systemUiGlasmioCurve == continuous)
             }
             if (android.os.Build.VERSION.SDK_INT >= 34) {
                 val bounds = RectF()
@@ -894,8 +998,8 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             RenderEffect.createRuntimeShaderEffect(shader, "content")
             val bounds = RectF()
             var cases = 0
-            for (w in listOf(64f, 320f)) for (h in listOf(32f, 120f)) for (s in listOf(-.5f, -1f)) {
-                val p = Path().apply { setBottomBarSquircle(RectF(0f, 0f, w, h), min(w, h) * .25f, s) }
+            for (w in listOf(64f, 320f)) for (h in listOf(32f, 120f)) for (ratio in listOf(.25f, .5f)) {
+                val p = SystemUiGlasmioCurve.contour(w, h, min(w, h) * ratio)
                 p.computeBounds(bounds, true)
                 check(kotlin.math.abs(bounds.width() - w) < .01f && kotlin.math.abs(bounds.height() - h) < .01f)
                 check(PathMeasure(p, false).isClosed)
@@ -903,12 +1007,13 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             }
             var mediaCornerCases = 0
             for (radius in listOf(36f, 74f, 117f)) {
-                val contour = SystemUiGlassCurve.contour(1018f, 1090f, radius, preserveRadiusExtent = true)
-                val glass = SystemUiGlassCurve.build(1018f, 1090f, radius, preserveRadiusExtent = true)
-                for (path in listOf(contour, glass)) {
+                val contour = SystemUiGlassCurve.build(1018f, 1090f, radius, glasmio = true)
+                val reusable = Path()
+                SystemUiGlasmioCurve.setContour(reusable, 1018f, 1090f, radius)
+                for (path in listOf(contour, reusable)) {
                     val points = FloatArray(8)
                     check(path.pathIterator.next(points, 0) == android.graphics.PathIterator.VERB_MOVE)
-                    check(points[0] == radius && points[1] == 0f)
+                    check(points[0] == 0f && kotlin.math.abs(points[1] - radius * 1.52866495f) < .01f)
                     path.computeBounds(bounds, true)
                     check(bounds == RectF(0f, 0f, 1018f, 1090f))
                     mediaCornerCases++
@@ -928,17 +1033,23 @@ internal class SystemUiMaterial(view: View) : Drawable() {
                 putInt("mediaCornerCases", mediaCornerCases)
                 putInt("secondaryRadiusCases", secondaryRadiusCases)
                 putInt("stackRimCases", verifyStackRim())
+                putInt("glasmioCurveCases", verifyGlasmioCurves())
                 putInt("headsUpShadowCorners", SystemUiHeadsUpShadow.verify())
                 putInt("headsUpShadowMotion", SystemUiHeadsUpShadow.verifyMotion())
                 putInt("notificationModalCases", SystemUiNotificationModal.verify(context))
                 putInt("notificationBlurCases", SystemUiBlur.verifyNotificationBlur())
                 putInt("sharedRimPixels", verifySharedRims())
+                putInt("notificationHairlineCases", verifyNotificationHairline())
+                putInt("headsUpHairlineCases", verifyHeadsUpRim(context))
                 putInt("retainedPanelSizes", verifyPanelResize())
                 putInt("retainedProgramLeases", verifyProgramReuse())
                 putInt("keyguardCaptureCases", SystemUiScene.verifyKeyguardExclusions())
                 putInt("keyguardNotificationBaseCases", verifyKeyguardNotificationBase())
+                putInt("keyguardLensCases", verifyKeyguardLens())
                 putInt("fusionNativeFillCases", SystemUiFusionDetailMaterial.verifyNativeFill())
                 putInt("fusionOutlineCases", SystemUiGlass.verifyFusionOutline(context))
+                putInt("lockShortcutSettings", io.github.offlineglass.config.LocalSettings.verifyLockShortcutStorage(context))
+                putInt("lockShortcutCases", SystemUiLockscreen.verify(context))
                 putInt("secondaryPalettePixels", verifySecondaryPalette())
                 putInt("nativeBackdropPixelsCompared", nativeComparisons)
                 putInt("rotatedBackdropPixels", verifyRotatedBackdrop())
@@ -949,6 +1060,64 @@ internal class SystemUiMaterial(view: View) : Drawable() {
                 putInt("controlCenterOutlineCases", io.github.offlineglass.config.ControlCenterLayout.verify())
                 putInt("rtMappingCases", SystemUiRtSampling.verifyMapping()); putInt("fillContourCases", SystemUiFillClip.verify())
                 putInt("sceneScopeCases", SystemUiScope.verify()) }
+        }
+
+        private fun verifyKeyguardLens(): Int {
+            val lens = LockCardGlass()
+            val ink = Paint().apply { color = Color.WHITE }
+            // Without a native tint the clear face must preserve wallpaper luminance.
+            fun sample(outline: Boolean, fill: Int, gray: Int = 32): IntArray {
+                val pad = LockCardGlass.inset(320, 160, 2f)
+                val effect = lens.effect(320, 160, 2f, pad, 48f, 48f, fill, if (outline) 1f else 0f, true, outline)
+                val bitmap = io.github.offlineglass.rendering.BoundedContourGpuProbe.renderNode(
+                    320 + 2 * pad, 160 + 2 * pad, effect) { it.drawColor(Color.rgb(gray, gray, gray)) }
+                return try {
+                    IntArray(81) { Color.red(bitmap.getPixel(pad + 160, pad + it)) }
+                } finally { bitmap.recycle() }
+            }
+            val plain = sample(false, 0)
+            val edged = sample(true, 0)
+            val tinted = sample(true, 0x40ffffff)
+            val day = sample(true, 0, 160)
+            check(edged.last() in 30..34 && day.last() in 158..162) {
+                "Lock face luminance dark=${edged.last()} light=${day.last()}"
+            }
+            check((0..16).any { kotlin.math.abs(edged[it] - plain[it]) > 3 }) { "Missing Glasmio edge" }
+            // The desktop face has a one-pixel guard. Ink must survive a white base,
+            // without tinting the center or relying on a dark backdrop.
+            val white = sample(true, Color.WHITE)
+            check(white[1] < 240 && white.last() == 255) { "Lock hairline ${white[1]}" }
+            check(sample(false, Color.WHITE)[1] == 255)
+            val expectedRed = edged.last() + (255 - edged.last()) * 64 / 255
+            check(kotlin.math.abs(tinted.last() - expectedRed) <= 3) { "Base ${edged.last()} overlay ${tinted.last()}" }
+            // One cached lens, two card shapes and a return to the first shape.
+            for (height in listOf(64, 128, 64)) {
+                val width = 240
+                val pad = LockCardGlass.inset(width, height, 1f)
+                val effect = lens.effect(width, height, 1f, pad,
+                    24f, if (height == 64) 16f else 32f, 0, 1f, height == 64, true)
+                val bitmap = io.github.offlineglass.rendering.BoundedContourGpuProbe.renderNode(
+                    width + 2 * pad, height + 2 * pad, effect) { canvas ->
+                    canvas.drawColor(Color.BLACK)
+                    val mid = pad + height * .5f
+                    canvas.drawRect(pad + 12f, mid - 5f, pad + 35f, mid + 5f, ink)
+                    canvas.drawRect(pad + 105f, mid - 5f, pad + 107f, mid + 5f, ink)
+                }
+                try {
+                    val origin = pad
+                    val y = origin + height / 2
+                    val center = bitmap.getPixel(origin + width / 2, y)
+                    check(Color.alpha(center) == 255 && Color.red(center) < 64)
+                    check(Color.alpha(bitmap.getPixel(origin, origin)) == 0)
+                    check(Color.alpha(bitmap.getPixel(origin + width + 1, y)) == 0)
+                    check(Color.alpha(bitmap.getPixel(origin + width - 4, y)) > 200)
+                    check(Color.alpha(bitmap.getPixel(origin + width / 2, origin + height - 4)) > 200)
+                    check(Color.red(bitmap.getPixel(origin + 4, y)) > 120) { "Missing desktop refraction h=$height" }
+                    check(Color.red(bitmap.getPixel(origin + 105, y)) > 120 &&
+                        Color.red(bitmap.getPixel(origin + 104, y)) < 64) { "Blurred clear face" }
+                } finally { bitmap.recycle() }
+            }
+            return 9
         }
 
         private fun verifyKeyguardNotificationBase(): Int {
@@ -976,20 +1145,94 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             return 4 * variants.size
         }
 
+        private fun verifyHeadsUpRim(context: android.content.Context): Int {
+            val view = View(context)
+            val material = SystemUiMaterial(view)
+            var cases = 0
+            for (height in listOf(80, 120, 80)) for (alpha in listOf(255, 128)) {
+                val left = if (height == 80) 6 else 18
+                val width = 224 - 2 * left
+                val contour = material.outline(width.toFloat(), height.toFloat(), 32f,
+                    SystemUiGlass.GLASMIO_CURVE, if (height == 80) 32f else 16f)
+                material.headsUpLeft = left.toFloat()
+                material.headsUpGain = 0f
+                material.alpha = alpha
+                val frame = io.github.offlineglass.rendering.BoundedContourGpuProbe.renderNode(224, height) {
+                    it.drawColor(Color.WHITE)
+                    val save = it.save()
+                    it.translate(left.toFloat(), 0f)
+                    it.clipPath(contour)
+                    it.translate(-left.toFloat(), 0f)
+                    it.drawColor(Color.WHITE)
+                    material.finishHeadsUpRim(it, view)
+                    it.restoreToCount(save)
+                }
+                try {
+                    val edge = Color.red(frame.getPixel(left, height / 2))
+                    check(edge < 255 && frame.getPixel(left - 1, height / 2) == Color.WHITE)
+                    check(frame.getPixel(left, 0) == Color.WHITE && frame.getPixel(112, height / 2) == Color.WHITE)
+                    check(kotlin.math.abs(Color.red(frame.getPixel(112, height - 1)) - edge) <= 2)
+                    cases++
+                } finally { frame.recycle() }
+            }
+            return cases
+        }
+
+        private fun verifyNotificationHairline(): Int {
+            val light = SystemUiGlasmioLight()
+            val w = 192
+            val h = 96
+            var cases = 0
+            for (curve in listOf(SystemUiGlass.GLASMIO_CURVE, SystemUiGlass.SHADE_MIUIX_CURVE, 0f)) {
+                val path = if (curve == 0f) Path().apply {
+                    addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), 28f, 28f, Path.Direction.CW)
+                } else SystemUiGlassCurve.contour(w.toFloat(), h.toFloat(), 28f, 18f,
+                    glasmio = curve == SystemUiGlass.GLASMIO_CURVE)
+                for (night in listOf(false, true)) for (progress in listOf(1f, .5f)) {
+                    // Reuse one shader as the row changes shape, fades, and returns to a normal panel.
+                    val frame = io.github.offlineglass.rendering.BoundedContourGpuProbe.renderNode(3 * w, h) {
+                        it.drawColor(Color.WHITE)
+                        it.drawRect(w.toFloat(), 0f, 3f * w, h.toFloat(), Paint().apply { color = Color.GRAY })
+                        for (i in 0..2) {
+                            light.draw(it, path, w, h, 28f, if (curve == 0f) 28f else 18f, curve, false,
+                                3f, night, if (i == 0) 0f else progress, if (i == 2) 0f else progress)
+                            it.translate(w.toFloat(), 0f)
+                        }
+                    }
+                    try {
+                        fun red(x: Int, y: Int) = Color.red(frame.getPixel(x, y))
+                        val expected = 255f - (if (night) 78f else 70f) * .9f * progress
+                        for (value in listOf(red(0, h / 2), red(w - 1, h / 2), red(w / 2, 0), red(w / 2, h - 1)))
+                            check(kotlin.math.abs(value - expected) <= 3f) { "notification rim $curve $value vs $expected" }
+                        check(red(0, 0) == 255 && red(w / 2, h / 2) == 255)
+                        check((1..27).any { red(it, it) < 250 })
+                        val gray = Color.red(Color.GRAY)
+                        check(red(w + w / 2, 0) < gray && red(w + w / 2, 1) > gray)
+                        check(red(2 * w + w / 2, 0) > gray)
+                        cases++
+                    } finally { frame.recycle() }
+                }
+            }
+            return cases
+        }
+
         private fun verifySharedRims(): Int {
             var pixels = 0
             val w = 128
             val h = 96
-            for (circle in listOf(true, false)) for (dark in listOf(true, false)) {
+            val direct = SystemUiGlasmioLight()
+            for (curve in listOf(0f, SystemUiGlass.GLASMIO_CURVE, SystemUiGlass.SHADE_MIUIX_CURVE))
+                for (dark in listOf(true, false)) {
+                val circle = curve == 0f
                 val path = if (circle) Path().apply { addCircle(w / 2f, h / 2f, h / 2f, Path.Direction.CW) }
+                    else if (curve == SystemUiGlass.GLASMIO_CURVE) SystemUiGlasmioCurve.contour(w.toFloat(), h.toFloat(), 30f)
                     else SystemUiGlassCurve.stackDetail(w.toFloat(), h.toFloat(), 30f, true)
-                val key = RimKey(w, h, if (circle) 0f else 30f, if (circle) 0f else SystemUiGlass.SLIDER_CURVE,
-                    circle, 2f, dark, .85f, GlassEdgeHighlight.transparency)
+                val key = RimKey(w, h, if (circle) 0f else 30f, curve, circle, 2f, dark, .85f)
                 val node = sharedRim(key, path)
                 check(sharedRim(key, path) === node)
                 val frame = io.github.offlineglass.rendering.BoundedContourGpuProbe.renderNode(w * 2, h) {
                     it.drawColor(Color.GRAY)
-                    NativeGlassEdge().draw(it, path, key.density, dark, key.strength)
+                    direct.draw(it, path, w, h, key.radius, key.radius, curve, circle, key.density, dark, key.strength, hairline = 1f)
                     it.translate(w.toFloat(), 0f)
                     it.drawRenderNode(node)
                 }
@@ -1002,6 +1245,10 @@ internal class SystemUiMaterial(view: View) : Drawable() {
                         pixels++
                     }
                     check(painted > 0)
+                    check(Color.red(frame.getPixel(if (circle) (w - h) / 2 else 0, h / 2)) < Color.red(Color.GRAY))
+                    check(frame.getPixel(w / 2, h / 2) == Color.GRAY)
+                    check(Color.red(frame.getPixel(w / 2, 1)) > Color.red(Color.GRAY))
+                    check(Color.red(frame.getPixel(w / 2, h - 2)) > Color.red(Color.GRAY))
                 } finally { frame.recycle() }
             }
             return pixels
@@ -1038,6 +1285,30 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             return sizes.size
         }
 
+        private fun verifyGlasmioCurves(): Int {
+            var count = 0
+            val path = Path()
+            val bounds = RectF()
+            for ((w, h) in listOf(168f to 504f, 420f to 96f, 1100f to 288f, 310f to 310f)) {
+                val half = min(w, h) * .5f
+                for ((top, bottom) in listOf(0f to half, half to 0f, half to half, half * .8f to half * .4f)) {
+                    SystemUiGlasmioCurve.setContour(path, w, h, top, bottom)
+                    path.computeBounds(bounds, true)
+                    check(bounds == RectF(0f, 0f, w, h) && PathMeasure(path, false).isClosed)
+                    val atlas = SystemUiGlassCurve.build(w, h, top, bottom, glasmio = true)
+                    check(path.approximate(.05f).contentEquals(atlas.approximate(.05f)))
+                    val vertices = FloatArray(8)
+                    val iterator = path.pathIterator
+                    while (iterator.hasNext()) {
+                        val verb = iterator.next(vertices, 0)
+                        check(verb != PathIterator.VERB_CUBIC && verb != PathIterator.VERB_CONIC)
+                    }
+                    count++
+                }
+            }
+            return count
+        }
+
         private fun verifyStackRim(): Int {
             var cases = 0
             // Compile and bind the actual shade shaders with the nonzero
@@ -1045,17 +1316,22 @@ internal class SystemUiMaterial(view: View) : Drawable() {
             val shader = RuntimeShader(SHADER)
             val panel = RuntimeShader(PANEL_SHADER)
             for ((width, height) in listOf(420f to 96f, 206f to 206f)) {
-                for (radius in listOf(16f, 32f, height * .5f)) {
-                    val contour = SystemUiGlassCurve.stackDetail(width, height, radius, continuous = true)
-                    val editor = SystemUiGlassCurve.contour(width, height, radius, slider = true)
+                for (radius in listOf(16f, 32f, height * .5f)) for (glasmio in listOf(false, true, false)) {
+                    val contour = SystemUiGlassCurve.stackDetail(width, height, radius, continuous = true, glasmio = glasmio)
+                    val editor = SystemUiGlassCurve.contour(width, height, radius, slider = true, glasmio = glasmio)
                     check(contour.approximate(.1f).contentEquals(editor.approximate(.1f)))
-                    val x = minOf(width * .5f, radius * 2f)
-                    val y = minOf(height * .5f, radius * 2f)
-                    val rim = SystemUiGlassCurve.cornerRim(contour, width, height, x, y)
-                    check(rim.size == 17 && rim.all { it.isFinite() && it in .999f..2f } && rim[8] > 1f)
                     for (lens in listOf(shader, panel)) {
-                        lens.setFloatUniform("cornerExtent", x, y)
-                        lens.setFloatUniform("cornerRim", rim)
+                        lens.setFloatUniform("size", width, height)
+                        lens.setFloatUniform("radii", radius, radius)
+                        lens.setFloatUniform("continuousCurve", if (glasmio) 1f else 0f)
+                        if (!glasmio) {
+                            val x = minOf(width * .5f, radius * 2f)
+                            val y = minOf(height * .5f, radius * 2f)
+                            val rim = SystemUiGlassCurve.cornerRim(contour, width, height, x, y)
+                            check(rim.size == 17 && rim.all { it.isFinite() && it in .999f..2f } && rim[8] > 1f)
+                            lens.setFloatUniform("cornerExtent", x, y)
+                            lens.setFloatUniform("cornerRim", rim)
+                        } else lens.setFloatUniform("cornerExtent", 0f, 0f)
                         RenderEffect.createRuntimeShaderEffect(lens, "content")
                     }
                     cases++
@@ -1386,12 +1662,13 @@ uniform float2 radii;
 uniform float refractionAmount;
 uniform float refractionRange;
 uniform float shapeCircular;
+uniform float continuousCurve;
 uniform float2 cornerExtent;
 uniform float cornerRim[17];
 uniform float4 safeSampleBounds;
 uniform float3 backdrop;
 """
-        private const val REFRACTION = """
+        private const val REFRACTION = DESKTOP_GLASMIO_OPTICS + """
 float2 plateCoordinates(float2 device) {
     if (backdrop.z == 1.0) return float2(device.y, backdrop.y - device.x);
     if (backdrop.z == 2.0) return backdrop.xy - device;
@@ -1407,36 +1684,51 @@ half4 sampleBackdrop(float2 point) {
     return content.eval(point);
 }
 float cornerBoundary(float ray) {
-    // The runtime shader compiler requires constant array indices.
     if (ray < 8.0) {
         if (ray < 4.0) {
             if (ray < 2.0) {
-                if (ray < 1.0) return mix(cornerRim[0], cornerRim[1], ray);
+                if (ray < 1.0) {
+                    return mix(cornerRim[0], cornerRim[1], ray - 0.0);
+                }
                 return mix(cornerRim[1], cornerRim[2], ray - 1.0);
             }
-            if (ray < 3.0) return mix(cornerRim[2], cornerRim[3], ray - 2.0);
+            if (ray < 3.0) {
+                return mix(cornerRim[2], cornerRim[3], ray - 2.0);
+            }
             return mix(cornerRim[3], cornerRim[4], ray - 3.0);
         }
         if (ray < 6.0) {
-            if (ray < 5.0) return mix(cornerRim[4], cornerRim[5], ray - 4.0);
+            if (ray < 5.0) {
+                return mix(cornerRim[4], cornerRim[5], ray - 4.0);
+            }
             return mix(cornerRim[5], cornerRim[6], ray - 5.0);
         }
-        if (ray < 7.0) return mix(cornerRim[6], cornerRim[7], ray - 6.0);
+        if (ray < 7.0) {
+            return mix(cornerRim[6], cornerRim[7], ray - 6.0);
+        }
         return mix(cornerRim[7], cornerRim[8], ray - 7.0);
     }
     if (ray < 12.0) {
         if (ray < 10.0) {
-            if (ray < 9.0) return mix(cornerRim[8], cornerRim[9], ray - 8.0);
+            if (ray < 9.0) {
+                return mix(cornerRim[8], cornerRim[9], ray - 8.0);
+            }
             return mix(cornerRim[9], cornerRim[10], ray - 9.0);
         }
-        if (ray < 11.0) return mix(cornerRim[10], cornerRim[11], ray - 10.0);
+        if (ray < 11.0) {
+            return mix(cornerRim[10], cornerRim[11], ray - 10.0);
+        }
         return mix(cornerRim[11], cornerRim[12], ray - 11.0);
     }
     if (ray < 14.0) {
-        if (ray < 13.0) return mix(cornerRim[12], cornerRim[13], ray - 12.0);
+        if (ray < 13.0) {
+            return mix(cornerRim[12], cornerRim[13], ray - 12.0);
+        }
         return mix(cornerRim[13], cornerRim[14], ray - 13.0);
     }
-    if (ray < 15.0) return mix(cornerRim[14], cornerRim[15], ray - 14.0);
+    if (ray < 15.0) {
+        return mix(cornerRim[14], cornerRim[15], ray - 14.0);
+    }
     return mix(cornerRim[15], cornerRim[16], ray - 15.0);
 }
 float rimWeight(float2 coord) {
@@ -1447,7 +1739,9 @@ float rimWeight(float2 coord) {
     if (shapeCircular > 0.5)
         return clamp(1.0 + (length(p) - min(size.x, size.y) * 0.5) / band, 0.0, 1.0);
     float d;
-    if (cornerExtent.x > 0.0) {
+    if (continuousCurve > 0.5) {
+        d = desktopG2(p, size * 0.5, float2(radius), 1.0).z;
+    } else if (cornerExtent.x > 0.0) {
         float2 edge = abs(p) - size * 0.5;
         float2 corner = 1.0 + edge / cornerExtent;
         if (min(corner.x, corner.y) <= 0.0) d = max(edge.x, edge.y);

@@ -2,7 +2,11 @@
 
 package io.github.offlineglass.hook.adapters.xhs
 
+import io.github.neoruaa.glasmio.glass.GlassDiffusionFillWeights
+import io.github.neoruaa.glasmio.glass.NavigationGlassGeometryProfile
 import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
+import io.github.offlineglass.config.GlasmioFace
+import androidx.compose.runtime.mutableStateOf
 import io.github.neoruaa.glasmio.glass.NavigationMaterialRecipe
 
 import android.content.BroadcastReceiver
@@ -20,12 +24,14 @@ import io.github.offlineglass.config.GlassConfig
 
 internal object XhsGlassFace {
     private const val native = GlassConfig.DEFAULT_GLASMIO_TRANSPARENCY
-    private val current = mutableFloatStateOf(native)
+    // A missing override leaves Glasmio components used by other themes untouched.
+    private val current = mutableStateOf<GlasmioFace?>(null)
+    val face: GlasmioFace? get() = current.value
     private val independentTint = mutableFloatStateOf(-1f)
     private val appOpacity = mutableFloatStateOf(1f)
     private val absoluteFill = mutableFloatStateOf(-1f)
     val transparency: Float get() {
-        val base = independentTint.floatValue.takeIf { it >= 0f } ?: current.floatValue
+        val base = independentTint.floatValue.takeIf { it >= 0f } ?: face?.transparency ?: native
         val scale = appOpacity.floatValue
         return if (scale == 1f) base else 100f - (100f - base) * scale
     }
@@ -39,42 +45,55 @@ internal object XhsGlassFace {
         if (navigation) appOpacity.floatValue = config.spotifyBarOpacity.coerceIn(0f, 1f)
         if (independent) independentTint.floatValue =
             if (config.hasShortVideoTint) config.shortVideoBarTransparency else -1f
-        commit(config.glasmioTransparency)
+        commit(config.activeGlasmioFace)
     }
     private val main = Handler(Looper.getMainLooper())
-    private var saved: Float? = null
+    private var saved: GlasmioFace? = null
     private var lastFrame = 0L
     private var registered = false
     private var previewing = false
     private val restore = Runnable {
         previewing = false
-        current.floatValue = saved ?: native
+        current.value = saved
     }
 
     // One process-wide value. Detached rows and background activities must never
     // publish their own delayed copy while another scene is visible.
-    fun commit(percent: Float) {
+    fun commit(value: GlasmioFace?) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            main.post { commit(percent) }
+            main.post { commit(value) }
             return
         }
-        saved = percent
-        if (!previewing) current.floatValue = percent
+        if (value == null && previewing) {
+            main.removeCallbacks(restore)
+            previewing = false
+        }
+        saved = value
+        if (!previewing) current.value = value
     }
 
     fun listen(context: Context) {
         if (registered) return
         val app = context.applicationContext
-        if (saved == null) HookConfigReader.cachedSnapshot(app.packageName)?.let { commit(it.glasmioTransparency) }
+        if (saved == null) HookConfigReader.cachedSnapshot(app.packageName)?.let { commit(it.activeGlasmioFace) }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 val time = intent.getLongExtra(ConfigContract.KEY_PREVIEW_TIME, 0L)
-                val value = intent.getFloatExtra(ConfigContract.KEY_GLASMIO_TRANSPARENCY, Float.NaN)
+                val previous = face ?: return
+                val value = GlasmioFace(
+                    intent.getFloatExtra(ConfigContract.KEY_GLASMIO_TRANSPARENCY, Float.NaN),
+                    intent.getFloatExtra(ConfigContract.KEY_GLASMIO_DIFFUSION_FILL, previous.diffusionFill),
+                    intent.getFloatExtra(ConfigContract.KEY_GLASMIO_BLEND_WEIGHT, previous.blendWeight),
+                    intent.getFloatExtra(ConfigContract.KEY_GLASMIO_DARK_ROLL_OFF, previous.darkRollOff),
+                    intent.getFloatExtra(ConfigContract.KEY_GLASMIO_BLUR_RADIUS, previous.blurRadius),
+                )
                 if (time <= lastFrame || SystemClock.elapsedRealtimeNanos() - time !in 0L..1_500_000_000L ||
-                    value !in 0f..100f) return
+                    value.transparency !in 0f..100f || value.diffusionFill !in 0f..GlassConfig.MAX_GLASMIO_DIFFUSION_FILL ||
+                    value.blendWeight !in 0f..100f || value.darkRollOff !in 0f..100f ||
+                    value.blurRadius !in 0f..GlassConfig.MAX_GLASMIO_BLUR_RADIUS) return
                 lastFrame = time
                 previewing = true
-                current.floatValue = value
+                current.value = value
                 main.removeCallbacks(restore)
                 main.postDelayed(restore, 1500L)
             }
@@ -86,13 +105,68 @@ internal object XhsGlassFace {
         }.onFailure { android.util.Log.w("LiquidTabXhs", "Glass preview unavailable", it) }
     }
 
-    // Beyond the stock detent fade both the dark roll-off and the regular
-    // darken/lighten/normal fills. Keep optical sampling, lens and rim intact.
-    @JvmStatic fun backing(original: Float): Float {
-        if (absoluteFill.floatValue >= 0f) return 0f
-        val percent = transparency
-        return if (percent <= native) original else original * ((100f - percent) / (100f - native))
+    // Scale the resolved weights, never the shared fillOpacity input. This
+    // preserves native transition progress and the light/dark interpolation.
+    @JvmStatic fun adjustWeights(original: GlassDiffusionFillWeights): GlassDiffusionFillWeights {
+        if (absoluteFill.floatValue >= 0f) return GlassDiffusionFillWeights(0f, 0f, 0f)
+        val state = face ?: return original
+        val mix = state.blendWeight / 100f
+        val fog = state.diffusionFill / 100f
+        if (mix == 1f && fog == 1f) return original
+        // Extra strength is equivalent to repeated SRC_OVER layers, collapsed
+        // into one alpha. A linear multiplier above 1 would extrapolate colors.
+        val a = original.normal
+        val normal = when {
+            fog <= 1f -> a * fog
+            fog <= 2f -> a + (1f - a) * a * (fog - 1f)
+            else -> 1f - (1f - a) * (1f - a) * (1f - a * (fog - 2f))
+        }
+        return GlassDiffusionFillWeights(original.darken * mix, original.lighten * mix, normal.coerceIn(0f, 1f))
     }
+
+    @JvmStatic fun blurProfile(
+        original: NavigationGlassGeometryProfile,
+        clear: Boolean,
+        requested: Float,
+    ): NavigationGlassGeometryProfile {
+        if (clear || (requested >= 0f && (face?.blurRadius ?: 0f) <= 0f)) return original
+        // The stock size ramp zeros both blur weights on controls <= 64 dp.
+        // Use the selected radius at the centre, taper to the native half-radius
+        // rim, and leave displacement, capture scale and outline unchanged.
+        return original.copy(mainBlurAlpha0 = 1f, mainBlurAlpha1 = .5f)
+    }
+
+    // A private Compose snapshot lets the debug probe use the real filter
+    // without ever publishing its synthetic values to a visible surface.
+    internal fun <T> probeFace(value: GlasmioFace, block: () -> T): T {
+        check(io.github.offlineglass.BuildConfig.DEBUG)
+        val snapshot = androidx.compose.runtime.snapshots.Snapshot.takeMutableSnapshot()
+        return try {
+            snapshot.enter { current.value = value; block() }
+        } finally {
+            snapshot.dispose()
+        }
+    }
+
+    @JvmStatic fun mainRadius(original: Float, density: Float, clear: Boolean, requested: Float): Float =
+        if (!clear && requested < 0f) -requested else mainRadius(original, density, clear)
+
+    @JvmStatic fun mainRadius(original: Float, density: Float, clear: Boolean): Float {
+        val active = face ?: return original
+        return if (clear) original else active.blurRadius * density
+    }
+
+    @JvmStatic fun fillRadius(original: Float, density: Float, clear: Boolean): Float {
+        val active = face ?: return original
+        if (clear) return original
+        if (absoluteFill.floatValue >= 0f || (active.diffusionFill == 0f && active.blendWeight == 0f)) return 0f
+        // Regular glass normally samples the fill at 5 dp * 1.6. Preserve
+        // that sample even with zero main blur, without another render pass.
+        return maxOf(original, 8f * density)
+    }
+
+    @JvmStatic fun darkRollOff(original: Float): Float =
+        if (absoluteFill.floatValue >= 0f) 0f else original * ((face?.darkRollOff ?: 100f) / 100f)
 
     @JvmStatic fun adjust(
         recipe: NavigationMaterialRecipe,
@@ -115,11 +189,10 @@ internal object XhsGlassFace {
             val alpha = 1f - (1f - face.alpha) * percent / native
             return recipe.copy(faceFill = tint.copy(alpha = alpha.coerceIn(0f, 1f)))
         }
-        // Even a zero-alpha fill still lifts black to .4 on the light face.
-        // Approach the identity matrix, then bypass that color stage entirely.
-        val weight = backing(1f)
+        // Fade the base tint to neutral. The native face must stay enabled
+        // even at 100% transparency because it also applies dark roll-off.
+        val weight = (100f - percent) / (100f - native)
         return recipe.copy(
-            nativeFace = recipe.nativeFace && weight > 0f,
             black = recipe.black * weight,
             white = 1f + (recipe.white - 1f) * weight,
             saturation = 1f + (recipe.saturation - 1f) * weight,

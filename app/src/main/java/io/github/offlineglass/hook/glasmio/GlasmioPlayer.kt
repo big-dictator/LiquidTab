@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.glasmio
 
+import io.github.offlineglass.config.GlasmioFace
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.view.View
@@ -12,7 +13,7 @@ import io.github.offlineglass.hook.adapters.xhs.XhsSceneDamage
 internal class GlasmioPlayer(private val drawScene: (Canvas) -> Unit) : View.OnAttachStateChangeListener {
     private var owner: ViewGroup? = null
     private var panel: GlasmioPanel? = null
-    private var percent = Float.NaN
+    private var lastFace: GlasmioFace? = null
     private val sourcePosition = IntArray(2)
     private val ownerPosition = IntArray(2)
     fun update(target: View, source: View?, config: GlassConfig, dark: Boolean, dockWidth: Int = 0): Boolean {
@@ -28,9 +29,9 @@ internal class GlasmioPlayer(private val drawScene: (Canvas) -> Unit) : View.OnA
             panel = GlasmioPanel(target, dark, drawScene)
         }
         val glass = panel ?: return false
-        if (percent != config.glasmioTransparency) {
-            percent = config.glasmioTransparency
-            XhsGlassFace.commit(percent)
+        if (lastFace != config.glasmioFace) {
+            lastFace = config.glasmioFace
+            XhsGlassFace.commit(config.glasmioFace)
         }
         glass.setTheme(dark)
         glass.button(if (dockWidth in 1 until target.width) RectF(0f, 0f, dockWidth.toFloat(), target.height.toFloat()) else null)
@@ -54,6 +55,6 @@ internal class GlasmioPlayer(private val drawScene: (Canvas) -> Unit) : View.OnA
         owner = null
         panel?.dispose()
         panel = null
-        percent = Float.NaN
+        lastFace = null
     }
 }

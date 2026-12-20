@@ -13,6 +13,7 @@ internal class AssistantWidgetContour(private val native: ViewOutlineProvider) :
     private val bounds = Rect()
     private val pathBounds = Rect()
     private val shape = Path()
+    private val corners = AssistantDesktopWidgetCurve()
     private val rect = RectF()
     private var radiusScale = 1f
     private var curveStrength = 1f
@@ -41,7 +42,7 @@ internal class AssistantWidgetContour(private val native: ViewOutlineProvider) :
                 pathBounds.set(bounds)
                 pathRadius = radius
                 rect.set(bounds)
-                AssistantDesktopWidgetCurve.setPath(shape, rect, radius, curveStrength)
+                corners.setPath(shape, rect, radius, curveStrength)
             }
             outline.setPath(shape)
             usesContinuousPath = true

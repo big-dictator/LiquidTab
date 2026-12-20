@@ -3,6 +3,7 @@ package io.github.offlineglass.hook.adapters.chatgpt
 import io.github.offlineglass.rendering.snapshotRenderNode
 import android.app.Activity
 import android.graphics.Bitmap
+import java.lang.ref.WeakReference
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Matrix
@@ -28,7 +29,7 @@ import java.util.concurrent.Executors
 
 /** Compose owns the real tabs, their accessibility actions, and page selection. */
 internal object ChatGptBottomBar {
-    data class Icon(val id: Int, val bounds: Rect)
+    data class Icon(val id: Int, val bounds: Rect, val title: String)
     data class Chrome(val id: Int, val bounds: Rect)
     data class Candidate(
         val rowId: Int,
@@ -59,6 +60,34 @@ internal object ChatGptBottomBar {
 
     private val artworkWorker = Executors.newSingleThreadExecutor { task ->
         Thread(task, "LiquidTab-ChatGPT-glyphs").apply { isDaemon = true }
+    }
+
+    private val seenFades = WeakHashMap<Any, WeakReference<View>>()
+    // MainTabBarHost owns a separate drawWithCache modifier. It can be a sibling
+    // of the row and is outside the input layout's ancestor chain.
+    fun ownsFade(node: Any): Boolean {
+        val layout = b.layout(node) ?: return false
+        val view = b.read("layout.owner", layout) as? View ?: return false
+        if (seenFades[node]?.get() !== view) seenFades[node] = WeakReference(view)
+        val binding = byActivity[ChatGptWindows.activity(view.context) ?: return false] ?: return false
+        if (binding.anchor !== view || !b.placed(layout)) return false
+        if (binding.fades[node]?.get() === layout) return binding.ownsRowDrawing()
+        val directParent = b.parent(layout)
+        var parent: Any? = binding.row
+        repeat(7) {
+            val host = parent ?: return false
+            if (host === layout || directParent === host) {
+                val rect = ChatGptComposeBackground.screenBounds(node, view) ?: return false
+                val row = ChatGptComposeBackground.coordinateBounds(b.outer(binding.row), view) ?: return false
+                if (rect.width() < row.width() * .75f || rect.bottom < row.top - view.resources.displayMetrics.density * 12 ||
+                    rect.top > row.bottom || rect.height() > view.height * .55f) return false
+                binding.fades[node] = WeakReference(layout)
+                ChatGptDiagnostics.report(view.context,"tabFade","matched bottom navigation brush")
+                return binding.ownsRowDrawing()
+            }
+            parent = b.parent(host)
+        }
+        return false
     }
 
     fun verifiedSelection(anchor: View): Int? =
@@ -272,7 +301,8 @@ internal object ChatGptBottomBar {
         icons: List<Any>,
     ) {
         val host = GlassHostLayout(content.context, HookConfigReader.read(content.context, PACKAGE),
-            3, nativeSelectionReliable = true, primaryNavigationHost = true, adjustsBottomBarMargins = true).apply {
+            3, nativeSelectionReliable = true, primaryNavigationHost = true, ownsNavigationEdge = true,
+            adjustsBottomBarMargins = true).apply {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             isClickable = true
             elevation = 0f
@@ -293,10 +323,13 @@ internal object ChatGptBottomBar {
         var row = row
             private set
         private var chrome = chrome
+        val fades = WeakHashMap<Any, WeakReference<Any>>()
         private var rowCapture = Capture("LiquidTab-ChatGPT-native-navigation", anchor, row)
         private var active = false
         private var disposed = false
         private var generation = 0
+        var titles = candidate.icons.map { it?.title.orEmpty() }
+            private set
         private var visibleGlyphs: List<Glyph> = emptyList()
         var glyphs: List<Glyph> = createGlyphs(icons)
             private set
@@ -357,6 +390,7 @@ internal object ChatGptBottomBar {
         private var parked = false
         private var dragging = false
         private var lastBackdropCheck = 0L
+        private var lastCaptionState = -1
         private val expire = object : Runnable {
             override fun run() {
                 if (disposed || waitingSince < 0L) return
@@ -400,7 +434,10 @@ internal object ChatGptBottomBar {
         }
 
         private fun commitGlyphs() {
-            if (visibleGlyphs === glyphs) return
+            if (visibleGlyphs === glyphs) {
+                if (!artworkPending && captureAttempts == 0 && stableArtwork.any { it == null }) captureStableArtwork()
+                return
+            }
             visibleGlyphs.filterNot(glyphs::contains).forEach { it.drawing.clear() }
             visibleGlyphs = glyphs
             refreshStableArtwork()
@@ -423,6 +460,8 @@ internal object ChatGptBottomBar {
         }
 
         private fun unregisterNative() {
+            ChatGptComposeBackground.invalidate(fades.keys.toSet())
+            fades.clear()
             ChatGptPageSource.unbind(row)
             if (byRow[row] === this) byRow.remove(row)
             glyphs.forEach { if (byIcon[it.layout] === it) byIcon.remove(it.layout) }
@@ -510,6 +549,7 @@ internal object ChatGptBottomBar {
             }
             parked = false
             if (candidate == next) return
+            if (next.icons.all { it != null }) titles = next.icons.map { it!!.title }
             candidate = next
             commitSelection(next.selected)
             host.invalidateNavigationSnapshot()
@@ -623,6 +663,11 @@ internal object ChatGptBottomBar {
             if (now - lastBackdropCheck >= 300L) {
                 lastBackdropCheck = now
                 val ready = backdrop() != null
+                val captionState = if (host.config.iconOnly || host.config.bottomBarIconOnly) 0 else titles.count { it.isNotBlank() }
+                if (captionState != lastCaptionState) {
+                    lastCaptionState = captionState
+                    ChatGptDiagnostics.report(anchor.context, "bottomBarCaptions", "enabledSlots=$captionState; nativeSlots=${titles.size}")
+                }
                 if (!ready) ChatGptPageSource.bindNavigation(row, anchor, chrome)
                 ChatGptDiagnostics.report(anchor.context, "bottomBarOptics",
                     "sceneReady=$ready; capture=${config.backdropCapture}; liquid=${config.liquidGlassEnabled}; blur=${config.blurRadius}; solid=${config.solidBarEnabled}")
@@ -643,6 +688,8 @@ internal object ChatGptBottomBar {
         private fun setActive(active: Boolean) {
             if (active == this.active) return
             this.active = active
+            // A cached sibling may have drawn before the tab row was discovered.
+            ChatGptComposeBackground.invalidate(if (active) seenFades.filterValues { it.get() === anchor }.keys else fades.keys.toSet())
             rowCapture.hideReplay(active)
             chrome.forEach {
                 if (active) hiddenChrome[it] = this else hiddenChrome.remove(it)
@@ -712,6 +759,7 @@ internal object ChatGptBottomBar {
     }
 
     fun state(glassHost: GlassHostLayout): AppNavigationState = object : AppNavigationState {
+        override val glasmioTabLabels get() = byHost[glassHost]?.titles
         override val allowsSoftwareBackdropCapture = false
         override val suppliesRetainedNavigationBackdrop = true
         override fun retainedNavigationBackdrop() = byHost[glassHost]?.backdrop()

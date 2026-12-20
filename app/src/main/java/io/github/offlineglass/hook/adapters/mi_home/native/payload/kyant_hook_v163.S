@@ -167,7 +167,7 @@ mi_home_runtime_snapshot_hook:
     stp q4, q5, [sp, #144]
     stp q6, q7, [sp, #176]
     mov x0, x22
-    add x1, sp, #576
+    add x1, sp, #224  // caller SP; the verified return slot depends on RenderFilter
     mov x2, x20
     bl mi_home_runtime_snapshot
     mov x9, x0

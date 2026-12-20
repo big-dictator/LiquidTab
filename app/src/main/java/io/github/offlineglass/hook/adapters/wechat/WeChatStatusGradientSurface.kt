@@ -7,15 +7,43 @@ import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import io.github.offlineglass.hook.glasmio.EdgeBlurBackdrop
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsets
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
-import io.github.offlineglass.hook.compat.XposedHelpers
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
+
+/** The window overlay can move to a different ancestor during a conversation slide. */
+internal open class WeChatStatusGradient(colors: IntArray) :
+    GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors) {
+    private val blur = EdgeBlurBackdrop()
+    private var target = WeakReference<View>(null)
+
+    private var progressive = false
+    fun update(host: View, page: View?, enabled: Boolean) {
+        if (progressive != enabled) {
+            progressive = enabled
+            invalidateSelf()
+        }
+        if (target.get() !== host) target = WeakReference(host)
+        if (blur.sync(host, page)) invalidateSelf()
+    }
+
+    fun release() {
+        target.clear()
+        blur.clear()
+    }
+
+    override fun draw(canvas: Canvas) {
+        val host = target.get()
+        if (!progressive) super.draw(canvas) else if (host != null) blur.draw(canvas, host, bounds)
+    }
+}
 
 /** Share transparent status-bar ownership between the launcher and reconstructed conversations. */
 internal object WeChatStatusGradientSurface {
@@ -45,7 +73,10 @@ internal object WeChatStatusGradientSurface {
     private class Drawing(host: View, val drawable: Drawable) {
         val host = WeakReference(host)
 
-        fun remove() { host.get()?.overlay?.remove(drawable) }
+        fun remove() {
+            host.get()?.overlay?.remove(drawable)
+            (drawable as? WeChatStatusGradient)?.release()
+        }
     }
     private class ProfilePaint(val tint: ColorDrawable, var height: Int)
     private val windows = WeakHashMap<Window, Surface>()
@@ -83,7 +114,7 @@ internal object WeChatStatusGradientSurface {
         }
     }
 
-    fun showConversation(owner: View, gradient: Drawable) {
+    fun showConversation(owner: View, gradient: WeChatStatusGradient, page: View?, progressive: Boolean) {
         val window = windowOf(owner)?.takeIf { it.peekDecorView() === owner.rootView } ?: return
         val decor = window.decorView
         val height = statusHeight(decor)
@@ -111,6 +142,7 @@ internal object WeChatStatusGradientSurface {
         writing = true
         try { applyWindow(window) } finally { writing = false }
         draw(surface, owner, gradient, height, host, left, top)
+        gradient.update(host, page, progressive)
     }
 
     fun showProfile(
@@ -199,8 +231,8 @@ internal object WeChatStatusGradientSurface {
 
     fun install(loader: ClassLoader) {
         installEmbeddedChatOwnership(loader)
-        val type = XposedHelpers.findClass("com.android.internal.policy.PhoneWindow", loader)
-        XposedBridge.hookAllMethods(type, "setStatusBarColor", object : XC_MethodHook() {
+        val type = WeChatUiHooks.findClass("com.android.internal.policy.PhoneWindow", loader)
+        WeChatUiHooks.hookAllMethods(type, "setStatusBarColor", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
                 val surface = windows[param.thisObject] ?: return
@@ -208,7 +240,7 @@ internal object WeChatStatusGradientSurface {
                 param.args[0] = surface.statusColor
             }
         })
-        XposedBridge.hookAllMethods(type, "setStatusBarContrastEnforced", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(type, "setStatusBarContrastEnforced", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
                 val surface = windows[param.thisObject] ?: return
@@ -219,41 +251,44 @@ internal object WeChatStatusGradientSurface {
         installNativeStatusPaint(loader)
     }
 
+    private const val CHAT_LAYOUT = "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout"
+
+    fun bindExisting(chat: View) {
+        if (chat !is ViewGroup || !WeChatChatInsets.hasType(chat, CHAT_LAYOUT) ||
+            observedChatLayouts.put(chat, Unit) != null) return
+        val listener = object : View.OnAttachStateChangeListener {
+            private var window: WeakReference<Window>? = null
+
+            override fun onViewAttachedToWindow(view: View) {
+                val chatContainer = WeChatChatInsets.embeddedHost(view) ?: return
+                val owner = windowOf(view)?.takeIf { it.peekDecorView() === view.rootView } ?: return
+                window = WeakReference(owner)
+                embeddedChats.getOrPut(owner) { WeakHashMap() }[view] = WeakReference(chatContainer)
+            }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                window?.get()?.let { owner -> embeddedChats[owner]?.remove(view) }
+                window = null
+            }
+        }
+        chat.addOnAttachStateChangeListener(listener)
+        if (chat.isAttachedToWindow) listener.onViewAttachedToWindow(chat)
+    }
+
     private fun installEmbeddedChatOwnership(loader: ClassLoader) {
         val chatLayout = runCatching {
-            Class.forName("com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout", false, loader).asSubclass(View::class.java)
+            WeChatUiHooks.findClass(CHAT_LAYOUT, loader).asSubclass(ViewGroup::class.java)
         }.getOrNull() ?: return
-        val chatHost = runCatching {
-            Class.forName("com.tencent.mm.ui.tools.TestTimeForChatting", false, loader).asSubclass(ViewGroup::class.java)
-        }.getOrNull() ?: return
-        XposedBridge.hookAllConstructors(chatLayout, object : XC_MethodHook() {
+        WeChatUiHooks.hookAllConstructors(chatLayout, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                val chat = param.thisObject as? View ?: return
-                if (observedChatLayouts.put(chat, Unit) != null) return
-                chat.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                    private var window: WeakReference<Window>? = null
-
-                    override fun onViewAttachedToWindow(view: View) {
-                        var ancestor = view.parent as? View
-                        while (ancestor != null && !chatHost.isInstance(ancestor)) ancestor = ancestor.parent as? View
-                        val chatContainer = ancestor ?: return
-                        val owner = windowOf(view)?.takeIf { it.peekDecorView() === view.rootView } ?: return
-                        window = WeakReference(owner)
-                        embeddedChats.getOrPut(owner) { WeakHashMap() }[view] = WeakReference(chatContainer)
-                    }
-
-                    override fun onViewDetachedFromWindow(view: View) {
-                        window?.get()?.let { owner -> embeddedChats[owner]?.remove(view) }
-                        window = null
-                    }
-                })
+                bindExisting(param.thisObject as? View ?: return)
             }
         })
     }
 
     private fun installNativeStatusPaint(loader: ClassLoader) {
         val nativeStatus = runCatching {
-            Class.forName("com.tencent.mm.ui.statusbar.DrawStatusBarFrameLayout", false, loader)
+            WeChatUiHooks.findClass("com.tencent.mm.ui.statusbar.DrawStatusBarFrameLayout", loader)
                 .asSubclass(ViewGroup::class.java)
         }.getOrNull() ?: return
         val paint = runCatching { nativeStatus.getDeclaredMethod("dispatchDraw", android.graphics.Canvas::class.java) }
@@ -261,7 +296,7 @@ internal object WeChatStatusGradientSurface {
         // Its dispatchDraw checks this public method around its two status paint
         // passes, while always calling super.dispatchDraw for content. The native
         // setWillNotDraw override is a no-op, so setting the flag cannot do this.
-        XposedBridge.hookAllMethods(nativeStatus, "willNotDraw", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(nativeStatus, "willNotDraw", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (nativeStatusOwners.containsKey(param.thisObject) ||
                     conversationStatusOwners.containsKey(param.thisObject) ||
@@ -270,7 +305,7 @@ internal object WeChatStatusGradientSurface {
         })
         // The tiny final getter can be inlined into this verified paint caller.
         XposedBridge.framework().deoptimize(paint)
-        XposedBridge.hookMethod(paint, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(paint, object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as View
                 val profile = profileStatusOwners[view] ?: return
@@ -281,7 +316,7 @@ internal object WeChatStatusGradientSurface {
             }
         })
         nativeStatusType = nativeStatus
-        XposedBridge.hookAllMethods(View::class.java, "setPadding", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(View::class.java, "setPadding", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
                 val view = param.thisObject as? View ?: return
@@ -316,7 +351,7 @@ internal object WeChatStatusGradientSurface {
         }
     }
 
-    fun show(container: View, gradient: Drawable, host: View) {
+    fun show(container: View, gradient: WeChatStatusGradient, host: View, page: View?, progressive: Boolean) {
         val window = windowOf(container) ?: return
         // The launcher can still be shown underneath the native chat during a
         // slide transition. Its window-wide policy must yield to that chat.
@@ -355,6 +390,7 @@ internal object WeChatStatusGradientSurface {
             applyWindow(window)
         } finally { writing = false }
         draw(surface, host, gradient, height)
+        gradient.update(host, page, progressive)
     }
 
     private fun applyWindow(window: Window) {

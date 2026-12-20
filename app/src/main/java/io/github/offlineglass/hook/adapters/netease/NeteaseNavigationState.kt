@@ -10,10 +10,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.MotionEvent
 import android.os.SystemClock
+import io.github.offlineglass.config.ManagerLanguage
 import io.github.offlineglass.hook.GlassHostLayout
-import io.github.offlineglass.hook.compat.XposedHelpers
 import io.github.offlineglass.hook.adapters.AdapterNavigationFrame
 import io.github.offlineglass.hook.adapters.AppNavigationState
+import io.github.offlineglass.hook.adapters.NavigationLabelLocalization
 import io.github.offlineglass.hook.adapters.localizeNavigationLabel
 
 /** Per-host NetEase navigation artwork and geometry. */
@@ -26,6 +27,27 @@ internal class NeteaseNavigationState(
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     private var navigationHeightPx = 0
+    private var tabs: NeteaseTabs? = null
+    override fun onHostWindowFocusChanged(hasFocus: Boolean) {
+        if (hasFocus && tabs != null) NeteaseTabsSync.resume()
+    }
+    private fun bind(row: ViewGroup): NeteaseTabs? {
+        tabs?.takeIf { it.current(row) }?.let { return it }
+        val next = NeteaseTabs.read(row) ?: return null
+        tabs = next
+        NeteaseTabsSync.bind(next)
+        activeHost?.post {
+            if (tabs === next && next.current(row)) activeHost?.let { host ->
+                next.selection()?.let(host::snapToNavigationIndex)
+                host.refreshAdapterDerivedConfig()
+            }
+        }
+        return next
+    }
+
+    override fun isNavigationEntryAvailable(index: Int) = tabs?.roles?.contains(index)
+    override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int) =
+        source != null && bind(source)?.tap(index) == true
     private var lastWallpaperThemeCheck = 0L
     private var customWallpaperTheme = false
     private var wallpaperThemeGetter: java.lang.reflect.Method? = null
@@ -59,6 +81,9 @@ internal class NeteaseNavigationState(
         navigationHeightPx = barHeightPx
         (host as? GlassHostLayout)?.let {
             activeHost = it
+            if (source?.javaClass?.name == NETEASE_NAVIGATION_TAB_LAYOUT_CLASS) {
+                bind(source)
+            }
             playerState.bind(it)
             it.adjustNeteaseMiniPlayer()
             it.suppressNativeNeteaseBottomChrome(source)
@@ -124,9 +149,7 @@ internal class NeteaseNavigationState(
 
     override fun resolveSelectedIndex(source: ViewGroup?, slotCount: Int): Int? {
         if (source?.javaClass?.name != "com.netease.cloudmusic.theme.ui.NavigationTabLayout") return null
-        return runCatching {
-            (XposedHelpers.callMethod(source, "getSelectedTabPosition") as? Number)?.toInt()
-        }.getOrNull()?.takeIf { it in 0 until slotCount }
+        return bind(source)?.selection()
     }
 
     override fun pageAllowsNavigation(root: View?): Boolean? {
@@ -164,12 +187,15 @@ internal class NeteaseNavigationState(
     }
 
     override fun onHostDetached() {
+        tabs = null
+        playerState.discLayout?.restore()
+        playerState.discLayout = null
         activeHost?.removeCallbacks(playerState.homeIdleHideRunnable)
         activeHost = null
     }
 
     override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
-        if (frame.slotCount != LABELS.size || frame.width <= 0 || frame.height <= 0) return
+        if (frame.slotCount != NETEASE_LABELS.size || frame.width <= 0 || frame.height <= 0) return
         val navHeight = navigationHeightPx.takeIf { it > 0 }?.toFloat() ?: frame.height.toFloat()
         val navTop = (frame.height - navHeight).coerceAtLeast(0f)
         val horizontalPadding = 4f * frame.density
@@ -184,7 +210,17 @@ internal class NeteaseNavigationState(
             labelPaint.alpha = 255
             canvas.save()
             canvas.scale(itemScale, itemScale, centerX, navTop + navHeight / 2f)
-            canvas.drawText(frame.localizeNavigationLabel(LABELS.getOrElse(index) { "" }), centerX, baseline, labelPaint)
+            val label = tabs?.label(index) ?: NETEASE_LABELS[index]
+            val caption = if (label == "关注" && frame.managerEnglishLabels) {
+                when (NavigationLabelLocalization.language) {
+                    ManagerLanguage.PORTUGUESE -> "Seguindo"
+                    ManagerLanguage.RUSSIAN -> "Подписки"
+                    ManagerLanguage.GERMAN -> "Gefolgt"
+                    ManagerLanguage.FRENCH -> "Abonnements"
+                    else -> "Following"
+                }
+            } else frame.localizeNavigationLabel(label)
+            canvas.drawText(caption, centerX, baseline, labelPaint)
             canvas.restore()
         }
     }
@@ -192,6 +228,5 @@ internal class NeteaseNavigationState(
     private companion object {
         const val LABEL_TEXT_SP = 16.8f
         const val LABEL_SCALE = 1.1f
-        val LABELS = arrayOf("首页", "搜索", "笔记", "我的")
     }
 }

@@ -111,8 +111,35 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
             .setDuration(if (planB) DETACHED_DURATION_MS else 180L).withEndAction(null).start()
     }
 
-    fun hideAnimated() {
+    fun stopInteraction() {
         isEnabled = false
+        isPressed = false
+        pressedPlanB = false
+        activeClickTarget = null
+        activeBeforeClick = null
+        clickTarget = null
+        beforeClick = null
+        togglePinnedChats = null
+    }
+
+    fun hideWithHost() {
+        stopInteraction()
+        if (!visibilityTarget && visibility != VISIBLE) return
+        visibilityTarget = false
+        animate().cancel()
+        alpha = 0f
+        finishHide()
+    }
+
+    private fun finishHide() {
+        visibility = GONE
+        stopWatchingBackdrop()
+        node.discardDisplayList()
+        PostureGlass.track(this, false)
+    }
+
+    fun hideAnimated() {
+        stopInteraction()
         if (!visibilityTarget) return
         visibilityTarget = false
         animate().cancel()
@@ -122,12 +149,7 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
             exit.scaleX(0f).scaleY(0f).setInterpolator(detachedInterpolator)
         }
         exit.withEndAction {
-            if (!visibilityTarget) {
-                visibility = GONE
-                stopWatchingBackdrop()
-                node.discardDisplayList()
-                PostureGlass.track(this, false)
-            }
+            if (!visibilityTarget) finishHide()
         }.start()
     }
 
@@ -437,6 +459,7 @@ internal class WeChatFoldTouchProxy(context: Context) : View(context) {
 
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return false
 
         when (event.actionMasked) {
 

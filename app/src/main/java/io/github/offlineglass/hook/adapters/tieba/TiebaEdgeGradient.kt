@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.tieba
 
+import io.github.offlineglass.hook.glasmio.TopGradientView
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Path
@@ -8,12 +9,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import io.github.offlineglass.hook.GlassHostLayout
-import io.github.offlineglass.hook.adapters.AdapterOwnedOverlay
 import io.github.offlineglass.hook.adapters.home_glass.HomeEdgeColorGradient
 
 /** Page tint only. AdapterOwnedOverlay keeps it out of both panels' optical input. */
 internal class TiebaEdgeGradient(top: Boolean) {
-    private class Layer(context: Context) : View(context), AdapterOwnedOverlay {
+    private class Layer(context: Context) : TopGradientView(context) {
         private val actionBounds = RectF()
         private val actionHole = Path()
 
@@ -57,8 +57,9 @@ internal class TiebaEdgeGradient(top: Boolean) {
         layer?.avoidAction(action)
     }
 
-    fun updateTop(host: GlassHostLayout, height: Int, visible: Boolean) {
+    fun updateTop(host: GlassHostLayout, height: Int, visible: Boolean, viewport: View?) {
         update(host, 0, height, visible)
+        layer?.updateBlur(host.config.topGradientBlurEnabled, viewport.takeIf { visible })
     }
 
     private fun update(host: GlassHostLayout, top: Int, height: Int, visible: Boolean) {

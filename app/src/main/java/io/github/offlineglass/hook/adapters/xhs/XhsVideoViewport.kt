@@ -45,6 +45,9 @@ internal object XhsVideoViewport {
         private val players = ArrayList<View>()
         private val visiblePlayers = ArrayList<View>()
         private val bars = ArrayList<View>()
+        private val actionRows = LinkedHashMap<View, XhsVideoActionRow>()
+        private val unmatched = HashSet<View>()
+        private val visibleRows = ArrayList<XhsVideoActionRow>()
         private val scrims = ArrayList<View>()
         private val scrimBackgrounds = WeakHashMap<View, Drawable>()
         private val scrimIds = listOf("video_feed_top_mask", "video_feed_bottom_mask").map {
@@ -77,12 +80,13 @@ internal object XhsVideoViewport {
             val keyboard = root.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
             if (!portrait || keyboard) { restore(); return true }
             val now = SystemClock.uptimeMillis()
-            if (lastScan == 0L || structureDirty && now - lastScan >= 100L || now - lastScan >= 500L) {
+            val scan = lastScan == 0L || structureDirty && now - lastScan >= 100L || now - lastScan >= 500L
+            if (scan) {
                 lastScan = now
                 structureDirty = false
-                players.clear(); bars.clear(); scrims.clear()
+                players.clear(); bars.clear(); scrims.clear(); unmatched.clear()
                 fun visit(view: View) {
-                    if (!view.isShown) return
+                    if (view is io.github.offlineglass.hook.adapters.AdapterOwnedOverlay || !view.isShown) return
                     if (view.javaClass.name == ITEM && view is ViewGroup) {
                         for (id in scrimIds) {
                             if (id == 0) continue
@@ -101,7 +105,8 @@ internal object XhsVideoViewport {
                 }
                 visit(root)
             }
-            if (buttons.isEnabled(root)) {
+            val enabled = buttons.isEnabled(root)
+            if (enabled) {
                 for (scrim in scrims) {
                     val background = scrim.background as? GradientDrawable ?: continue
                     scrimBackgrounds[scrim] = background
@@ -111,22 +116,42 @@ internal object XhsVideoViewport {
             var activePlayer: View? = null
             var activeArea = 0L
             visiblePlayers.clear()
+            visibleRows.clear()
             for (player in players) {
                 if (!player.isAttachedToWindow || !player.getGlobalVisibleRect(visible)) continue
                 val layer = player.parent as? ViewGroup ?: continue
-                val item = layer.parent as? ViewGroup ?: continue
-                // This structure is the inspected player-only split layer. Do
-                // not change legacy layouts sharing the player/control parent.
+                val parent = layer.parent as? ViewGroup ?: continue
+                val nested = parent.javaClass.name != ITEM
+                val item = if (nested) parent.parent as? ViewGroup ?: continue else parent
                 if (item.javaClass.name != ITEM || layer.javaClass.name !=
                     "androidx.constraintlayout.widget.ConstraintLayout" ||
                     layer.width < item.width * .9f || item.height < root.height * .8f) continue
-                if (extend(layer, item.height) && extend(player, 0)) {
-                    visiblePlayers.add(player)
-                    val area = visible.width().toLong() * visible.height()
-                    if (area > activeArea) {
-                        activeArea = area
-                        activePlayer = player
+                if (nested) {
+                    if (!enabled || player in unmatched) continue
+                    var row = actionRows[player]
+                    if (scan || row == null) {
+                        val found = XhsVideoActionRow.find(player, item, parent, layer, row)
+                        if (found == null) {
+                            unmatched.add(player)
+                            continue
+                        }
+                        if (row !== found) {
+                            row?.release()
+                            actionRows[player] = found
+                        }
+                        row = found
                     }
+                    if (!row.sync()) {
+                        unmatched.add(player)
+                        continue
+                    }
+                    visibleRows.add(row)
+                } else if (!extend(layer, item.height) || !extend(player, 0)) continue
+                visiblePlayers.add(player)
+                val area = visible.width().toLong() * visible.height()
+                if (area > activeArea) {
+                    activeArea = area
+                    activePlayer = player
                 }
             }
             for (bar in bars) {
@@ -134,7 +159,17 @@ internal object XhsVideoViewport {
                 if (!backgrounds.containsKey(bar)) backgrounds[bar] = bar.background
                 if (bar.background != null) bar.background = null
             }
-            buttons.update(root, bars, activePlayer, visiblePlayers)
+            buttons.update(root, bars, activePlayer, visiblePlayers, visibleRows)
+            if (actionRows.size != visibleRows.size) {
+                val iterator = actionRows.values.iterator()
+                while (iterator.hasNext()) {
+                    val row = iterator.next()
+                    if (row !in visibleRows) {
+                        row.release()
+                        iterator.remove()
+                    }
+                }
+            }
             return true
         }
         private fun extend(view: View, height: Int): Boolean {
@@ -167,6 +202,11 @@ internal object XhsVideoViewport {
         }
         private fun restore() {
             buttons.restore()
+            actionRows.values.forEach { it.release() }
+            actionRows.clear()
+            unmatched.clear()
+            visibleRows.clear()
+            lastScan = 0L
             restoreScrims()
             originals.forEach { (view, params) -> view.layoutParams = params }
             originals.clear()

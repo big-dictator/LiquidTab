@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.xhs
 
+import io.github.offlineglass.hook.glasmio.EdgeBlurBackdrop
 import io.github.offlineglass.hook.glasmio.GlasmioButton
 import io.github.offlineglass.hook.adapters.xhs.glasmio.XhsSelectedIconColor
 import android.graphics.Canvas
@@ -16,7 +17,7 @@ import io.github.offlineglass.rendering.PostureGlass
 import kotlin.math.roundToInt
 
 /** The feed is a disjoint native sibling. Replaying its live RenderNode also includes text. */
-internal class XhsNoteTopPlates(private val binding: XhsNoteTopBinding) :
+internal class XhsNoteTopPlates(private val binding: XhsNoteTopBinding, private val scene: XhsNoteScene) :
     android.widget.FrameLayout(binding.title.context), AdapterOwnedOverlay {
     var feedback: XhsPressFeedback? = null
     private val capsules = lazy(LazyThreadSafetyMode.NONE) { List(4) { XhsNoteCapsule(this, "top-$it") } }
@@ -31,6 +32,8 @@ internal class XhsNoteTopPlates(private val binding: XhsNoteTopBinding) :
     private var baseColor = Color.TRANSPARENT
     private var retried = false
     private var postureWanted = false
+    private val statusBlur = EdgeBlurBackdrop()
+    private val statusTransform = android.graphics.Matrix()
     private var gradient: GradientDrawable? = null
     private var gradientDark: Boolean? = null
 
@@ -62,11 +65,19 @@ internal class XhsNoteTopPlates(private val binding: XhsNoteTopBinding) :
     }
 
     override fun onDetachedFromWindow() {
+        statusBlur.clear()
         XhsTopTheme.unwatch(this)
         super.onDetachedFromWindow()
     }
 
     fun update(value: GlassConfig) {
+        val feed = binding.feed.takeIf { value.topGradientBlurEnabled && it.parent === binding.page && it.isShown }
+        if (feed != null) {
+            statusTransform.reset()
+            binding.page.transformMatrixToGlobal(statusTransform)
+            statusTransform.preTranslate(-binding.page.scrollX.toFloat(), -binding.page.scrollY.toFloat())
+            if (statusBlur.syncRetained(this, scene.source(feed), statusTransform) || feed.isDirty) invalidate()
+        } else if (statusBlur.clear()) invalidate()
         val nativeColor = (binding.page.background as? ColorDrawable)?.color
         if (config != value || sceneColor != nativeColor) {
             config = value
@@ -104,7 +115,7 @@ internal class XhsNoteTopPlates(private val binding: XhsNoteTopBinding) :
         val background = sceneColor?.takeIf { Color.alpha(it) == 255 }
             ?: if (dark) Color.rgb(25, 25, 31) else Color.WHITE
         val nativeNode = if (!config.solidBarEnabled && canvas.isHardwareAccelerated &&
-            feed.parent === binding.page && feed.isShown) XhsNoteCapsule.renderNode(feed)?.takeIf { it.hasDisplayList() }
+            feed.parent === binding.page && feed.isShown) scene.source(feed)
             else null
         if (nativeNode == null && !retried && !config.solidBarEnabled && canvas.isHardwareAccelerated) {
             retried = true
@@ -158,7 +169,7 @@ internal class XhsNoteTopPlates(private val binding: XhsNoteTopBinding) :
         val fade = (6 * resources.displayMetrics.density).roundToInt()
         gradient?.let {
             it.setBounds(0, 0, width, minOf(height, statusHeight + fade))
-            it.draw(canvas)
+            if (!config.topGradientBlurEnabled || !statusBlur.draw(canvas, this, it.bounds)) it.draw(canvas)
         }
     }
 

@@ -7,7 +7,6 @@ import android.view.View
 import android.view.ViewGroup
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
-import io.github.offlineglass.hook.compat.XposedHelpers
 
 /** Native post-content header rules only; conversation-row separators stay native. */
 internal object WeChatHeaderDivider {
@@ -15,8 +14,8 @@ internal object WeChatHeaderDivider {
     private val active = ThreadLocal<Draw?>()
     private val canvasOwners = HashSet<Class<*>>()
     fun install(loader: ClassLoader) {
-        val list = XposedHelpers.findClass("com.tencent.mm.ui.conversation.ConversationListView", loader)
-        XposedBridge.hookAllMethods(list, "dispatchDraw", object : XC_MethodHook() {
+        val list = WeChatUiHooks.findClass("com.tencent.mm.ui.conversation.ConversationListView", loader)
+        WeChatUiHooks.hookAllMethods(list, "dispatchDraw", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as? View ?: return
                 if (!WeChatChatToolbarGradient.nativeMainHeaderVisible(view.rootView)) return
@@ -41,7 +40,7 @@ internal object WeChatHeaderDivider {
                 if (draw.view === param.thisObject) active.set(draw.previous)
             }
         })
-        XposedBridge.hookAllMethods(ViewGroup::class.java, "dispatchDraw", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(ViewGroup::class.java, "dispatchDraw", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val draw = active.get() ?: return
                 // Native ConversationListView adds its header line AFTER super.
@@ -50,13 +49,13 @@ internal object WeChatHeaderDivider {
         })
         XposedBridge.framework().deoptimize(list.getDeclaredMethod("dispatchDraw", Canvas::class.java))
 
-        val overlay = XposedHelpers.findClass("androidx.appcompat.widget.ActionBarOverlayLayout", loader)
+        val overlay = WeChatUiHooks.findClass("androidx.appcompat.widget.ActionBarOverlayLayout", loader)
         // Decompiled draw() has one theme windowContentOverlay Drawable, painted
         // below the ActionBarContainer after super.draw. Resolve by unique role/type.
         val field = overlay.declaredFields.singleOrNull {
             !java.lang.reflect.Modifier.isStatic(it.modifiers) && Drawable::class.java.isAssignableFrom(it.type)
         }?.apply { isAccessible = true } ?: error("Ambiguous AppCompat header overlay contract")
-        XposedBridge.hookAllMethods(overlay, "draw", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(overlay, "draw", object : XC_MethodHook() {
             private val saved = ThreadLocal.withInitial { ArrayDeque<Pair<ViewGroup, Drawable?>>() }
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val root = param.thisObject as? ViewGroup ?: return

@@ -58,7 +58,7 @@ internal fun Modifier.managerCardFeedback(): Modifier {
 internal fun ManagerMaterialCard(
     modifier: Modifier = Modifier,
     shape: androidx.compose.ui.graphics.Shape = androidx.compose.material3.CardDefaults.shape,
-    colors: androidx.compose.material3.CardColors = androidx.compose.material3.CardDefaults.cardColors(),
+    colors: androidx.compose.material3.CardColors? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
@@ -69,10 +69,15 @@ internal fun ManagerMaterialCard(
     val cardContent: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         CompositionLocalProvider(LocalCardFeedbackPolicies provides policies) { content() }
     }
+    if (LocalDemoScene.current != null && colors == null && onClick == null) {
+        DemoSurface { io.github.neoruaa.glasmio.ui.GlasmioGroupedList(modifier = feedbackModifier, content = cardContent) }
+        return
+    }
+    val palette = colors ?: androidx.compose.material3.CardDefaults.cardColors()
     val outline = if (LocalDemoScene.current != null) demoCardShape else shape
     if (onClick == null) {
-        androidx.compose.material3.Card(modifier = feedbackModifier, shape = outline, colors = colors, content = cardContent)
+        androidx.compose.material3.Card(modifier = feedbackModifier, shape = outline, colors = palette, content = cardContent)
     } else {
-        androidx.compose.material3.Card(onClick = onClick, modifier = feedbackModifier, shape = outline, colors = colors, content = cardContent)
+        androidx.compose.material3.Card(onClick = onClick, modifier = feedbackModifier, shape = outline, colors = palette, content = cardContent)
     }
 }

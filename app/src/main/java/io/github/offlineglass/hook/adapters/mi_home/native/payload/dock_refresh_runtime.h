@@ -57,6 +57,10 @@ static RefreshPhase next_refresh_phase(){
  return static_cast<RefreshPhase>(refresh_phase+1);
 }
 static thread_local uintptr_t dock_callback_frame;
+static thread_local bool dock_direct_child;
+static unsigned dock_direct_rebuilds;
+static bool dock_has_writer(){return kDockPositionWorkerField||kDockPositionGridSlot;}
+static bool dock_direct_only(){return !kDockObxStateCid;}
 static std::atomic<bool> dock_menu_visible{false};
 static std::atomic<unsigned> dock_menu_deferrals{0};
 static uint64_t (*request_native_frame)();
@@ -116,9 +120,12 @@ static uintptr_t dock_position_callback(uintptr_t builder,const DockHeap& h,uint
  auto context=h.ref(builder,23);if(h.cid(context)!=kDockContextCid)return h.nil;
  auto layer=h.ref(context,15);if(!h.object(layer))return h.nil;
  auto controller=h.ref(layer,19);if(!h.object(controller))return h.nil;
- auto workers=h.ref(controller,kDockPositionWorkerField);
- auto result=home_dock_listener::find(workers,controller,{kDockClosureCid,kDockContextCid,kDockWorkerCid,
-     base+kDockPositionCallback,base+kDockPositionWorkerDispose},h);
+ home_dock_listener::Result result{h.nil,0,0,false};
+ if(kDockPositionWorkerField&&kDockWorkerCid&&kDockPositionWorkerDispose){
+  auto workers=h.ref(controller,kDockPositionWorkerField);
+  result=home_dock_listener::find(workers,controller,{kDockClosureCid,kDockContextCid,kDockWorkerCid,
+      base+kDockPositionCallback,base+kDockPositionWorkerDispose},h);
+ }
  __atomic_store_n(&dock_position_matches,result.matches,__ATOMIC_RELAXED);
  __atomic_store_n(&dock_position_workers,result.visited,__ATOMIC_RELAXED);
  if(result.callback!=h.nil)return result.callback;
@@ -162,7 +169,7 @@ extern "C" __attribute__((visibility("hidden"))) uintptr_t layout_refresh_choose
  DockHeap h{heap<<32,nil,dispatch};
  // Only the actual view root's default build scope; nested layout scopes stay native.
  if(!h.object(root)||h.object(h.ref(root,7)))return nil;
- dock_callback_frame=0;
+ dock_callback_frame=0;dock_direct_child=false;
  // The shortcut overlay keeps a source rectangle captured from the native
  // RenderBox. Keep the committed Dock position and cell layout together while
  // that rectangle is in use. Resume the pending generation on the next
@@ -179,11 +186,14 @@ extern "C" __attribute__((visibility("hidden"))) uintptr_t layout_refresh_choose
  layout_verify_parent_height();
  const unsigned generation=__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE);
  if(__atomic_load_n(&served_generation,__ATOMIC_ACQUIRE)==generation)return nil;
- const auto final_phase=height_contract.indicator_builder?Indicator:DockChild;
- if(phase_generation!=generation){phase_generation=generation;refresh_phase=PositionCache;refresh_attempts=0;}
- if(refresh_phase==PositionedParent&&!layout_needs_parent_rebuild()){refresh_phase=DockParent;refresh_attempts=0;}
+ const auto final_phase=!dock_direct_only()&&height_contract.indicator_builder?Indicator:DockChild;
+ if(phase_generation!=generation){
+  phase_generation=generation;refresh_phase=dock_direct_only()?DockChild:dock_has_writer()?PositionCache:DockParent;refresh_attempts=0;
+ }
+ if(refresh_phase==PositionedParent&&!layout_needs_parent_rebuild(generation)){refresh_phase=DockParent;refresh_attempts=0;}
  if(++refresh_attempts>4){
   ++dock_refresh_trace.missing;
+  if(refresh_phase==PositionCache)position_missed_generation=generation;
   // A not-yet-created optional position listener must not suppress the verified
   // parent/child rebuild callbacks as well. Each phase still has a strict
   // bound; missing/ambiguous callbacks are never invoked.
@@ -193,13 +203,19 @@ extern "C" __attribute__((visibility("hidden"))) uintptr_t layout_refresh_choose
  struct Visit{uintptr_t element;unsigned depth;};
  static thread_local Visit pending[16384];static thread_local uintptr_t map_pending[4096];
  unsigned top=0,count=0,matches=0,best=999;uintptr_t selected=nil;
+ uintptr_t hotseat=nil;unsigned hotseats=0;
  pending[top++]={root,0};++dock_refresh_trace.walks;
  auto push=[&](uintptr_t child,uintptr_t parent,unsigned depth){if(h.object(child)&&h.ref(child,7)==parent&&depth<1024&&top<16384)pending[top++]={child,depth};};
  while(top&&count++<32768){
   auto v=pending[--top];auto element=v.element;++dock_refresh_trace.nodes;
   if(h.cid(element)==kstatefulCid){
    auto state=h.ref(element,63);
-   if(h.cid(state)==kDockObxStateCid&&h.ref(state,15)==element){
+   if(refresh_phase==DockChild&&height_contract.mark_element_dirty&&
+      h.cid(state)==kDockHotseatStateCid&&h.ref(state,15)==element&&
+      h.object(h.ref(state,11))&&h.ref(state,11)==h.ref(element,23)){
+    hotseat=element;++hotseats;
+   }
+   if(!dock_direct_only()&&h.cid(state)==kDockObxStateCid&&h.ref(state,15)==element){
     auto widget=h.ref(element,23);auto builder=h.object(widget)?h.ref(widget,11):nil;
     auto entry=h.cid(builder)==kDockClosureCid?refresh_read<uintptr_t>(builder,31):0;
     if(entry>=base&&entry<base+0x4000000){bool seen=false;for(unsigned i=0;i<dock_refresh_trace.builder_count;i++)seen|=dock_refresh_trace.builders[i]==entry-base;if(!seen&&dock_refresh_trace.builder_count<16)dock_refresh_trace.builders[dock_refresh_trace.builder_count++]=entry-base;}
@@ -229,6 +245,13 @@ extern "C" __attribute__((visibility("hidden"))) uintptr_t layout_refresh_choose
   if(contract->kind==3){auto map=h.ref(element,contract->offset);if(h.cid(map)!=kmapCid)continue;auto node=h.ref(map,35);unsigned mc=0,mn=0,nc=h.cid(node);if(h.object(node))map_pending[mc++]=node;while(mc&&mn++<4096){node=map_pending[--mc];if(h.cid(node)!=nc)continue;push(h.ref(node,23),element,v.depth+1);for(int off=15;off<=19;off+=4){auto child=h.ref(node,off);if(h.object(child)&&h.cid(child)==nc&&mc<4096)map_pending[mc++]=child;}}}
  }
  memset(pending,0,sizeof(pending));memset(map_pending,0,sizeof(map_pending));
+ // A retained Hotseat can lose its stream subscription during theme/grid
+ // changes. Rebuild only its unique attached StatefulElement, in the same
+ // traversal. No pointers survive this frame and ambiguity never retries
+ // through a different owner.
+ if(!top&&!matches&&hotseats==1){
+  selected=hotseat;matches=1;dock_direct_child=true;
+ }
  if(matches!=1||top){if(matches>1)++dock_refresh_trace.ambiguous;request_frame();return nil;}
  if(refresh_phase==PositionCache){
   selected=dock_position_callback(selected,h,thread,pool);
@@ -242,9 +265,18 @@ extern "C" __attribute__((visibility("hidden"))) uint64_t layout_refresh_invoke(
  DockHeap h{heap<<32,nil,0};
  if(!dock_callback_frame||dock_callback_frame!=frame)return 0;
  const bool positioned=refresh_phase==PositionedParent;
- if(positioned){
+ const bool direct=dock_direct_child&&refresh_phase==DockChild;
+ if(direct){
+  if(!height_contract.mark_element_dirty||phase_generation!=__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE)||
+     h.cid(callback)!=kstatefulCid||layout_menu_visible())return 2;
+  const auto state=h.ref(callback,63);
+  if(h.cid(state)!=kDockHotseatStateCid||h.ref(state,15)!=callback||
+     h.ref(state,11)!=h.ref(callback,23))return 2;
+  ++dock_direct_rebuilds;
+ }else if(positioned){
   // The selected object is an Element. Never fall back to interpreting it as a closure.
-  if(!layout_needs_parent_rebuild()||h.cid(callback)!=kstatefulCid)return 2;
+  if(phase_generation!=__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE)||
+      !layout_needs_parent_rebuild(phase_generation)||h.cid(callback)!=kstatefulCid)return 2;
   auto state=h.ref(callback,63);
   if(h.cid(state)!=height_contract.layer_state_cid||h.ref(state,15)!=callback)return 2;
  }else{
@@ -254,14 +286,17 @@ extern "C" __attribute__((visibility("hidden"))) uint64_t layout_refresh_invoke(
  }
  dock_callback_frame=0;
  ++dock_refresh_trace.delivered;
- if(refresh_phase==PositionCache)++dock_refresh_trace.position;
- if(refresh_phase==PositionedParent)++dock_refresh_trace.positioned;
+ if(refresh_phase==PositionCache){
+  position_refresh.published(phase_generation);++dock_refresh_trace.position;
+ }else if(positioned){
+  position_refresh.rebuilt(phase_generation);++dock_refresh_trace.positioned;
+ }
  if(refresh_phase==DockParent)++dock_refresh_trace.parent;
  if(refresh_phase==DockChild)++dock_refresh_trace.child;
- if(refresh_phase==(height_contract.indicator_builder?Indicator:DockChild)){
+ if(refresh_phase==(!dock_direct_only()&&height_contract.indicator_builder?Indicator:DockChild)){
   __atomic_store_n(&served_generation,phase_generation,__ATOMIC_RELEASE);
  }
  refresh_phase=next_refresh_phase();
  refresh_attempts=0;dock_refresh_trace.phase=refresh_phase;
- return positioned?base+height_contract.mark_element_dirty:1;
+ return (positioned||direct)?base+height_contract.mark_element_dirty:1;
 }

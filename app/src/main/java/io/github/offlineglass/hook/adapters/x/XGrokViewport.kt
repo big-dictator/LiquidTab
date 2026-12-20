@@ -2,14 +2,64 @@ package io.github.offlineglass.hook.adapters.x
 
 import android.content.res.Configuration
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.webkit.WebView
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
 import java.lang.ref.WeakReference
 
-/** Reserve space in the verified Grok WebView's viewport, not in the whole Compose tree. */
+/** Native chat and the older web chat have separate owners and never share an inset. */
 internal object XGrokViewport {
+    private const val CLEARANCE_DP = 16f
+    private val editorGaps = java.util.WeakHashMap<View, Int>()
+
+    fun onNativeChat(provider: View, gap: Int?) {
+        val previous = if (gap == null) editorGaps.remove(provider) else editorGaps.put(provider, gap)
+        if (previous != gap && provider.isAttachedToWindow) provider.postInvalidateOnAnimation()
+    }
+
+    /** Only the verified landing ComposeView owns this padding. Leave the outer window,
+     * top edge, navigation host and native input hit targets in their original spaces. */
+    class NativeInset {
+        private var owner = WeakReference<View>(null)
+        private var original = 0
+        private var applied = 0
+
+        fun update(host: View, compose: View?, clearance: Int): Boolean {
+            val container = compose as? ViewGroup
+            val child = container?.takeIf { it.parent === host.parent && it.isShown &&
+                it.childCount == 1 && host.top > it.top && host.height > 0 }?.getChildAt(0)
+            val gap = child?.let { editorGaps[it] }
+            if (container == null || gap == null) {
+                release()
+                return false
+            }
+            if (owner.get() !== container || container.paddingBottom != applied) {
+                release()
+                owner = WeakReference(container)
+                original = container.paddingBottom
+            }
+            // Both views are siblings. Ignore the bar's animated translation; resizing
+            // on its animation frames would recompose the entire conversation.
+            val needed = (container.bottom - host.top + clearance - gap).coerceAtLeast(original)
+            applied = needed
+            if (container.paddingBottom != needed) setBottom(container, needed)
+            return true
+        }
+
+        fun release() {
+            val view = owner.get() ?: return
+            owner.clear()
+            if (view.paddingBottom == applied && original != applied) setBottom(view, original)
+        }
+
+        private fun setBottom(view: View, bottom: Int) {
+            if (view.isPaddingRelative) view.setPaddingRelative(view.paddingStart, view.paddingTop, view.paddingEnd, bottom)
+            else view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, bottom)
+        }
+    }
+
     private var webRef: WeakReference<WebView>? = null
     private var heightLimit = 0
     private val hostLocation = IntArray(2)
@@ -45,11 +95,13 @@ internal object XGrokViewport {
         })
     }
 
-    fun update(host: View) {
-        val active = XBottomBarHooks.selectedIndex == 2 &&
+    fun update(host: View, compose: View?, native: NativeInset, enabled: Boolean) {
+        val active = enabled && XBottomBarHooks.selectedIndex == XRenderer.GROK_INDEX &&
             host.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT &&
             host.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) != true
-        if (!active) {
+        val clearance = (CLEARANCE_DP * host.resources.displayMetrics.density).toInt()
+        val nativeChat = native.update(host, if (active) compose else null, clearance)
+        if (!active || nativeChat) {
             wasActive=false
             if (heightLimit != 0) {
                 heightLimit = 0
@@ -77,7 +129,7 @@ internal object XGrokViewport {
         webRef=WeakReference(web)
         host.getLocationInWindow(hostLocation)
         web.getLocationInWindow(webLocation)
-        val limit = hostLocation[1] - webLocation[1] - (16f * host.resources.displayMetrics.density).toInt()
+        val limit = hostLocation[1] - webLocation[1] - clearance
         if (limit > 0 && heightLimit != limit) {
             heightLimit = limit
             web.requestLayout()

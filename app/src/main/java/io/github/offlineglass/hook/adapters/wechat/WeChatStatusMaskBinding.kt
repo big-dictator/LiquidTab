@@ -4,7 +4,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
@@ -24,7 +23,7 @@ internal object WeChatStatusMaskBinding {
         for (listType in WeChatLauncherPages.conversationListTypes(loader)) {
             val setter = runCatching { listType.getDeclaredMethod("setStatusBarMaskView", View::class.java) }
                 .getOrNull()?.takeIf { it.returnType == Void.TYPE } ?: continue
-            XposedBridge.hookMethod(setter, object : XC_MethodHook() {
+            WeChatUiHooks.hookMethod(setter, object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val list = param.thisObject as? View ?: return
                     bind(list)
@@ -32,7 +31,7 @@ internal object WeChatStatusMaskBinding {
                 }
             })
         }
-        XposedBridge.hookAllMethods(View::class.java, "setAlpha", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(View::class.java, "setAlpha", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
                 val state = masks[param.thisObject] ?: return

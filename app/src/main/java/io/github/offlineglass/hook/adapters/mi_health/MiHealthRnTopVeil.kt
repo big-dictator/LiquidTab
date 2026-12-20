@@ -1,8 +1,8 @@
 package io.github.offlineglass.hook.adapters.mi_health
 
-
 import android.graphics.*
 import android.view.View
+import io.github.offlineglass.hook.glasmio.TopGradientLayer
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.ScrollView
@@ -23,7 +23,7 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
     private var previousGeometry = Long.MIN_VALUE
     private data class Binding(val parent: ViewGroup, val list: ViewGroup, val shell: View)
 
-    fun currentGlassScene(): View? = veil?.takeIf { it.isShown && it.isAttachedToWindow }
+    fun styleTop(blur: Boolean, dark: Boolean) { veil?.setAppearance(blur, dark) }
     fun currentRawScene(): View? = source?.getChildAt(0)?.takeIf { it.isAttachedToWindow && it.isShown }
     fun currentHeaderTitle(): TextView? = headerTitle?.takeIf { it.isAttachedToWindow && it.isShown }
     private var headerTitle: TextView? = null
@@ -155,8 +155,7 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
         val binding = matches.single()
         val parent = binding.parent; val scroll = binding.list; val shell = binding.shell
         val extension = if (shell !== scroll && !wrappedFeed) (64f * scroll.resources.displayMetrics.density).toInt() else 0
-        val height = shell.top + extension
-        val next = DeviceVeilView(scroll.context, scroll, parent, if (shell !== scroll && !wrappedFeed) 1.25f else 1f, shell === scroll || wrappedFeed)
+        val next = DeviceVeilView(scroll.context, scroll, parent, shell === scroll || wrappedFeed)
         val chromeRoots = (0 until parent.childCount).map { parent.getChildAt(it) }.filter { it !== shell }
         val nextControls = resolveHeaderControls(chromeRoots)
         if (current === scroll && container === parent && veil?.isAttachedToWindow == true) {
@@ -169,7 +168,6 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
         controls = nextControls
         headerTitle = if (sport) findHeaderTitle(originalOrder)
             else originalOrder.filterIsInstance<TextView>().singleOrNull()
-        if (!next.enableBlur(height)) return
         veil = next
         val host = android.widget.FrameLayout(scroll.context).apply {
             isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -214,7 +212,7 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
         val beforeDraw = ViewTreeObserver.OnPreDrawListener {
             if (scroll.isShown && next.isAttachedToWindow) {
                 if (shell.top > 0 && (host.height != shell.top + extension || host.width != parent.width)) {
-                    sizeHost(); next.enableBlur(shell.top + extension)
+                    sizeHost()
                 }
                 if (originalOrder.any { it.isDirty }) chrome.invalidate()
                 val geometry = next.sourcePositions()
@@ -246,9 +244,8 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
         context: android.content.Context,
         private val recycler: ViewGroup,
         private val container: ViewGroup,
-        private val blurRadiusScale: Float,
         private val followNativeStretch: Boolean,
-    ) : View(context) {
+    ) : TopGradientLayer(context) {
         private var stretch: MiHealthNativeStretch.Watch? = null
         private val sourceMatrix = Matrix()
         private val inverse = Matrix()
@@ -256,12 +253,6 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
         private val childLocation = IntArray(2)
         private val veilLocation = IntArray(2)
         private val recyclerLocation = IntArray(2)
-
-        init {
-            setWillNotDraw(false)
-            isClickable = false
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
@@ -318,29 +309,7 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
             return result
         }
 
-        fun enableBlur(height: Int): Boolean = runCatching {
-            val radii = floatArrayOf(32f, 18f, 8f, 2f, 0f)
-            var combined: RenderEffect? = null
-            radii.forEachIndexed { index, radius ->
-                val mask = RuntimeShader(LEVEL_MASK)
-                mask.setFloatUniform("veilHeight", height.toFloat())
-                mask.setFloatUniform("level", index.toFloat())
-                val masking = RenderEffect.createRuntimeShaderEffect(mask, "content")
-                val effect = if (radius == 0f) masking else {
-                    val pixels = radius * blurRadiusScale * resources.displayMetrics.density
-                    RenderEffect.createChainEffect(
-                        masking,
-                        RenderEffect.createBlurEffect(pixels, pixels, Shader.TileMode.MIRROR),
-                    )
-                }
-                combined = combined?.let { RenderEffect.createBlendModeEffect(it, effect, BlendMode.PLUS) }
-                    ?: effect
-            }
-            setRenderEffect(combined ?: return@runCatching false)
-            true
-        }.getOrDefault(false)
-
-        override fun onDraw(canvas: Canvas) {
+        override fun drawPage(canvas: Canvas) {
             if (!recycler.isAttachedToWindow) return
             getLocationOnScreen(veilLocation)
             recycler.getChildAt(0)?.getLocationOnScreen(recyclerLocation)
@@ -369,19 +338,5 @@ internal class MiHealthRnTopVeil(private val wrappedFeed: Boolean = false, priva
             }
             canvas.restoreToCount(saved)
         }
-    }
-
-    private companion object {
-        const val LEVEL_MASK = """
-            uniform shader content;
-            uniform float veilHeight;
-            uniform float level;
-            half4 main(float2 coord) {
-                float t = clamp(coord.y / max(veilHeight, 1.0), 0.0, 1.0);
-                float position = smoothstep(0.0, 1.0, t) * 4.0;
-                float weight = max(1.0 - abs(position - level), 0.0);
-                return content.eval(coord) * half(weight);
-            }
-        """
     }
 }

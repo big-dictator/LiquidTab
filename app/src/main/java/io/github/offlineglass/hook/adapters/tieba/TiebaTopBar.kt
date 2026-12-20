@@ -169,7 +169,7 @@ internal object TiebaTopBar {
                 restoreSideMaterialIfNeeded()
                 panels.getOrNull(1)?.let { panel ->
                     val top = (panel.layoutParams as FrameLayout.LayoutParams).topMargin
-                    statusGradient.updateTop(panel, top + (6f * density).roundToInt(), canUseControls())
+                    statusGradient.updateTop(panel, top + (6f * density).roundToInt(), canUseControls(), viewport)
                 }
             }
             true

@@ -12,7 +12,7 @@ uniform vec2 lensSize;
 uniform vec2 offset;
 uniform vec4 cornerRadii;
 uniform float refractionHeight;
-uniform float refractionAmount;
+uniform float refractionAmount; // signed displacement in filter pixels
 uniform float depthEffect;
 float sampledYScale;
 float radiusAt(vec2 coord, vec4 radii) {
@@ -45,7 +45,7 @@ vec2 gradSdRoundedRect(vec2 coord, vec2 halfSize, float radius) {
 uniform vec4 nativeClipInfo; // kind, all-corners-same, physical scale, reserved
 uniform vec4 nativeClipParameters[28];
 uniform vec2 folderAxisScale; // zero preserves existing Dock/menu/widget contours
-uniform float dockCurve; // 0 for other surfaces, otherwise 1 + strength / 100
+uniform float dockCurve; // 0 for unrelated surfaces. Desktop G2 encodes 1 + strength / 100.
 
 float nativeArcWeight(vec2 p, int base) {
     vec4 circle = nativeClipParameters[base + 1];
@@ -133,79 +133,38 @@ vec3 roundedContour(vec2 centered, vec2 halfSize, float radius) {
         sdRoundedRect(centered, halfSize, radius));
 }
 
-// Fourth-power corner. Its curvature tends to zero at the straight sides.
-// The tangent points use the same radius and lens bounds as a circular corner.
-vec3 dockSmoothContour(vec2 centered, vec2 halfSize, float radius) {
-    vec2 delta = abs(centered) - halfSize + radius;
-    if (min(delta.x, delta.y) <= 0.0 || radius <= 0.0)
-        return roundedContour(centered, halfSize, radius);
-    float extent = max(delta.x, delta.y);
-    vec2 q = delta / extent;
-    vec2 q2 = q * q;
-    float root = sqrt(sqrt(dot(q2, q2)));
-    vec2 gradient = q * q2;
-    float norm = max(length(gradient), 0.00001);
-    float distance = (extent * root - radius) * root * root * root / norm;
-    return vec3(sign(centered) * gradient / norm, distance);
-}
+// DESKTOP_GLASMIO_OPTICS
 
 vec3 materialContour(vec2 localPosition, bool smoothJoin) {
-    if(min(folderAxisScale.x,folderAxisScale.y)>0.0) {
-        vec2 local=localPosition/folderAxisScale;
-        vec3 value;
-        if(nativeClipInfo.x<0.5) {
-            vec2 halfSize=lensSize/folderAxisScale*0.5;
-            vec2 centered=local-halfSize;
-            float radius=radiusAt(centered,cornerRadii/max(nativeClipInfo.z,0.00001));
-            vec2 gradient=gradSdRoundedRect(centered,halfSize,radius);
-            value=vec3(gradient/max(length(gradient),0.00001),sdRoundedRect(centered,halfSize,radius));
-        } else {
-            if(nativeClipInfo.y>0.5) value=nativeQuadrantDistance(local,0,true,smoothJoin);
-            else {
-                value=vec3(0.0,1.0,-1000000.0);
-                for(int q=0;q<4;q++){vec3 candidate=nativeQuadrantDistance(local,q,false,smoothJoin);if(candidate.z>value.z)value=candidate;}
-            }
-            if(dockCurve > 0.0 && dockCurve != 2.0) {
-                vec2 halfSize=lensSize/folderAxisScale*0.5;
-                vec2 centered=local-halfSize;
-                float radius=radiusAt(centered,cornerRadii/max(nativeClipInfo.z,0.00001));
-                value = dockCurve < 2.0
-                    ? mix(roundedContour(centered,halfSize,radius),value,dockCurve-1.0)
-                    : mix(value,dockSmoothContour(centered,halfSize,radius),dockCurve-2.0);
-            }
-        }
-        vec2 gradient=value.xy/folderAxisScale;
-        float norm=max(length(gradient),0.00001);
-        return vec3(gradient/norm,value.z/norm);
-    }
-
-    if (nativeClipInfo.x < 0.5) {
-        vec2 centered = localPosition - lensSize * 0.5;
-        float radius = radiusAt(centered, cornerRadii);
-        return roundedContour(centered, lensSize * 0.5, radius);
-    }
-    float physicalScale = max(nativeClipInfo.z, 0.00001);
-    vec2 local = localPosition / physicalScale;
-    vec3 result;
-    if (nativeClipInfo.y > 0.5) {
-        result = nativeQuadrantDistance(local, 0, true, smoothJoin);
+    bool scaled = min(folderAxisScale.x,folderAxisScale.y) > 0.0;
+    vec2 axes = scaled ? folderAxisScale : vec2(1.0);
+    float density = max(nativeClipInfo.z, 0.00001);
+    vec2 local = localPosition / axes;
+    vec2 halfSize = lensSize * 0.5 / axes;
+    vec2 centered = local - halfSize;
+    float radius = radiusAt(centered,cornerRadii) / (scaled ? density : 1.0);
+    vec3 value;
+    if (dockCurve > 0.0) {
+        float aspect = radiusAt(centered,nativeClipParameters[0]);
+        value = desktopG2(centered,halfSize,vec2(radius,radius*aspect),dockCurve-1.0);
+    } else if (nativeClipInfo.x < 0.5) {
+        value = roundedContour(centered,halfSize,radius);
     } else {
-        result = vec3(0.0, 1.0, -1000000.0);
-        for (int quadrant = 0; quadrant < 4; ++quadrant) {
-            vec3 candidate = nativeQuadrantDistance(local, quadrant, false, smoothJoin);
-            if (candidate.z > result.z) result = candidate;
+        // Preserve the separate shortcut menu / search path.
+        vec2 logical = scaled ? local : local / density;
+        if (nativeClipInfo.y > 0.5) value = nativeQuadrantDistance(logical,0,true,smoothJoin);
+        else {
+            value = vec3(0.0,1.0,-1000000.0);
+            for (int quadrant=0;quadrant<4;++quadrant) {
+                vec3 candidate = nativeQuadrantDistance(logical,quadrant,false,smoothJoin);
+                if (candidate.z > value.z) value = candidate;
+            }
         }
+        if (!scaled) value.z *= density;
     }
-    result.z *= physicalScale;
-    if (dockCurve > 0.0 && dockCurve != 2.0) {
-        vec2 halfSize = lensSize * 0.5;
-        vec2 centered = localPosition - halfSize;
-        float radius = radiusAt(centered, cornerRadii);
-        if (dockCurve < 2.0)
-            return mix(roundedContour(centered, halfSize, radius), result, dockCurve - 1.0);
-        return mix(result, dockSmoothContour(centered, halfSize, radius), dockCurve - 2.0);
-    }
-    return result;
+    if (!scaled) return value;
+    vec2 gradient = value.xy / axes;
+    return vec3(gradient,value.z) / max(length(gradient),0.00001);
 }
 
 uniform float tintStrength;
@@ -223,6 +182,8 @@ uniform float linearBackdrop;
 uniform float desktopGlassRole; // 0 other, 1 Dock, 2 folder, 3 desktop widget
 uniform vec4 projectionSlope; // local XY, desktop XY
 uniform vec2 projectionIntercept;
+uniform float glasmio; // Reserved to keep the desktop uniform layout stable.
+uniform float glasmioDarkWeight; // system theme, 0 light / 1 dark
 
 float perspectiveWeight(vec2 coord, vec2 slope, float intercept) {
     float weight=dot(coord,slope)+intercept;
@@ -311,8 +272,11 @@ vec4 readBackdropLinear(vec2 p) {
     return mix(top,bottom,f.y);
 }
 vec4 sampleBackdrop(vec2 p, vec2 dx, vec2 dy) {
-    if(sceneFlags.x==4.0){dx*=sceneToDesktop.xy;dy*=sceneToDesktop.xy;}
-    vec2 tx=dx*inputSize/canvasSize,ty=dy*inputSize/canvasSize;
+    // Footprints are measured in texels. Tap offsets stay in filter space:
+    // each lookup already applies the capture transform in backdropUv.
+    vec2 texels = inputSize / canvasSize;
+    if(sceneFlags.x==4.0) texels*=sceneToDesktop.xy;
+    vec2 tx=dx*texels,ty=dy*texels;
     float footprint=max(length(tx),length(ty));
     vec4 base=readBackdropLinear(p);
     // At 1:1 the existing bilinear reconstruction is sufficient. Keep the
@@ -529,6 +493,26 @@ vec4 sceneOnlyColor(vec2 p, float radius, vec2 dx, vec2 dy) {
         +sampleDesktopScene(source,-y)+sampleDesktopScene(source,y))*0.125;
 }
 
+/* Desktop fog disabled. Keep the former sampler for reference.
+// DESKTOP_GLASMIO_FOG
+vec4 desktopFog(vec4 ray, vec2 p, float dp, bool sceneOnly, bool wallpaper) {
+    if (glasmio <= 0.0) return ray;
+    BackdropSampling source = backdropSampling(p, wallpaper);
+    vec2 spread = desktopFogSpread(dp * max(8.0, 1.6 * desktopBlur), 0.0);
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < 16; ++i) {
+        vec2 d = fogPairs[i] * spread.x + vec2(i < 8 ? spread.y : -spread.y);
+        vec2 delta = source.scale * d;
+        if (sceneOnly) {
+            sum += sampleDesktopScene(source, delta) + sampleDesktopScene(source, -delta);
+        } else {
+            sum += vec4(sampleDesktopPair(source, delta, source.wallpaperScale, d, wallpaper), 2.0);
+        }
+    }
+    return desktopFogBlend(ray, sum * (1.0 / 32.0), glasmioDarkWeight, glasmio);
+}
+
+*/
 vec2 tiltedRefractCoord(vec2 coord, vec2 local, mat2 basis, vec3 contour, float pixelJoin) {
     if(-contour.z>=refractionHeight) return coord;
     vec2 centered=local-lensSize*0.5;
@@ -539,49 +523,14 @@ vec2 tiltedRefractCoord(vec2 coord, vec2 local, mat2 basis, vec3 contour, float 
     return coord+amount*direction/max(length(direction),minimumLength);
 }
 
-// A continuous corner can start changing curvature at the shape midpoint.
-// Reserve each measured corner radius for the end of its edge light, while
-// the actual contour below still supplies the edge position and normal.
-vec2 desktopHighlightSpan(bool upper) {
-    vec2 corner = upper ? cornerRadii.xy : cornerRadii.wz;
-    if (min(folderAxisScale.x, folderAxisScale.y) > 0.0) {
-        corner *= folderAxisScale.x / max(nativeClipInfo.z, 0.00001);
-    }
-    return vec2(corner.x, lensSize.x - corner.y);
-}
-
-// Resting dual-light distribution with the original continuous inner shoulder.
-float desktopBoundaryAlpha(vec2 localPosition, vec3 contour, float pxPerDp,
-                            float strength, bool dark, float outlineClearance) {
-    float inward = -contour.z - outlineClearance;
-    bool dock = desktopGlassRole < 1.5;
-    float reach = (dock ? 2.65 : 4.25) * pxPerDp;
-    float vertical = smoothstep(0.45, 0.85, abs(contour.y));
-    if (inward <= 0.0 || inward >= reach || vertical <= 0.0) return 0.0;
-    bool upper = localPosition.y < lensSize.y * 0.5;
-    vec2 limits = desktopHighlightSpan(upper);
-    float distanceToCorner = min(localPosition.x - limits.x, limits.y - localPosition.x);
-    if (distanceToCorner <= 0.0) return 0.0;
-    float endFade = (limits.y - limits.x) * 0.42;
-    float horizontal = smoothstep(0.0, endFade, distanceToCorner);
-
-    vec2 halfView = lensSize * 0.5;
-    vec2 delta = vec2((localPosition.x - halfView.x) / max(halfView.x, 1.0), upper ? -1.0 : 1.0);
-    delta.x *= 1.35;
-    vec2 direction = delta / max(length(delta), 0.001);
-    // Align the resting lobes with the vertical centerline.
-    float primary = direction.y;
-    float secondary = direction.x;
-    float energy = 0.12 + primary * primary + 0.4 * secondary * secondary;
-    float lightAlpha = strength * (dark ? 0.58 : 0.75);
-    float brightness = clamp(energy * lightAlpha / 0.75, 0.0, 1.0);
-    float width = mix(0.11, 1.0, brightness * (1.18 - 0.18 * brightness));
-    float featherWidth = width * reach;
-    float entryWidth = min((dock ? 0.45 : 0.65) * pxPerDp, featherWidth * 0.35);
-    float entry = smoothstep(0.0, entryWidth, inward);
-    float feather = 1.0 - smoothstep(0.0, featherWidth, inward);
-    float peak = clamp(energy * lightAlpha * (dark ? 185.0 : 200.0) / 255.0, 0.0, 1.0);
-    return peak * entry * feather * horizontal * vertical;
+// Finish on the visible contour, never the refracted ray.
+// glasmioRim already shades the sides and the bright band in the same strip.
+vec4 finishDesktopGlass(vec3 color, vec3 shape, float aa, float dp, float darkWeight, float opacity) {
+    vec2 ink = desktopInk(shape.z, aa, 0.53333333 * dp);
+    if (edgeAppearance < 8.0)
+        color = glasmioRim(color, ink.y, shape.x, darkWeight);
+    float alpha = opacity * (sceneFlags.x >= 2.0 ? ink.x : 1.0);
+    return vec4(clamp(color, 0.0, 1.0) * alpha, alpha);
 }
 
 out vec4 fragColor;
@@ -605,14 +554,15 @@ void main() {
     mat2 localBasis = mat2(1.0);
     vec2 localPosition = coord + offset;
     if (tilted) localPosition = localPlane(coord,localBasis);
-    float menuInterior = 0.0;
+    float menuInterior = 0.0, menuDepth = 0.0;
     if (menu && !tilted) {
         // This rectangle lies completely inside all four rounded corners.
         // Deep inside it no refraction or rim is possible. Avoid evaluating
         // an octant's local distance past its valid edge neighbourhood.
         float radius = max(max(cornerRadii.x,cornerRadii.y),max(cornerRadii.z,cornerRadii.w));
         vec2 edgeDepth = min(localPosition,lensSize-localPosition);
-        menuInterior = min(edgeDepth.x,edgeDepth.y) - radius;
+        menuDepth = min(edgeDepth.x,edgeDepth.y);
+        menuInterior = menuDepth - radius;
     }
     float edgeBand = max(refractionHeight,4.25*pxPerDp);
     bool flatMenuInterior = menu && menuInterior > edgeBand + 2.0;
@@ -623,7 +573,10 @@ void main() {
     // Its actual contour normal gives the footprint of one raster pixel.
     vec2 pixelFootprint = abs(dFdx(coord)) + abs(dFdy(coord));
     float normalPixel = max(dot(abs(actualContour.xy),pixelFootprint),0.75);
-    float aa = (folder || widget || menu) ? normalPixel : max(fwidth(sd),0.75);
+    // Euclidean distance per screen pixel keeps the feather independent
+    // of the edge angle. Bound non-distance gradients at interior joins.
+    float nominal = max(length(actualContour.xy * pixelFootprint), 0.0001);
+    float aa = clamp(length(vec2(dFdx(sd),dFdy(sd))), 0.8 * nominal, 1.6 * nominal);
     bool outside=sceneFlags.x>=2.0 && sd>=aa;
     // The antialiasing paths need derivatives from all lanes of each quad.
     bool needsFootprint = desktopBlur<=0.0 || warpedDesktop;
@@ -635,7 +588,7 @@ void main() {
     if(refractionAmount!=0.0){
         float pixelJoin = warpedDesktop ? min(0.85*normalPixel/refractionHeight,0.08) : 0.0;
         vec3 opticalContour = actualContour;
-        if(warpedDesktop && nativeClipInfo.x > 0.5 &&
+        if(dockCurve == 0.0 && warpedDesktop && nativeClipInfo.x > 0.5 &&
             needsOpticalContour(localPosition))
             opticalContour = tilted ? tiltedContour(localPosition,localBasis,true) : materialContour(localPosition,true);
         refracted=tilted ? tiltedRefractCoord(coord,localPosition,localBasis,opticalContour,pixelJoin)
@@ -656,59 +609,23 @@ void main() {
         backdrop=baseColor.rgb;
     }else if(sceneOnly){
         vec4 scene=sceneOnlyColor(refracted,desktopBlur*pxPerDp,dx,dy);
+        // scene=desktopFog(scene,coord,pxPerDp,true,false);
         float tint=clamp(baseColor.a,0.0,1.0);
         surfaceAlpha=tint+scene.a*(1.0-tint);
         backdrop=(baseColor.rgb*tint+scene.rgb*(1.0-tint))/max(surfaceAlpha,0.0001);
     }else{
         bool hasWallpaper=sceneFlags.x==1.0 || sceneFlags.x==3.0 || tilted;
         backdrop=desktopColor(refracted,desktopBlur*pxPerDp,hasWallpaper,dx,dy,warpedDesktop);
+        // backdrop=desktopFog(vec4(backdrop,1.0),coord,pxPerDp,false,hasWallpaper).rgb;
         backdrop=mix(backdrop,baseColor.rgb,baseColor.a);
     }
-    bool edgesEnabled = edgeAppearance < 8.0;
-    float appearance = edgesEnabled ? edgeAppearance : edgeAppearance-8.0;
-    bool dark = appearance >= 4.0;
-    float lightOpacity=edgesEnabled ? clamp(appearance-(dark ? 4.0 : 0.0),0.0,2.0) : 0.0;
-    bool desktop = folder || desktopGlassRole == 1.0;
-    vec3 color=backdrop;
-    if(!desktop) {
-        float lineWidth = max(0.75, lensSize.y*0.004*(sceneFlags.x==5.0 ? refractionHeight/18.0 : 1.0));
-        float rim = 1.0-smoothstep(0.0,lineWidth*1.8,abs(sd));
-        vec2 n=actualContour.xy;
-        n/=max(length(n),0.0001);
-        float illumination=0.15+0.35*max(dot(n,normalize(vec2(-0.65,-1.0))),0.0);
-        bool menuTint = tintStrength >= 2.0 || tintStrength <= -1.0;
-        float opacity = clamp(tintStrength >= 2.0 ? tintStrength-2.0 : -tintStrength-1.0,0.0,1.0);
-        float tint = menuTint ? opacity : tintStrength;
-        float tintChannel = menuTint && tintStrength <= -1.0 ? 0.0 : 1.0;
-        if(dark) {
-            float white=clamp((menuTint ? 0.0 : tintStrength)+rim*illumination*lightOpacity,0.0,0.75);
-            color=mix(backdrop,vec3(1.0),white);
-            if(menuTint) color=mix(color,vec3(tintChannel),opacity);
-        } else {
-            color=mix(backdrop,vec3(tintChannel),tint);
-            float falloff = 1.0-smoothstep(0.0,4.25*pxPerDp,max(-sd,0.0));
-            float a = falloff * illumination * lightOpacity * (200.0 / 255.0);
-            color += a * (vec3(1.0) - color);
-        }
+    // Keep the shortcut menu and compact search wash independent of desktop fill.
+    if (menu) {
+        bool nightTint = tintStrength <= -1.0;
+        float opacity = clamp(nightTint ? -tintStrength - 1.0 : tintStrength - 2.0, 0.0, 1.0);
+        backdrop = mix(backdrop, vec3(nightTint ? 0.0 : 1.0), opacity);
+    } else if (desktopGlassRole == 0.0) {
+        backdrop = mix(backdrop, vec3(1.0), tintStrength);
     }
-    float outlineWidth=((desktop || widget) ? 0.75 : 0.60)*pxPerDp;
-    float coverage=(sceneFlags.x>=2.0 ? 1.0-smoothstep(-aa,aa,sd) : 1.0)*surfaceAlpha;
-    float outlineAlpha=(dark ? 78.0 : 70.0)/255.0;
-    if (edgesEnabled && (folder || widget)) {
-        // Subtract the inset coverage from the same outer coverage. The rim
-        // is premultiplied once and shares the full antialias ramp of the lens.
-        float inset=(1.0-smoothstep(-aa,aa,sd+outlineWidth))*surfaceAlpha;
-        fragColor=vec4(color*(coverage-outlineAlpha*max(coverage-inset,0.0)),coverage);
-    } else {
-        float outline=1.0-smoothstep(max(0.0,outlineWidth-aa*0.5),outlineWidth+aa*0.5,max(-sd,0.0));
-        if(edgesEnabled) color*=1.0-outline*outlineAlpha;
-        fragColor=vec4(color,1.0)*coverage;
-    }
-    if(desktop && lightOpacity>0.0){
-        // Leave the complete outline and its antialias fringe visible.
-        float clearance = max(aa, outlineWidth + aa * 0.5);
-        float a=desktopBoundaryAlpha(localPosition,actualContour,pxPerDp,lightOpacity,dark,clearance);
-        vec3 emitter=dark ? max(color,vec3(210.0/255.0)) : vec3(1.0);
-        fragColor.rgb=mix(fragColor.rgb,emitter*fragColor.a,a);
-    }
+    fragColor = finishDesktopGlass(backdrop, actualContour, aa, pxPerDp, glasmioDarkWeight, surfaceAlpha);
 }

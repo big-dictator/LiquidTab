@@ -3,6 +3,15 @@ package io.github.offlineglass.config
 import android.graphics.Color
 import android.os.Bundle
 
+/** The material values travel together, including during transient previews. */
+data class GlasmioFace(
+    val transparency: Float = GlassConfig.DEFAULT_GLASMIO_TRANSPARENCY,
+    val diffusionFill: Float = GlassConfig.DEFAULT_GLASMIO_STRENGTH,
+    val blendWeight: Float = GlassConfig.DEFAULT_GLASMIO_STRENGTH,
+    val darkRollOff: Float = GlassConfig.DEFAULT_GLASMIO_STRENGTH,
+    val blurRadius: Float = 0f,
+)
+
 /** Locally persisted appearance and behavior settings for the glass navigation bar. */
 data class GlassConfig(
     val enabled: Boolean = true,
@@ -20,6 +29,7 @@ data class GlassConfig(
     val systemUiShadeBackgroundBlendPercent: Int = 100,
     val systemUiGlassEnabled: Boolean = true,
     val systemUiShadeSoftGlass: Boolean = false,
+    val systemUiGlasmioCurve: Boolean = true,
     val systemUiShadeCornerPercent: Float = 100f,
     val systemUiControlRadii: String = "",
     val systemUiControlArrangement: String = "",
@@ -34,6 +44,10 @@ data class GlassConfig(
     val gestureHint: Boolean = false,
     val gestureHintAutoHide: Boolean = false,
     val gestureHintFollowWindow: Boolean = true,
+    val lockShortcut: LockShortcut = LockShortcut(),
+    val lockMaterial: LockScreenMaterial = LockScreenMaterial.GLASMIO,
+    val lockEnabled: Boolean = true,
+    val lockBlurPx: Int = 0,
     /** SystemUI card blur only, in dp. Legacy configurations inherit their effective bar blur. */
     val systemUiExtraBlurRadius: Float = blurRadius,
     /** Desktop long-press scene blur only, in logical dp; independent of bar optics. */
@@ -42,12 +56,15 @@ data class GlassConfig(
     val homeMenuTintOpacity: Float = 49.614464f,
     val homeMenuDimAmount: Float = 49.975254f,
     val homeLiquidGlassEnabled: Boolean = true,
+    // Compatibility field for older peers. The desktop lens is always the classic one.
+    val homeGlasmioEnabled: Boolean = false,
+    val homeGlasmioDiffusion: Float = 0f,
     val homeDockEnabled: Boolean = true,
     val homeNativeDockBlur: Float = 100f,
     val homeNativeFolderBlur: Float = 100f,
     val homeNativeWidgetBlur: Float = 100f,
     val homeWidgetTintStrength: Float = 0f,
-    val homeGlassHighlightStrength: Float = 49.10038f,
+    val sidebarLegacyHighlightPercent: Float = 100f,
     val homeGlassTintOpacity: Float = 10.35244f,
     val homeGlassBlurRadius: Float = 0f,
     /** Dock outer margins only: 0 touches the screen edge, 100 preserves the native maximum. */
@@ -55,9 +72,7 @@ data class GlassConfig(
     /** Native Dock height; changes layout and input together. */
     val homeDockHeightPercent: Float = 115.953224f,
     val homeDockRadiusPercent: Float = 150.17126f,
-    val homeDockCurvePercent: Float = 105.17617f,
     val homeLargeFolderRadiusPercent: Float = 125.55059f,
-    val homeLargeFolderCurvePercent: Float = 100.44057f,
     /** Folder, Dock and menu refraction; 100 preserves the previous material, 300 triples its displacement. */
     val homeGlassRefractionPercent: Float = 352.14737f,
     /** Corner radius as a percentage of the current bar/indicator height. */
@@ -66,6 +81,10 @@ data class GlassConfig(
     val barHeight: Float = 56f,
     val glasmioBarHeight: Float = DEFAULT_GLASMIO_BAR_HEIGHT,
     val glasmioTransparency: Float = DEFAULT_GLASMIO_TRANSPARENCY,
+    val glasmioDiffusionFill: Float = DEFAULT_GLASMIO_STRENGTH,
+    val glasmioBlendWeight: Float = DEFAULT_GLASMIO_STRENGTH,
+    val glasmioDarkRollOff: Float = DEFAULT_GLASMIO_STRENGTH,
+    val glasmioBlurRadius: Float = DEFAULT_GLASMIO_BLUR_RADIUS,
     val lightAlpha: Float = 0.80f,
     val darkAlpha: Float = 0.80f,
     /** Multiplier for the outer bar bloom stroke in dark mode only. */
@@ -75,6 +94,7 @@ data class GlassConfig(
     val textSize: Float = 11f,
     val iconOnly: Boolean = false,
     val hiddenMask: Int = 0,
+    val entryOrder: String = "",
     val detachedPublish: Boolean = false,
     val meituanDetachedXiaotuan: Boolean = true,
     /** Domestic Bilibili home-only low-power edge treatments. */
@@ -113,6 +133,7 @@ data class GlassConfig(
     val shortVideoBarOpacity: Float = 1f,
     val shortVideoBarCustom: Boolean = false,
     val wechatDetachedFoldButton: Boolean = false,
+    val wechatRebuildMenu: Boolean = false,
     val appleMusicClassicAccent: Boolean = false,
     /** X-only：信息流滚动时是否自动隐藏底栏（帖子详情页始终隐藏）。 */
     val xAutoHideBar: Boolean = false,
@@ -140,16 +161,26 @@ data class GlassConfig(
     val fullBarSideMarginPercent: Float = 100f,
     val bottomBarMarginPercent: Float = 100f,
     val bottomBarIconOnly: Boolean = true,
+    val topGradientBlurEnabled: Boolean = false,
     /** Live device dark state, stamped by the module-side provider. */
     val systemDark: Boolean = false,
     /** Percentage of the full-page blur requested by the native assistant. */
     val assistantDesktopScalePercent: Int = 100,
     val assistantBackdropBlurPercent: Int = 100,
     val assistantWidgetTintPercent: Int = 24,
+    val sidebarGlasmio: Boolean = false,
     val sidebarGlassBlurDp: Float = SidebarGlassSettings.DEFAULT_BLUR,
     val sidebarGlassRefractionRangeDp: Float = SidebarGlassSettings.DEFAULT_REFRACTION_RANGE,
     val sidebarGlassRefractionStrengthPercent: Float = SidebarGlassSettings.DEFAULT_REFRACTION_STRENGTH,
 ) {
+    internal val glasmioFace = GlasmioFace(
+        glasmioTransparency, glasmioDiffusionFill, glasmioBlendWeight, glasmioDarkRollOff, glasmioBlurRadius,
+    )
+
+    internal val activeGlasmioFace: GlasmioFace?
+        get() = if (glassmioEnabled && liquidGlassEnabled && !solidBarEnabled) glasmioFace else null
+
+
     // Legacy preferences and incoming snapshots cannot disable continuous corners.
     val systemUiShadeContinuousCorners: Boolean get() = true
 
@@ -194,8 +225,13 @@ data class GlassConfig(
     )
 
     val usesShadeLiquidGlass: Boolean get() = systemUiShadeEnabled && !systemUiShadeSoftGlass
+    val usesLockGlass: Boolean get() = lockEnabled && lockMaterial != LockScreenMaterial.NATIVE
+    val usesLockShortcutGlass: Boolean get() = lockShortcut.glass && usesLockGlass
 
     fun normalized(packageName: String = ""): GlassConfig = copy(
+        // Resolve only after the renderer is selected. Keep the stored legacy preference intact.
+        outlineEnabled = outlineEnabled || (packageName.isNotEmpty() && activeGlasmioFace != null &&
+            !GlassMaterialMode.usesIndependentSettings(packageName)),
         assistantDesktopScalePercent = assistantDesktopScalePercent.coerceIn(0, 100),
         assistantBackdropBlurPercent = assistantBackdropBlurPercent.coerceIn(0, 100),
         assistantWidgetTintPercent = assistantWidgetTintPercent.coerceIn(0, 100),
@@ -234,21 +270,22 @@ data class GlassConfig(
         systemUiShadeRefractionRange = if (systemUiShadeRefractionRange.isFinite()) systemUiShadeRefractionRange.coerceIn(0f, MAX_SHADE_RANGE) else 1f,
         systemUiShadeBackgroundScalePercent = systemUiShadeBackgroundScalePercent.coerceIn(0, 100),
         systemUiFusionPreviewCount = systemUiFusionPreviewCount.coerceIn(0, 4),
+        lockShortcut = lockShortcut.normalized(),
+        lockBlurPx = lockBlurPx.coerceAtLeast(0),
         systemUiShadeBackgroundBlendPercent = systemUiShadeBackgroundBlendPercent.coerceIn(0, 100),
         systemUiExtraBlurRadius = if (systemUiExtraBlurRadius.isFinite()) systemUiExtraBlurRadius.coerceIn(0f, MAX_SYSTEM_UI_EXTRA_BLUR_RADIUS) else 2f,
         homeShortcutGlassBlurRadius = if (homeShortcutGlassBlurRadius.isFinite()) homeShortcutGlassBlurRadius.coerceIn(0f, 100f) else 0f,
+        homeGlasmioDiffusion = if (homeGlasmioDiffusion.isFinite()) homeGlasmioDiffusion.coerceIn(0f, 100f) else 0f,
         homeNativeDockBlur = if (homeNativeDockBlur.isFinite()) homeNativeDockBlur.coerceIn(0f, 200f) else 100f,
         homeNativeFolderBlur = if (homeNativeFolderBlur.isFinite()) homeNativeFolderBlur.coerceIn(0f, 200f) else 100f,
         homeNativeWidgetBlur = if (homeNativeWidgetBlur.isFinite()) homeNativeWidgetBlur.coerceIn(0f, 200f) else 100f,
         homeDockHeightPercent = if (homeDockHeightPercent.isFinite()) homeDockHeightPercent.coerceIn(75f, 130f) else 100f,
         homeDockRadiusPercent = if (homeDockRadiusPercent.isFinite()) homeDockRadiusPercent.coerceIn(0f, 200f) else 100f,
         homeWidgetTintStrength = if (homeWidgetTintStrength.isFinite()) homeWidgetTintStrength.coerceIn(0f, 100f) else 100f,
-        homeGlassHighlightStrength = if (homeGlassHighlightStrength.isFinite()) homeGlassHighlightStrength.coerceIn(0f, MAX_HOME_GLASS_HIGHLIGHT_PERCENT) else 100f,
+        sidebarLegacyHighlightPercent = if (sidebarLegacyHighlightPercent.isFinite()) sidebarLegacyHighlightPercent.coerceIn(0f, MAX_SIDEBAR_LEGACY_HIGHLIGHT_PERCENT) else 100f,
             homeGlassTintOpacity = if (homeGlassTintOpacity.isFinite()) homeGlassTintOpacity.coerceIn(0f, 100f) else 8f,
             homeGlassBlurRadius = if (homeGlassBlurRadius.isFinite()) homeGlassBlurRadius.coerceIn(0f, 16f) else 0f,
-        homeDockCurvePercent = if (homeDockCurvePercent.isFinite()) homeDockCurvePercent.coerceIn(0f, 200f) else 100f,
         homeLargeFolderRadiusPercent = if (homeLargeFolderRadiusPercent.isFinite()) homeLargeFolderRadiusPercent.coerceIn(0f, 200f) else 100f,
-        homeLargeFolderCurvePercent = if (homeLargeFolderCurvePercent.isFinite()) homeLargeFolderCurvePercent.coerceIn(0f, 200f) else 100f,
         homeDockMarginPercent = if (homeDockMarginPercent.isFinite()) homeDockMarginPercent.coerceIn(0f, 100f) else 100f,
         homeMenuTintOpacity = if (homeMenuTintOpacity.isFinite()) homeMenuTintOpacity.coerceIn(0f, 100f) else 8f,
         homeMenuDimAmount = if (homeMenuDimAmount.isFinite()) homeMenuDimAmount.coerceIn(0f, 100f) else 0f,
@@ -265,6 +302,10 @@ data class GlassConfig(
         barHeight = barHeight.coerceIn(MIN_BAR_HEIGHT, MAX_BAR_HEIGHT),
         glasmioBarHeight = glasmioBarHeight.takeIf(Float::isFinite)?.coerceIn(MIN_BAR_HEIGHT, MAX_BAR_HEIGHT) ?: DEFAULT_GLASMIO_BAR_HEIGHT,
         glasmioTransparency = glasmioTransparency.takeIf(Float::isFinite)?.coerceIn(0f, 100f) ?: DEFAULT_GLASMIO_TRANSPARENCY,
+        glasmioDiffusionFill = glasmioDiffusionFill.takeIf(Float::isFinite)?.coerceIn(0f, MAX_GLASMIO_DIFFUSION_FILL) ?: DEFAULT_GLASMIO_STRENGTH,
+        glasmioBlendWeight = glasmioBlendWeight.takeIf(Float::isFinite)?.coerceIn(0f, 100f) ?: DEFAULT_GLASMIO_STRENGTH,
+        glasmioDarkRollOff = glasmioDarkRollOff.takeIf(Float::isFinite)?.coerceIn(0f, 100f) ?: DEFAULT_GLASMIO_STRENGTH,
+        glasmioBlurRadius = glasmioBlurRadius.takeIf(Float::isFinite)?.coerceIn(0f, MAX_GLASMIO_BLUR_RADIUS) ?: DEFAULT_GLASMIO_BLUR_RADIUS,
         fullBarSideMarginPercent = fullBarSideMarginPercent.takeIf(Float::isFinite)?.coerceIn(50f, 200f) ?: 100f,
         bottomBarMarginPercent = bottomBarMarginPercent.takeIf(Float::isFinite)?.coerceIn(50f, 200f) ?: 100f,
         lightAlpha = if (lightAlpha.isFinite()) lightAlpha.coerceIn(0f, 0.80f) else 0.40f,
@@ -276,7 +317,6 @@ data class GlassConfig(
         iconScale = iconScale.coerceIn(0.70f, 1.40f),
         textSize = textSize.coerceIn(9f, 14f),
         customAccentColor = customAccentColor or Color.BLACK,
-        bottomGradientBlurEnabled = false,
     )
 
     fun toBundle(packageName: String): Bundle = Bundle().apply {
@@ -290,6 +330,7 @@ data class GlassConfig(
         putInt(ConfigContract.KEY_ASSISTANT_DESKTOP_SCALE_PERCENT, value.assistantDesktopScalePercent)
         putInt(ConfigContract.KEY_ASSISTANT_BACKDROP_BLUR_PERCENT, value.assistantBackdropBlurPercent)
         putInt(ConfigContract.KEY_ASSISTANT_WIDGET_TINT_PERCENT, value.assistantWidgetTintPercent)
+        putBoolean(SidebarGlassSettings.GLASMIO, value.sidebarGlasmio)
         putFloat(SidebarGlassSettings.BLUR, value.sidebarGlassBlurDp)
         putFloat(SidebarGlassSettings.REFRACTION_RANGE, value.sidebarGlassRefractionRangeDp)
         putFloat(SidebarGlassSettings.REFRACTION_STRENGTH, value.sidebarGlassRefractionStrengthPercent)
@@ -301,6 +342,7 @@ data class GlassConfig(
         putInt(ConfigContract.KEY_SYSTEM_UI_SHADE_BACKGROUND_BLEND, value.systemUiShadeBackgroundBlendPercent)
         putFloat(ConfigContract.KEY_SYSTEM_UI_EXTRA_BLUR_RADIUS, value.systemUiExtraBlurRadius)
         putBoolean(ConfigContract.KEY_SYSTEM_UI_SHADE_SOFT_GLASS, value.systemUiShadeSoftGlass)
+        putBoolean(ConfigContract.KEY_SYSTEM_UI_GLASMIO_CURVE, value.systemUiGlasmioCurve)
         putFloat(ConfigContract.KEY_SYSTEM_UI_SHADE_CORNER_PERCENT, value.systemUiShadeCornerPercent)
         putString(ConfigContract.KEY_SYSTEM_UI_CONTROL_RADII, value.systemUiControlRadii)
         putString(ConfigContract.KEY_SYSTEM_UI_CONTROL_ARRANGEMENT, value.systemUiControlArrangement)
@@ -317,24 +359,32 @@ data class GlassConfig(
         putBoolean(ConfigContract.KEY_GESTURE_HINT, value.gestureHint)
         putBoolean(ConfigContract.KEY_GESTURE_HINT_AUTO_HIDE, value.gestureHintAutoHide)
         putBoolean(ConfigContract.KEY_GESTURE_HINT_FOLLOW_WINDOW, value.gestureHintFollowWindow)
+        // A running SystemUI may still consume the previous two-sided protocol.
+        putBoolean(ConfigContract.KEY_LOCK_LEFT_GLASS, value.lockShortcut.glass)
+        putInt(ConfigContract.KEY_LOCK_LEFT_DP, value.lockShortcut.diameterDp)
+        putBoolean(ConfigContract.KEY_LOCK_RIGHT_GLASS, value.lockShortcut.glass)
+        putInt(ConfigContract.KEY_LOCK_RIGHT_DP, value.lockShortcut.diameterDp)
+        putString(ConfigContract.KEY_LOCK_MATERIAL, value.lockMaterial.key)
+        putBoolean(ConfigContract.KEY_LOCK_ENABLED, value.lockEnabled)
+        putInt(ConfigContract.KEY_LOCK_BLUR_PX, value.lockBlurPx)
         putFloat(ConfigContract.KEY_HOME_SHORTCUT_BLUR_RADIUS, value.homeShortcutBlurRadius)
         putFloat(ConfigContract.KEY_HOME_SHORTCUT_GLASS_BLUR_RADIUS, value.homeShortcutGlassBlurRadius)
         putFloat(ConfigContract.KEY_HOME_MENU_TINT_OPACITY, value.homeMenuTintOpacity)
         putFloat(ConfigContract.KEY_HOME_MENU_DIM_AMOUNT, value.homeMenuDimAmount)
         putBoolean(ConfigContract.KEY_HOME_LIQUID_GLASS_ENABLED, value.homeLiquidGlassEnabled)
+        putBoolean(ConfigContract.KEY_HOME_GLASMIO_ENABLED, value.homeGlasmioEnabled)
+        putFloat(ConfigContract.KEY_HOME_GLASMIO_DIFFUSION, value.homeGlasmioDiffusion)
         putBoolean(ConfigContract.KEY_HOME_DOCK_ENABLED, value.homeDockEnabled)
         putFloat(ConfigContract.KEY_HOME_NATIVE_DOCK_BLUR, value.homeNativeDockBlur)
         putFloat(ConfigContract.KEY_HOME_NATIVE_FOLDER_BLUR, value.homeNativeFolderBlur)
         putFloat(ConfigContract.KEY_HOME_NATIVE_WIDGET_BLUR, value.homeNativeWidgetBlur)
         putFloat(ConfigContract.KEY_HOME_WIDGET_TINT_STRENGTH, value.homeWidgetTintStrength)
-        putFloat(ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, value.homeGlassHighlightStrength)
+        putFloat(ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, value.sidebarLegacyHighlightPercent)
         putFloat(ConfigContract.KEY_HOME_GLASS_TINT_OPACITY, value.homeGlassTintOpacity)
         putFloat(ConfigContract.KEY_HOME_GLASS_BLUR_RADIUS, value.homeGlassBlurRadius)
         putFloat(ConfigContract.KEY_HOME_DOCK_HEIGHT_PERCENT, value.homeDockHeightPercent)
         putFloat(ConfigContract.KEY_HOME_DOCK_RADIUS_PERCENT, value.homeDockRadiusPercent)
-        putFloat(ConfigContract.KEY_HOME_DOCK_CURVE_PERCENT, value.homeDockCurvePercent)
         putFloat(ConfigContract.KEY_HOME_LARGE_FOLDER_RADIUS_PERCENT, value.homeLargeFolderRadiusPercent)
-        putFloat(ConfigContract.KEY_HOME_LARGE_FOLDER_CURVE_PERCENT, value.homeLargeFolderCurvePercent)
         putFloat(ConfigContract.KEY_HOME_DOCK_MARGIN_PERCENT, value.homeDockMarginPercent)
         putFloat(ConfigContract.KEY_HOME_GLASS_REFRACTION_PERCENT, value.homeGlassRefractionPercent)
         putFloat(ConfigContract.KEY_CORNER_RADIUS_PERCENT, value.cornerRadiusPercent)
@@ -342,6 +392,10 @@ data class GlassConfig(
         putFloat(ConfigContract.KEY_BAR_HEIGHT, value.barHeight)
         putFloat(ConfigContract.KEY_GLASMIO_BAR_HEIGHT, value.glasmioBarHeight)
         putFloat(ConfigContract.KEY_GLASMIO_TRANSPARENCY, value.glasmioTransparency)
+        putFloat(ConfigContract.KEY_GLASMIO_DIFFUSION_FILL, value.glasmioDiffusionFill)
+        putFloat(ConfigContract.KEY_GLASMIO_BLEND_WEIGHT, value.glasmioBlendWeight)
+        putFloat(ConfigContract.KEY_GLASMIO_DARK_ROLL_OFF, value.glasmioDarkRollOff)
+        putFloat(ConfigContract.KEY_GLASMIO_BLUR_RADIUS, value.glasmioBlurRadius)
         putFloat(ConfigContract.KEY_LIGHT_ALPHA, value.lightAlpha)
         putFloat(ConfigContract.KEY_DARK_ALPHA, value.darkAlpha)
         putFloat(ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH, value.darkBarHighlightStrength)
@@ -349,6 +403,7 @@ data class GlassConfig(
         putFloat(ConfigContract.KEY_ICON_SCALE, value.iconScale)
         putFloat(ConfigContract.KEY_TEXT_SIZE, value.textSize)
         putBoolean(ConfigContract.KEY_ICON_ONLY, value.iconOnly)
+        putString(ConfigContract.KEY_ENTRY_ORDER, value.entryOrder)
         putInt(ConfigContract.KEY_HIDDEN_MASK, value.hiddenMask)
         putBoolean(ConfigContract.KEY_DETACHED_PUBLISH, value.detachedPublish)
         putBoolean(ConfigContract.KEY_MEITUAN_DETACHED_XIAOTUAN, value.meituanDetachedXiaotuan)
@@ -385,6 +440,7 @@ data class GlassConfig(
         putBoolean(ConfigContract.KEY_SHORT_VIDEO_BAR_CUSTOM, value.shortVideoBarCustom)
         putBoolean(ConfigContract.KEY_SPOTIFY_PROGRESS_FILL, value.spotifyProgressFill)
         putBoolean(ConfigContract.KEY_WECHAT_DETACHED_FOLD_BUTTON, value.wechatDetachedFoldButton)
+        putBoolean(ConfigContract.KEY_WECHAT_REBUILD_MENU, value.wechatRebuildMenu)
         putBoolean(ConfigContract.KEY_APPLE_MUSIC_CLASSIC_ACCENT, value.appleMusicClassicAccent)
         putBoolean(ConfigContract.KEY_X_AUTO_HIDE_BAR, value.xAutoHideBar)
         putBoolean(ConfigContract.KEY_MI_HEALTH_SIMPLIFY_MINE, value.miHealthSimplifyMine)
@@ -408,6 +464,7 @@ data class GlassConfig(
         putFloat(ConfigContract.KEY_FULL_BAR_SIDE_MARGIN_PERCENT, value.fullBarSideMarginPercent)
         putFloat(ConfigContract.KEY_BOTTOM_BAR_MARGIN_PERCENT, value.bottomBarMarginPercent)
         putBoolean(ConfigContract.KEY_BOTTOM_BAR_ICON_ONLY, value.bottomBarIconOnly)
+        putBoolean(ConfigContract.KEY_TOP_GRADIENT_BLUR_ENABLED, value.topGradientBlurEnabled)
     }
 
     companion object {
@@ -415,11 +472,15 @@ data class GlassConfig(
         const val DEFAULT_FUSION_PREVIEW_COUNT = 0
         const val MAX_SHADE_STRENGTH = 5f
         const val MAX_SHADE_RANGE = 3f
-        const val MAX_HOME_GLASS_HIGHLIGHT_PERCENT = 200f
+        const val MAX_SIDEBAR_LEGACY_HIGHLIGHT_PERCENT = 200f
         const val MAX_HOME_GLASS_REFRACTION_PERCENT = 500f
         const val MAX_SYSTEM_UI_EXTRA_BLUR_RADIUS = 100f
         const val DEFAULT_GLASMIO_BAR_HEIGHT = 58f
         const val DEFAULT_GLASMIO_TRANSPARENCY = 80f
+        const val DEFAULT_GLASMIO_STRENGTH = 100f
+        const val MAX_GLASMIO_DIFFUSION_FILL = 300f
+        const val DEFAULT_GLASMIO_BLUR_RADIUS = 0f
+        const val MAX_GLASMIO_BLUR_RADIUS = 30f
         const val MIN_BAR_HEIGHT = 50f
         const val MAX_BAR_HEIGHT = 64f
         const val THEME_SYSTEM = 0
@@ -438,6 +499,7 @@ data class GlassConfig(
                 assistantDesktopScalePercent = bundle.getInt(ConfigContract.KEY_ASSISTANT_DESKTOP_SCALE_PERCENT, 100),
                 assistantBackdropBlurPercent = bundle.getInt(ConfigContract.KEY_ASSISTANT_BACKDROP_BLUR_PERCENT, 100),
                 assistantWidgetTintPercent = bundle.getInt(ConfigContract.KEY_ASSISTANT_WIDGET_TINT_PERCENT, 24),
+                sidebarGlasmio = bundle.getBoolean(SidebarGlassSettings.GLASMIO, false),
                 sidebarGlassBlurDp = bundle.getFloat(SidebarGlassSettings.BLUR, SidebarGlassSettings.DEFAULT_BLUR),
                 sidebarGlassRefractionRangeDp = bundle.getFloat(SidebarGlassSettings.REFRACTION_RANGE,
                     SidebarGlassSettings.DEFAULT_REFRACTION_RANGE),
@@ -452,6 +514,7 @@ data class GlassConfig(
                 systemUiShadeBackgroundBlendPercent = bundle.getInt(ConfigContract.KEY_SYSTEM_UI_SHADE_BACKGROUND_BLEND, 100),
                 systemUiGlassEnabled = bundle.getBoolean(ConfigContract.KEY_SYSTEM_UI_GLASS_ENABLED, true),
                 systemUiShadeSoftGlass = bundle.getBoolean(ConfigContract.KEY_SYSTEM_UI_SHADE_SOFT_GLASS, false),
+                systemUiGlasmioCurve = bundle.getBoolean(ConfigContract.KEY_SYSTEM_UI_GLASMIO_CURVE, true),
                 systemUiControlRadii = bundle.getString(ConfigContract.KEY_SYSTEM_UI_CONTROL_RADII).orEmpty(),
                 systemUiControlArrangement = bundle.getString(ConfigContract.KEY_SYSTEM_UI_CONTROL_ARRANGEMENT).orEmpty(),
                 systemUiFusionPreviewCount = bundle.getInt(ConfigContract.KEY_SYSTEM_UI_FUSION_PREVIEW_COUNT, DEFAULT_FUSION_PREVIEW_COUNT),
@@ -467,6 +530,13 @@ data class GlassConfig(
                 gestureHint = bundle.getBoolean(ConfigContract.KEY_GESTURE_HINT),
                 gestureHintAutoHide = bundle.getBoolean(ConfigContract.KEY_GESTURE_HINT_AUTO_HIDE),
                 gestureHintFollowWindow = bundle.getBoolean(ConfigContract.KEY_GESTURE_HINT_FOLLOW_WINDOW, true),
+                lockShortcut = LockShortcut.shared(bundle.getBoolean(ConfigContract.KEY_LOCK_LEFT_GLASS),
+                    bundle.getInt(ConfigContract.KEY_LOCK_LEFT_DP, LockShortcut().diameterDp),
+                    bundle.getBoolean(ConfigContract.KEY_LOCK_RIGHT_GLASS),
+                    bundle.getInt(ConfigContract.KEY_LOCK_RIGHT_DP, LockShortcut().diameterDp)),
+                lockMaterial = LockScreenMaterial.decode(bundle.getString(ConfigContract.KEY_LOCK_MATERIAL)),
+                lockEnabled = bundle.getBoolean(ConfigContract.KEY_LOCK_ENABLED, true),
+                lockBlurPx = bundle.getInt(ConfigContract.KEY_LOCK_BLUR_PX, 0),
                 systemUiExtraBlurRadius = bundle.getFloat(ConfigContract.KEY_SYSTEM_UI_EXTRA_BLUR_RADIUS,
                     bundle.getFloat(ConfigContract.KEY_BLUR_RADIUS, 2f)),
                 homeShortcutBlurRadius = bundle.getFloat(ConfigContract.KEY_HOME_SHORTCUT_BLUR_RADIUS, 0f),
@@ -474,19 +544,19 @@ data class GlassConfig(
                 homeMenuTintOpacity = bundle.getFloat(ConfigContract.KEY_HOME_MENU_TINT_OPACITY, 8f),
                 homeMenuDimAmount = bundle.getFloat(ConfigContract.KEY_HOME_MENU_DIM_AMOUNT, 0f),
                 homeLiquidGlassEnabled = bundle.getBoolean(ConfigContract.KEY_HOME_LIQUID_GLASS_ENABLED, true),
+                homeGlasmioEnabled = bundle.getBoolean(ConfigContract.KEY_HOME_GLASMIO_ENABLED, false),
+                homeGlasmioDiffusion = bundle.getFloat(ConfigContract.KEY_HOME_GLASMIO_DIFFUSION, 0f),
                 homeDockEnabled = bundle.getBoolean(ConfigContract.KEY_HOME_DOCK_ENABLED, true),
                 homeNativeDockBlur = bundle.getFloat(ConfigContract.KEY_HOME_NATIVE_DOCK_BLUR, 100f),
                 homeNativeFolderBlur = bundle.getFloat(ConfigContract.KEY_HOME_NATIVE_FOLDER_BLUR, 100f),
                 homeNativeWidgetBlur = bundle.getFloat(ConfigContract.KEY_HOME_NATIVE_WIDGET_BLUR, 100f),
                 homeWidgetTintStrength = bundle.getFloat(ConfigContract.KEY_HOME_WIDGET_TINT_STRENGTH, 100f),
-                homeGlassHighlightStrength = bundle.getFloat(ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, 100f),
+                sidebarLegacyHighlightPercent = bundle.getFloat(ConfigContract.KEY_HOME_GLASS_HIGHLIGHT_STRENGTH, 100f),
                 homeGlassTintOpacity = bundle.getFloat(ConfigContract.KEY_HOME_GLASS_TINT_OPACITY, 8f),
                 homeGlassBlurRadius = bundle.getFloat(ConfigContract.KEY_HOME_GLASS_BLUR_RADIUS, 0f),
                 homeDockHeightPercent = bundle.getFloat(ConfigContract.KEY_HOME_DOCK_HEIGHT_PERCENT, 100f),
                 homeDockRadiusPercent = bundle.getFloat(ConfigContract.KEY_HOME_DOCK_RADIUS_PERCENT, 100f),
-                homeDockCurvePercent = bundle.getFloat(ConfigContract.KEY_HOME_DOCK_CURVE_PERCENT, 100f),
                 homeLargeFolderRadiusPercent = bundle.getFloat(ConfigContract.KEY_HOME_LARGE_FOLDER_RADIUS_PERCENT, 100f),
-                homeLargeFolderCurvePercent = bundle.getFloat(ConfigContract.KEY_HOME_LARGE_FOLDER_CURVE_PERCENT, 100f),
                 homeDockMarginPercent = bundle.getFloat(ConfigContract.KEY_HOME_DOCK_MARGIN_PERCENT, 100f),
                 homeGlassRefractionPercent = bundle.getFloat(ConfigContract.KEY_HOME_GLASS_REFRACTION_PERCENT, bundle.getFloat(ConfigContract.KEY_HOME_FOLDER_REFRACTION_PERCENT, 100f)),
                 cornerRadiusPercent = bundle.getFloat(ConfigContract.KEY_CORNER_RADIUS_PERCENT, 50f),
@@ -494,6 +564,10 @@ data class GlassConfig(
                 barHeight = bundle.getFloat(ConfigContract.KEY_BAR_HEIGHT, 56f),
                 glasmioBarHeight = bundle.getFloat(ConfigContract.KEY_GLASMIO_BAR_HEIGHT, DEFAULT_GLASMIO_BAR_HEIGHT),
                 glasmioTransparency = bundle.getFloat(ConfigContract.KEY_GLASMIO_TRANSPARENCY, DEFAULT_GLASMIO_TRANSPARENCY),
+                glasmioDiffusionFill = bundle.getFloat(ConfigContract.KEY_GLASMIO_DIFFUSION_FILL, DEFAULT_GLASMIO_STRENGTH),
+                glasmioBlendWeight = bundle.getFloat(ConfigContract.KEY_GLASMIO_BLEND_WEIGHT, DEFAULT_GLASMIO_STRENGTH),
+                glasmioDarkRollOff = bundle.getFloat(ConfigContract.KEY_GLASMIO_DARK_ROLL_OFF, DEFAULT_GLASMIO_STRENGTH),
+                glasmioBlurRadius = bundle.getFloat(ConfigContract.KEY_GLASMIO_BLUR_RADIUS, DEFAULT_GLASMIO_BLUR_RADIUS),
                 lightAlpha = bundle.getFloat(ConfigContract.KEY_LIGHT_ALPHA, 0.40f),
                 darkAlpha = bundle.getFloat(ConfigContract.KEY_DARK_ALPHA, 0.40f),
                 darkBarHighlightStrength = bundle.getFloat(ConfigContract.KEY_DARK_BAR_HIGHLIGHT_STRENGTH, 0.5f),
@@ -501,6 +575,7 @@ data class GlassConfig(
                 iconScale = bundle.getFloat(ConfigContract.KEY_ICON_SCALE, 1f),
                 textSize = bundle.getFloat(ConfigContract.KEY_TEXT_SIZE, 11f),
                 iconOnly = bundle.getBoolean(ConfigContract.KEY_ICON_ONLY, false),
+                entryOrder = bundle.getString(ConfigContract.KEY_ENTRY_ORDER).orEmpty(),
                 hiddenMask = bundle.getInt(ConfigContract.KEY_HIDDEN_MASK, 0),
                 detachedPublish = bundle.getBoolean(ConfigContract.KEY_DETACHED_PUBLISH, false),
                 meituanDetachedXiaotuan = bundle.getBoolean(ConfigContract.KEY_MEITUAN_DETACHED_XIAOTUAN, true),
@@ -537,6 +612,7 @@ data class GlassConfig(
                 shortVideoBarCustom = bundle.getBoolean(ConfigContract.KEY_SHORT_VIDEO_BAR_CUSTOM, false),
                 spotifyProgressFill = bundle.getBoolean(ConfigContract.KEY_SPOTIFY_PROGRESS_FILL, true),
                 wechatDetachedFoldButton = bundle.getBoolean(ConfigContract.KEY_WECHAT_DETACHED_FOLD_BUTTON, false),
+                wechatRebuildMenu = bundle.getBoolean(ConfigContract.KEY_WECHAT_REBUILD_MENU, false),
                 appleMusicClassicAccent = bundle.getBoolean(ConfigContract.KEY_APPLE_MUSIC_CLASSIC_ACCENT),
                 xAutoHideBar = bundle.getBoolean(ConfigContract.KEY_X_AUTO_HIDE_BAR, false),
                 miHealthSimplifyMine = bundle.getBoolean(ConfigContract.KEY_MI_HEALTH_SIMPLIFY_MINE, true),
@@ -546,7 +622,7 @@ data class GlassConfig(
                 spotifyCreateCommand = bundle.getBoolean(ConfigContract.KEY_SPOTIFY_CREATE_COMMAND, false),
                 glassmioEnabled = bundle.getBoolean(ConfigContract.KEY_GLASSMIO, false),
                 liquidGlassEnabled = bundle.getBoolean(ConfigContract.KEY_LIQUID_GLASS_ENABLED, true),
-                bottomGradientBlurEnabled = false,
+                bottomGradientBlurEnabled = bundle.getBoolean(ConfigContract.KEY_BOTTOM_GRADIENT_BLUR_ENABLED, false),
                 solidBarEnabled = bundle.getBoolean(ConfigContract.KEY_SOLID_BAR_ENABLED, false),
                 outlineEnabled = bundle.getBoolean(ConfigContract.KEY_OUTLINE_ENABLED, true),
                 postureEffectsEnabled = bundle.getBoolean(ConfigContract.KEY_POSTURE_EFFECTS, true),
@@ -560,9 +636,9 @@ data class GlassConfig(
                 fullBarSideMarginPercent = bundle.getFloat(ConfigContract.KEY_FULL_BAR_SIDE_MARGIN_PERCENT, 100f),
                 bottomBarMarginPercent = bundle.getFloat(ConfigContract.KEY_BOTTOM_BAR_MARGIN_PERCENT, 100f),
                 bottomBarIconOnly = bundle.getBoolean(ConfigContract.KEY_BOTTOM_BAR_ICON_ONLY, false),
+                topGradientBlurEnabled = bundle.getBoolean(ConfigContract.KEY_TOP_GRADIENT_BLUR_ENABLED, false),
                 systemDark = bundle.getBoolean(ConfigContract.KEY_SYSTEM_DARK, false),
             ).normalized(bundle.getString(ConfigContract.KEY_PACKAGE).orEmpty())
         }
     }
 }
-

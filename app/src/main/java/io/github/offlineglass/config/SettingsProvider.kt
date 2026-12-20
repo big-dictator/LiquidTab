@@ -32,6 +32,10 @@ class SettingsProvider : ContentProvider() {
             return io.github.offlineglass.rendering.GlassEdgeColorProbe.run()
         }
         if (io.github.offlineglass.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == 2000 &&
+            method == "debug_verify_glasmio_blur") {
+            return io.github.offlineglass.rendering.GlasmioBlurProbe.run()
+        }
+        if (io.github.offlineglass.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == 2000 &&
             method == "debug_verify_gpu_halo") {
             return io.github.offlineglass.rendering.GpuHaloProbe.run()
         }
@@ -98,6 +102,10 @@ class SettingsProvider : ContentProvider() {
         if (io.github.offlineglass.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == 2000 &&
             method == "debug_health_handoff_scope") {
             return Bundle().apply { putString("scope", ModernSettingsBridge.healthScopeStatus()) }
+        }
+        if (io.github.offlineglass.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == 2000 &&
+            method == "debug_verify_sidebar_material") {
+            return io.github.offlineglass.hook.adapters.securitycenter.SidebarMaterialProbe.run()
         }
         if (io.github.offlineglass.BuildConfig.DEBUG && android.os.Binder.getCallingUid() == 2000 &&
             method == "debug_sidebar_scope") {
@@ -286,6 +294,13 @@ class SettingsProvider : ContentProvider() {
                     LocalSettings.reportDouyinTopChannels(context, it)
                 }
                 Bundle().apply { putBoolean("accepted", accepted) }
+            }
+            ConfigContract.METHOD_NETEASE_TABS -> {
+                val callers = context.packageManager.getPackagesForUid(android.os.Binder.getCallingUid()).orEmpty()
+                val observed = extras?.getInt(ConfigContract.KEY_HIDDEN_MASK, -1) ?: -1
+                if ("com.netease.cloudmusic" in callers && observed and 6 == observed)
+                    LocalSettings.reconcileNeteaseTabs(context, observed)
+                else Bundle.EMPTY
             }
             ConfigContract.METHOD_SPOTIFY_TABS -> {
                 val callers = context.packageManager.getPackagesForUid(android.os.Binder.getCallingUid()).orEmpty()

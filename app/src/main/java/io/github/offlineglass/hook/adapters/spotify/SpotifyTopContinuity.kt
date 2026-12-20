@@ -76,7 +76,7 @@ internal object SpotifyTopContinuity {
         private var animationAt=0L
         private var configAt=0L
         private val gradient=SpotifyTopGradient()
-        private val veil=object: View(activity),AdapterOwnedOverlay {}.apply {
+        private val veil=io.github.offlineglass.hook.glasmio.TopGradientView(activity).apply {
             background=gradient;translationZ=17f*resources.displayMetrics.density
             visibility=View.GONE
         }
@@ -191,7 +191,12 @@ internal object SpotifyTopContinuity {
                 layer.layout(0,0,decor.width,decor.height);place()
             }
             veil.visibility=View.VISIBLE
-            gradient.setFadeHeight((left.bottom+if(page==Page.HOME)62*d else 110*d).roundToInt())
+            val fadeHeight = if (config.topGradientBlurEnabled) {
+                decor.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.statusBars())?.top
+                    ?: left.top.coerceAtLeast(0)
+            } else (left.bottom+if(page==Page.HOME)62*d else 110*d).roundToInt()
+            gradient.setFadeHeight(fadeHeight)
+            if (veil.layoutParams.height != fadeHeight) veil.layoutParams = veil.layoutParams.apply { height = fadeHeight }
             SpotifyTopDrawer.bind(veil,activity)
         }
         private fun transition(next: Offer) {
@@ -258,6 +263,8 @@ internal object SpotifyTopContinuity {
                 activity.resources.configuration.orientation!=android.content.res.Configuration.ORIENTATION_PORTRAIT) {
                 layer.visibility=View.GONE;veil.visibility=View.GONE
             }
+            val progressive = config.topGradientBlurEnabled
+            veil.updateBlur(progressive, null, if (progressive && veil.visibility == View.VISIBLE) scene() else null)
             return true
         }
         private fun host(right: Boolean): GlassHostLayout {

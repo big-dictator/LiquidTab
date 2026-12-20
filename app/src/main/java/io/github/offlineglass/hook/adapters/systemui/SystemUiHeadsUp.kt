@@ -18,11 +18,25 @@ internal object SystemUiHeadsUp {
     private const val LINEAR_LIGHT = 107
     private var owner: Field? = null
     private var isHeadsUp: Method? = null
-    private val miniWindowRadii = WeakHashMap<View, Float>()
+    private class Drag(val radius: Float, val overlay: Boolean) {
+        val resolved = FloatArray(8)
+    }
+    private val miniWindowRadii = WeakHashMap<View, Drag>()
+    fun forget(view: View) { miniWindowRadii.remove(view) }
+
+    // SystemUI can rewrite the drawable after applying the launch parameters.
+    // Discard grouped-row radii during the mini-window drag and never mutate its shared radii array.
+    fun resolveCorners(view: View, native: FloatArray): FloatArray {
+        val drag = miniWindowRadii[view] ?: return native
+        if (native[0] >= drag.radius && native[4] >= drag.radius) return native
+        for (i in native.indices) drag.resolved[i] =
+            if (native[i] >= drag.radius) native[i] else drag.radius
+        return drag.resolved
+    }
     fun isDragging(view: View) = miniWindowRadii.containsKey(view)
 
     fun ownsBackground(view: View): Boolean {
-        if (miniWindowRadii.containsKey(view)) return true
+        miniWindowRadii[view]?.let { return it.overlay }
         val state = isHeadsUp ?: return false
         val parent = view.parent ?: return false
         return state.declaringClass.isInstance(parent) && owner?.get(parent) === view && state.invoke(parent) == true
@@ -50,7 +64,11 @@ internal object SystemUiHeadsUp {
         val top = launch.getField("topCornerRadius").also { require(it.type == Float::class.javaPrimitiveType) }
         val bottom = launch.getField("bottomCornerRadius").also { require(it.type == Float::class.javaPrimitiveType) }
         val finish = SystemUiMemberContract.unique(normal.type, "setExpandAnimationRunning", Void.TYPE, Boolean::class.javaPrimitiveType)
-        val corners = SystemUiMemberContract.unique(normal.type, "getCornerRadii", FloatArray::class.java)
+        // A grouped row can report the 4dp seam in its drawable. Read the full
+        // row radius once per drag, just as a standalone notification would.
+        val maxRadius = runCatching { row.getMethod("getMaxRadius") }.getOrNull()
+            ?.takeIf { it.returnType == Float::class.javaPrimitiveType &&
+                !java.lang.reflect.Modifier.isStatic(it.modifiers) }
         XposedBridge.hookMethod(finish, object : XC_MethodHook() {
             override fun afterHookedMethod(p: MethodHookParam) {
                 val view = p.thisObject as View
@@ -60,24 +78,35 @@ internal object SystemUiHeadsUp {
         XposedBridge.framework().hook(apply).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 val params = chain.args[0]
-                if (SystemUiGlass.config?.enabled != true || !mini.isInstance(params)) return@intercept chain.proceed()
                 val view = normal.get(chain.thisObject) as? View ?: return@intercept chain.proceed()
-                if (!ownsBackground(view)) return@intercept chain.proceed()
+                if (SystemUiGlass.config?.enabled != true || !mini.isInstance(params)) {
+                    if (miniWindowRadii.remove(view) != null) view.invalidateOutline()
+                    return@intercept chain.proceed()
+                }
                 val oldTop = top.getFloat(params)
                 val oldBottom = bottom.getFloat(params)
-                val radius = miniWindowRadii[view] ?: run {
-                    val current = (corners.invoke(view) as FloatArray).firstOrNull()
-                    val size = current?.takeIf { it.isFinite() && it > 0f } ?: SystemUiGlass.radius(view)
-                    miniWindowRadii[view] = size
-                    size
+                val drag = miniWindowRadii[view] ?: run {
+                    val overlay = ownsBackground(view)
+                    val current = runCatching { maxRadius?.invoke(chain.thisObject) as? Float }
+                        .getOrNull()?.takeIf { it.isFinite() && it > 0f }
+                    val fallback = current ?: run {
+                        val id = view.resources.getIdentifier("notification_item_bg_radius", "dimen", "com.android.systemui")
+                        if (id != 0) view.resources.getDimension(id)
+                        else SystemUiGlass.radius(view)
+                    }
+                    Drag(fallback, overlay).also { miniWindowRadii[view] = it }
                 }
+                val radius = drag.radius
                 try {
-                    if (oldTop == 0f) top.setFloat(params, radius)
-                    if (oldBottom == 0f) bottom.setFloat(params, radius)
-                    chain.proceed()
+                    if (oldTop < radius) top.setFloat(params, radius)
+                    if (oldBottom < radius) bottom.setFloat(params, radius)
+                    chain.proceed().also {
+                        if (drag.overlay) SystemUiGlass.headsUpMotion(view)
+                        else view.invalidateOutline()
+                    }
                 } finally {
-                    if (oldTop == 0f) top.setFloat(params, oldTop)
-                    if (oldBottom == 0f) bottom.setFloat(params, oldBottom)
+                    if (oldTop < radius) top.setFloat(params, oldTop)
+                    if (oldBottom < radius) bottom.setFloat(params, oldBottom)
                 }
             }
     }

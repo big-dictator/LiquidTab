@@ -24,6 +24,10 @@ public final class ChatGptNativeContract {
         EXTERIOR_SHADOW("coordinate.parent","coordinate.layer","layer.graphics","graphics.renderer","renderer.native"),
         SEARCH_GRADIENT("searchGradient.type","searchGradient.draw"),
         SCAFFOLD_GRADIENT("scaffoldGradient.draw","scaffoldGradient.builder","scaffoldGradient.factory"),
+        COMPOSER_FADE("fade.tag","fade.brush","fade.gradient"),
+        CONTROL_BORDER("border.draw"),
+        INSET_FADE("insetFade.builder"),
+        TAB_FADE("tabFade.builder"),
         SEMANTICS_CHANGES("owner.semanticsChanged");
 
         final List<String> roles;
@@ -167,6 +171,8 @@ public final class ChatGptNativeContract {
         if(draw==null)return;String background=draw.owner;unique("background.type",List.of(background));
         List<Field> shapes=type(background).fields.stream().filter(f->index.hasType(f.type)&&type(f.type).methods.stream().anyMatch(m->m.ref.args.size()==3&&m.ref.args.get(0).equals("J")&&m.ref.args.get(1).equals(direction.result))).toList();
         Field shape=unique("background.shape",shapes.stream().filter(f->!body(draw).writes.contains(f)).toList());
+        if(shape!=null)try { bindComposerFade(node,background,shape.type); }
+        catch(RuntimeException e){roles.setProperty("fade.failure",e.toString());}
         if(shape!=null)method("shape.outline",shape.type,b->b.ref.args.size()==3&&b.ref.args.get(0).equals("J")&&b.ref.args.get(1).equals(direction.result));
         Field canvasScope=unique("scope.canvasScope",body(direction).reads.stream().filter(f->f.owner.equals(scope)).toList());
         if(canvasScope!=null){
@@ -217,6 +223,14 @@ public final class ChatGptNativeContract {
         }
         Ref outline=shape==null?null:type(shape.type).methods.stream().filter(b->b.ref.args.size()==3&&b.ref.args.get(0).equals("J")&&b.ref.args.get(1).equals(direction.result)).map(b->b.ref).findFirst().orElse(null);
         if(outline!=null){
+            // A border draws content first, then outlines the shape and rounds its stroke to pixels.
+            unique("border.draw",all().stream().filter(m->args(m.ref,scope)&&m.ref.result.equals("V")
+                &&m.calls.contains(content)&&m.calls.indexOf(content)<m.calls.indexOf(outline)
+                &&m.calls.stream().anyMatch(r->r.owner.equals("Ljava/lang/Math;")&&r.name.equals("ceil")&&args(r,"D"))
+                &&node.equals(type(m.ref.owner).parent)
+                &&type(m.ref.owner).methods.stream().anyMatch(ctor->ctor.ref.name.equals("<init>")
+                    &&ctor.ref.args.size()==3&&ctor.ref.args.get(0).equals("F")&&ctor.ref.args.get(2).equals(shape.type)))
+                .map(m->m.ref).toList());
             Ref bounds=method("outline.bounds",outline.result,b->args(b.ref)&&b.ref.result.startsWith("L"));
             if(bounds!=null){
                 Ref ctor=method("rectangle.constructor",bounds.result,b->b.ref.name.equals("<init>")&&args(b.ref,"F","F","F","F"));
@@ -300,6 +314,46 @@ public final class ChatGptNativeContract {
         if (drawing != null) unique("searchGradient.type", List.of(created.owner));
     }
 
+    // The inset-aware scaffold builds a gradient brush from height and packed colour.
+    // Verify the cache lambda and its draw closure before touching any shared cache node.
+    private void bindComposerFade(String node,String background,String shape){
+        List<Body> fades=all().stream().filter(m->m.strings.contains("ComposerSurfaceFade")
+            &&m.ref.result.equals("V")&&m.calls.stream().anyMatch(c->args(c,"Ljava/util/List;","F","F","I"))).toList();
+        if(fades.size()!=1)return;
+        Body fade=fades.get(0);
+        Ref fill=unique("fade.fill",fade.calls.stream().filter(r->r.args.size()==4&&r.args.get(0).equals(r.result)
+            &&r.args.get(2).equals(shape)&&r.args.get(3).equals("I")).toList());
+        if(fill==null)return;
+        field("fade.brush",background,f->f.type.equals(fill.args.get(1)));
+        unique("fade.gradient",fade.calls.stream().filter(r->args(r,"Ljava/util/List;","F","F","I")
+            &&index.hasType(r.result)&&fade.calls.indexOf(r)<fade.calls.indexOf(fill)).map(r->r.result).toList());
+        Set<Field> tags=new HashSet<>();
+        for(Ref r:fade.calls)if(args(r,fill.result,"Ljava/lang/String;")&&r.result.equals(fill.result)&&body(r)!=null)
+            for(Ref ctor:body(r).calls)if(ctor.name.equals("<init>")&&args(ctor,"Ljava/lang/String;")&&index.hasType(ctor.owner))
+                for(Body create:type(ctor.owner).methods)if(args(create.ref)&&index.hasType(create.ref.result)
+                    &&node.equals(type(create.ref.result).parent)&&create.reads.stream().anyMatch(f->f.owner.equals(ctor.owner)&&f.type.equals("Ljava/lang/String;")))
+                    for(Field f:create.writes)if(f.owner.equals(create.ref.result)&&f.type.equals("Ljava/lang/String;"))tags.add(f);
+        unique("fade.tag",tags);
+    }
+
+    private boolean insetBrushBuilder(Ref ctor) {
+        if(!ctor.name.equals("<init>") || ctor.args.size()!=4 || !ctor.args.get(0).equals("J")
+            || !index.hasType(ctor.owner) || !type(ctor.owner).interfaces.contains("Lkotlin/jvm/functions/Function1;"))return false;
+        for(Body lambda:type(ctor.owner).methods){
+            if(!args(lambda.ref,"Ljava/lang/Object;") || !lambda.ref.result.equals("Ljava/lang/Object;"))continue;
+            for(Ref brush:lambda.calls){
+                if(!args(brush,"F","J") || !brush.result.startsWith("L") || body(brush)==null)continue;
+                if(body(brush).calls.stream().noneMatch(r->r.result.equals(brush.result)&&r.args.size()==3
+                    &&r.args.get(0).startsWith("[L")&&r.args.get(1).equals("F")&&r.args.get(2).equals("I")))continue;
+                for(Ref draw:lambda.calls)if(draw.name.equals("<init>")&&draw.args.size()==5
+                    &&draw.args.get(3).equals("F")&&draw.args.get(4).equals(brush.result)
+                    &&draw.args.get(2).equals(ctor.args.get(2))&&draw.args.get(0).equals(ctor.args.get(3))
+                    &&draw.args.get(1).equals(ctor.args.get(3)))return true;
+            }
+        }
+        return false;
+    }
+
     private void bindScaffoldGradient(String node, String scope) {
         String function = "Lkotlin/jvm/functions/Function1;";
         String object = "Ljava/lang/Object;";
@@ -314,6 +368,9 @@ public final class ChatGptNativeContract {
                 entry.calls.stream().filter(buildsFade).forEach(factories::add);
             }
             if (entry.strings.contains("ScaffoldLayout")) {
+                entry.calls.stream().filter(r -> r.args.size()==3 && r.result.equals(r.args.get(0))
+                    && r.args.get(1).equals("Z") && body(r)!=null
+                    && body(r).calls.stream().anyMatch(this::insetBrushBuilder)).forEach(factories::add);
                 entry.calls.stream()
                     .filter(call -> call.args.size() == 4 && call.args.get(0).equals("I")
                         && call.result.equals(call.args.get(2)) && call.args.get(3).equals("Z"))
@@ -327,7 +384,7 @@ public final class ChatGptNativeContract {
         String modifier = factory.result;
         Body composition = body(factory);
         Ref builder = unique("scaffoldGradient.builderConstructor", composition.calls.stream()
-            .filter(call -> call.name.equals("<init>") && call.args.size() == 4
+            .filter(call -> insetBrushBuilder(call) || call.name.equals("<init>") && call.args.size() == 4
                 && call.args.get(0).equals(function) && call.args.subList(2, 4).equals(List.of(function, function))
                 && index.hasType(call.owner) && type(call.owner).interfaces.contains(function)
                 && type(call.owner).methods.stream().anyMatch(method -> args(method.ref, object)
@@ -335,10 +392,12 @@ public final class ChatGptNativeContract {
                     && method.calls.stream().anyMatch(c -> c.owner.equals("Landroid/graphics/Canvas;") && c.name.equals("drawRect"))
                     && method.calls.stream().anyMatch(c -> c.owner.equals("Landroid/graphics/Bitmap;") && c.name.equals("getHeight"))))
             .toList());
+        if (builder == null) return;
         Ref cache = unique("scaffoldGradient.cacheModifier", composition.calls.stream()
+            .skip(composition.calls.indexOf(builder)+1L)
             .filter(call -> args(call, modifier, function) && call.result.equals(modifier) && body(call) != null)
             .toList());
-        if (builder == null || cache == null) return;
+        if (cache == null) return;
         Ref element = unique("scaffoldGradient.cacheElement", body(cache).calls.stream()
             .filter(call -> call.name.equals("<init>") && args(call, function) && index.hasType(call.owner))
             .toList());
@@ -355,6 +414,49 @@ public final class ChatGptNativeContract {
                 && method.strings.contains("DrawResult not defined, did you forget to call onDraw?"));
         if (draw != null) {
             unique("scaffoldGradient.builder", List.of(builder.owner));
+            // The tab host paints its own brush on a sibling of the conversation dock.
+            // Both builders must use the same cache factory and the same gradient recipe.
+            Set<Ref> recipes = new HashSet<>();
+            for(Body m:type(builder.owner).methods) for(Ref r:m.calls)
+                if(args(r,"F","J") && r.result.startsWith("L")) recipes.add(r);
+            // A separate inset mask lives on the page, not on the dock. Its
+            // callback clips a brush to the gap above the navigation insets.
+            Set<String> insetBuilders = new HashSet<>();
+            for(Body modifierFactory:type(factory.owner).methods){
+                Ref r=modifierFactory.ref;
+                if(!r.result.equals(modifier)||r.args.size()!=4||!r.args.get(0).equals("I")
+                    ||!r.args.get(2).equals(modifier)||!r.args.get(3).equals("Z")||!modifierFactory.calls.contains(cache))continue;
+                for(Ref ctor:modifierFactory.calls){
+                    if(!ctor.name.equals("<init>")||ctor.owner.equals(builder.owner)||!ctor.args.equals(builder.args)
+                        ||!index.hasType(ctor.owner)||!type(ctor.owner).interfaces.contains(function))continue;
+                    for(Body lambda:type(ctor.owner).methods)if(args(lambda.ref,object)&&lambda.ref.result.equals(object)
+                        &&lambda.calls.stream().anyMatch(recipes::contains)
+                        &&lambda.calls.stream().anyMatch(v->v.name.equals("<init>")&&v.args.size()==5
+                            &&v.args.get(0).equals(ctor.args.get(2))&&v.args.get(1).equals("F")
+                            &&v.args.get(2).equals(ctor.args.get(3))&&v.args.get(3).equals("I")
+                            &&recipes.stream().anyMatch(p->p.result.equals(v.args.get(4)))))insetBuilders.add(ctor.owner);
+                }
+            }
+            unique("insetFade.builder",insetBuilders);
+            Set<String> tabs = new HashSet<>();
+            for(Body entry:index.methods.values()){
+                if(!entry.strings.contains("MainTabBarHost") || !entry.strings.contains("main-tab-bar"))continue;
+                for(Ref r:entry.calls){
+                    if(!r.result.equals(modifier)||r.args.size()!=3||!r.args.get(0).equals(modifier)
+                        ||!r.args.get(1).equals("J")||body(r)==null||!body(r).calls.contains(cache))continue;
+                    for(Ref ctor:body(r).calls){
+                        if(!ctor.name.equals("<init>")||!ctor.args.contains("J")||!index.hasType(ctor.owner)
+                            ||!type(ctor.owner).interfaces.contains(function))continue;
+                        for(Body lambda:type(ctor.owner).methods)
+                            if(args(lambda.ref,object)&&lambda.ref.result.equals(object)
+                                &&lambda.calls.stream().anyMatch(recipes::contains)
+                                &&lambda.calls.stream().anyMatch(v->v.name.equals("<init>")&&v.args.size()==2
+                                    &&v.args.get(0).equals("F")&&recipes.stream().anyMatch(p->p.result.equals(v.args.get(1)))))
+                                tabs.add(ctor.owner);
+                    }
+                }
+            }
+            unique("tabFade.builder",tabs);
             unique("scaffoldGradient.factory", body(created).writes.stream()
                 .filter(field -> field.owner.equals(created.owner) && field.type.equals(function)).toList());
         }
@@ -409,7 +511,7 @@ public final class ChatGptNativeContract {
         private record Location(DexInput input, int definition, String parent) {}
         private static final List<String> ANCHORS = List.of(
             "Cannot detach a node that is not attached", "elevatedContentGradient",
-            "MainTabBarHost", "ScaffoldLayout");
+            "MainTabBarHost", "ScaffoldLayout", "ComposerSurfaceFade");
         private static final String CONTENT_PREFIX = "Attempting to drawContent for a `null` node";
         private static final Set<String> FIELD_TYPES = Set.of("Landroid/graphics/Canvas;", "Landroid/graphics/Outline;", VIEW);
         private final Map<String, Location> classes = new LinkedHashMap<>();

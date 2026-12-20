@@ -3,6 +3,7 @@
 package io.github.offlineglass.hook.glasmio
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -19,6 +20,38 @@ import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.rememberGlassMaterialContext
 import kotlin.math.roundToInt
 
+/**
+ * Search and player docks move inside a stable host. A single native Glasmio
+ * capsule gives the outline, refraction and shadow the live physical bounds
+ * without measuring a new interactive button on every scroll frame. The host
+ * owns the gesture and paints the glyphs separately.
+ */
+@Composable
+internal fun DockGlass(scene: Backdrop, bounds: State<android.graphics.RectF?>) {
+    val material = rememberGlassMaterialContext()
+    val appearance = LocalGlassAppearance.current
+    val shadows = rememberNavigationInnerShadows(appearance.usesBackdrop, renderScale = .5f)
+    val density = androidx.compose.ui.platform.LocalDensity.current.density
+    val contour = remember(bounds, density) {
+        derivedStateOf<Shape> {
+            val r = bounds.value ?: return@derivedStateOf CircleShape
+            val rect = Rect(r.left, r.top, r.right, r.bottom)
+            val capsule = LiquidContactCapsule(rect.size, rect)
+            val union = NavigationNativeUnion.create(capsule, null, 6f * density)
+                ?: return@derivedStateOf CircleShape
+            LiquidContactShape(capsule, capsule, union.smoothness).withNativeUnion(union)
+        }
+    }
+    val surface = remember(scene, material, appearance, shadows, contour) {
+        Modifier.navigationGlassBackground(
+            backdrop = scene, shape = { contour.value }, containerColor = material.colors.container,
+            navigationMaterial = appearance.usesBackdrop, innerShadows = shadows,
+            isDark = material.isDark, materialContext = material, appearance = appearance,
+        )
+    }
+    Box(Modifier.fillMaxSize().then(surface))
+}
+
 /** Keep the material and backdrop mounted. Only the draw-phase shape changes. */
 internal class GlasmioContactRow : Shape by CircleShape {
     private var current by mutableStateOf<Shape>(CircleShape)
@@ -31,6 +64,12 @@ internal class GlasmioContactRow : Shape by CircleShape {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, Shape>) = size > 64
     }
     private var lastKey = -1
+
+    // Keep the same draw provider across a one-frame jump from a capsule to a tall editor.
+    fun fixed(shape: Shape) {
+        lastKey = -1
+        current = shape
+    }
 
     fun update(w: Int, h: Int, d: Float, progress: Float): Boolean {
         if (width != w || height != h || density != d) {

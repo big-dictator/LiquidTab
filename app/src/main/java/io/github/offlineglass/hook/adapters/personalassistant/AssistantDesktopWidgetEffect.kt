@@ -2,19 +2,20 @@ package io.github.offlineglass.hook.adapters.personalassistant
 
 import android.graphics.Outline
 import android.graphics.Rect
-import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.util.Log
 import android.util.LruCache
 import android.view.View
+import io.github.offlineglass.hook.adapters.mi_home.DESKTOP_GLASMIO_OPTICS
+import io.github.offlineglass.hook.adapters.systemui.SYSTEM_UI_GLASMIO_LIGHT
 import kotlin.math.hypot
 
 /** Android backdrop equivalent of the widget role in Home's kyant_folder_scene filter. */
 internal object AssistantDesktopWidgetEffect {
     data class Spec(val tint: Int, val blurDp: Float, val refraction: Float, val highlight: Float,
-                    val edgesEnabled: Boolean)
+                    val edgesEnabled: Boolean, val glasmio: Boolean = false, val diffusion: Float = 50f)
     data class Geometry(val left: Int, val top: Int, val right: Int, val bottom: Int,
                         val radius: Float, val smoothing: Float)
     /** The columns of the Jacobian take one cropped-image texel into widget space. */
@@ -28,6 +29,7 @@ internal object AssistantDesktopWidgetEffect {
     private val effects = LruCache<Key, RenderEffect>(16)
     private val identity = Mapping(0f, 0f, 1f, 1f)
     private var shaderFailed = false
+    private var panelShaderFailed = false
 
     fun geometry(view: View): Geometry? {
         val outline = Outline()
@@ -50,35 +52,27 @@ internal object AssistantDesktopWidgetEffect {
         return effect
     }
 
-    fun createDrag(view: View, spec: Spec, geometry: Geometry): DragSession? =
-        prepare(spec, geometry, view.resources.displayMetrics.density, AssistantLiveGlass.isDark(view))
+    fun createDrag(view: View, spec: Spec, geometry: Geometry, panel: Boolean = false): DragSession? =
+        prepare(spec, geometry, view.resources.displayMetrics.density, AssistantLiveGlass.isDark(view), panel)
 
-    private fun prepare(spec: Spec, geometry: Geometry, density: Float, dark: Boolean): DragSession? {
-        if (shaderFailed) return null
+    internal fun prepare(spec: Spec, geometry: Geometry, density: Float, dark: Boolean, panel: Boolean = false): DragSession? {
+        if (if (panel) panelShaderFailed else shaderFailed) return null
         val shader = try {
-            RuntimeShader(SOURCE)
+            RuntimeShader(if (panel) PANEL_SOURCE else SOURCE)
         } catch (e: IllegalArgumentException) {
-            shaderFailed = true
+            if (panel) panelShaderFailed = true else shaderFailed = true
             Log.w("LiquidTabAssistant", "Desktop widget backdrop shader unavailable", e)
             return null
         }
-        val rect = RectF(geometry.left.toFloat(), geometry.top.toFloat(),
-            geometry.right.toFloat(), geometry.bottom.toFloat())
-        if (rect.isEmpty) return null
-        val radius = geometry.radius.coerceIn(0f, minOf(rect.width(), rect.height()) * .5f)
-        val curve = geometry.smoothing.coerceIn(0f, 2f)
-        shader.setFloatUniform("center", rect.centerX(), rect.centerY())
-        shader.setFloatUniform("extent", rect.width() / 2f, rect.height() / 2f)
-        shader.setFloatUniform("corner", radius)
-        shader.setFloatUniform("curve", curve)
-        if (curve > 0f && radius > 0f) AssistantDesktopWidgetCurve.bind(shader, rect, radius, curve, density)
+        if (geometry.right <= geometry.left || geometry.bottom <= geometry.top) return null
         shader.setFloatUniform("density", density)
+        shader.setFloatUniform("glasmio", if (spec.glasmio) 1f + spec.diffusion.coerceIn(0f, 100f) * .01f else 0f)
         shader.setFloatUniform("amount", -20f * density * spec.refraction)
-        shader.setFloatUniform("light", if (spec.edgesEnabled) spec.highlight.coerceIn(0f, 2f) else 0f)
         shader.setFloatUniform("edge", if (spec.edgesEnabled) 1f else 0f)
         shader.setFloatUniform("dark", if (dark) 1f else 0f)
         shader.setColorUniform("baseColor", spec.tint)
-        return DragSession(shader, spec.blurDp * density)
+        // Glasmio integrates only the distorted rays and needs the unblurred source.
+        return DragSession(shader, if (spec.glasmio && panel) 0f else spec.blurDp * density).also { it.resize(geometry) }
     }
 
     /** A moving widget keeps one shader and its shape uniforms throughout the gesture. */
@@ -88,6 +82,17 @@ internal object AssistantDesktopWidgetEffect {
         private var blur: RenderEffect? = null
         private var blurX = Float.NaN
         private var blurY = Float.NaN
+
+        // An animated panel can change its outline every frame. Keep the compiled program.
+        internal fun resize(geometry: Geometry) {
+            val w = (geometry.right - geometry.left) * .5f
+            val h = (geometry.bottom - geometry.top) * .5f
+            shader.setFloatUniform("center", geometry.left + w, geometry.top + h)
+            shader.setFloatUniform("extent", w, h)
+            shader.setFloatUniform("corner", geometry.radius.coerceIn(0f, minOf(w, h)))
+            shader.setFloatUniform("curve", geometry.smoothing.coerceIn(0f, 2f))
+            previous = null
+        }
 
         fun effect(mapping: Mapping): RenderEffect? {
             if (mapping == previous) return previousEffect
@@ -132,7 +137,7 @@ internal object AssistantDesktopWidgetEffect {
         }
     }
 
-    // Copyright 2025 Kyant, Apache-2.0. Adapted from LiquidTab's Home widget role.
+    // Legacy sidebar shader only. Copyright 2025 Kyant, Apache-2.0.
     internal const val WIDGET_EDGE = """
         float widgetLight(float sd, float2 normal, float height, float density, float light, float dark) {
             float illumination = 0.15+0.35*max(dot(normal,normalize(float2(-0.65,-1))),0.0);
@@ -147,20 +152,33 @@ internal object AssistantDesktopWidgetEffect {
             return ((dark > 0.5 ? 78.0 : 70.0)/255.0)*max(cover-inset,0.0);
         }
     """
-    private const val SOURCE = """
+    /* Desktop fog disabled. The independent panel still owns its Glasmio lens.
+        float4 desktopFogPair(float2 image, float2 delta) {
+            float2 d = imageVector(delta);
+            return scene(image+d) + scene(image-d);
+        }
+        $DESKTOP_GLASMIO_FOG
+        half4 desktopFog(half4 ray, float2 image) {
+            if (fog.x <= 0.0) return ray;
+            // Only the HWUI broad blur precedes this shader. The narrow
+            // optical blur is applied to the lens ray alone.
+            float variance = max(narrowBlur.x,narrowBlur.y) > 0.0 ? 0.0 : fog.y * fog.y / 3.0;
+            float2 spread = desktopFogSpread(max(8.0*density, 1.6*fog.y), variance);
+            float4 sum = desktopFogSamples(image, spread);
+            return half4(desktopFogBlend(float4(ray), sum * (1.0 / 32.0), dark, fog.x));
+        }
+        half4 src = desktopFog(opticalSample(uv,p,shape,warped), image);
+    */
+    private const val OPTICS = """
         uniform shader content;
         uniform float contentOpacity;
         uniform float2 center;
         uniform float2 extent;
         uniform float corner;
         uniform float curve;
-        uniform float4 topOctant, rightOctant; // offset, semiaxis, exponent
-        uniform float4 topArc, rightArc;      // join, circle center
-        uniform float2 arcRadii;
-        uniform float2 shapeOrigin, logicalCenter;
         uniform float density;
+        uniform float glasmio;
         uniform float amount;
-        uniform float light;
         uniform float edge;
         uniform float dark;
         uniform float2 narrowBlur;
@@ -170,87 +188,15 @@ internal object AssistantDesktopWidgetEffect {
         uniform float2 pixelSpan;
         uniform float2 imageSize;    // only a clipped source needs an explicit texel clamp
         layout(color) uniform half4 baseColor;
-        $WIDGET_EDGE
+        $DESKTOP_GLASMIO_OPTICS
 
         float2 imageVector(float2 v) { return v.x*localToImage.xy + v.y*localToImage.zw; }
         float edgePixelWidth(float2 normal) {
             return max(abs(dot(normal,imageToLocal.xy))+abs(dot(normal,imageToLocal.zw)),pixelSpan.x);
         }
 
-        // Desktop uses the hard arc join for coverage and a tangent-space blend for the
-        // refracted ray. Evaluate the two together so the power and circle are each computed once.
-        // This widget's four native corner radii are equal, so only one quadrant is needed.
-        float3 contour(float2 point, bool wantLens, out float3 lens) {
-            float2 local = point - center, p = abs(local), signs = sign(local);
-            float2 side = p - extent;
-            float2 q = side + corner, outside = max(q, 0.0);
-            float len = length(outside);
-            float3 straight = side.x >= side.y ? float3(side.x, signs.x, 0) : float3(side.y, 0, signs.y);
-            float3 rounded = len > 0.0 ? float3(len - corner, signs * outside / len) : straight;
-            if (curve <= 0.0 || corner <= 0.0) { lens = rounded; return rounded; }
-
-            float2 nativeLocal = (point - shapeOrigin) / density - logicalCenter;
-            float2 quadrant = abs(nativeLocal);
-            float2 top = quadrant - topOctant.xy;
-            bool upper = top.y >= top.x;
-            float4 oct = upper ? topOctant : rightOctant;
-            float2 pos = upper ? top : (quadrant - oct.xy).yx;
-            float4 arc = upper ? topArc : rightArc;
-            float r = upper ? arcRadii.x : arcRadii.y;
-            float3 hard, soft;
-            if (oct.w < 2.0) {
-                hard = float3(pos.y - oct.z, 0, 1);
-                soft = hard;
-            } else {
-                bool inArc = pos.x > arc.x;
-                float weight = inArc ? 1.0 : 0.0;
-                if (wantLens && r > 0.0001) {
-                    float2 tangent = (arc.xy - arc.zw).yx * float2(1,-1) / r;
-                    float width = max(0.75, r * 0.35);
-                    weight = smoothstep(-width, width, dot(pos - arc.xy, tangent));
-                }
-                float3 circle = float3(0), power = float3(0);
-                if (inArc || weight > 0.0) {
-                    float2 delta = pos - arc.zw;
-                    float d = length(delta);
-                    circle = float3(d - r, delta / max(d, 0.0001));
-                }
-                if (!inArc || weight < 1.0) {
-                    float a = max(oct.z, 0.0001);
-                    float2 v = max(pos / a, float2(0.000001));
-                    float2 vp = pow(v, float2(oct.w));
-                    float sum = max(vp.x + vp.y, 1.0e-12);
-                    float norm = pow(sum, 1.0 / oct.w);
-                    float2 grad = (vp / v) * (norm / (sum * a));
-                    float g = length(grad);
-                    power = g < 1.0e-6 ? float3(-a,0,1) : float3((norm - 1.0) / g, grad / g);
-                }
-                hard = inArc ? circle : power;
-                soft = mix(power, circle, weight);
-            }
-            if (!upper) { hard = hard.xzy; soft = soft.xzy; }
-            hard.yz *= sign(nativeLocal);
-            soft.yz *= sign(nativeLocal);
-            hard /= max(length(hard.yz), 0.00001);
-            soft /= max(length(soft.yz), 0.00001);
-            hard.x *= density;
-            soft.x *= density;
-
-            if (curve < 1.0) { hard = mix(rounded,hard,curve); soft = mix(rounded,soft,curve); }
-            if (curve > 1.0) {
-                float3 fourth = rounded;
-                if (min(q.x,q.y) > 0.0) {
-                    float longest = max(q.x,q.y);
-                    float2 t = q / longest, t2 = t*t, grad = t*t2;
-                    float norm = max(length(grad), 0.00001);
-                    float root = sqrt(sqrt(dot(t2,t2)));
-                    fourth = float3((longest*root-corner)*root*root*root/norm, signs*grad/norm);
-                }
-                hard = mix(hard,fourth,curve-1.0);
-                soft = mix(soft,fourth,curve-1.0);
-            }
-            lens = soft;
-            return hard;
+        float3 contour(float2 point) {
+            return desktopG2(point - center, extent, float2(corner), curve).zxy;
         }
 
         float2 warp(float2 p, float3 shape) {
@@ -274,9 +220,7 @@ internal object AssistantDesktopWidgetEffect {
         }
 
         float2 nearbyRay(float2 p) {
-            float3 lens;
-            contour(p, true, lens);
-            return warp(p, lens);
+            return warp(p, contour(p));
         }
 
         half4 scene(float2 uv) {
@@ -299,10 +243,7 @@ internal object AssistantDesktopWidgetEffect {
                 +(scene(uv-x-y)+scene(uv+x-y)+scene(uv-x+y)+scene(uv+x+y))*(1.0/36.0);
         }
 
-        half4 opticalSample(float2 image, float2 p, float3 shape) {
-            float2 warped = warp(p,shape);
-            // Preserve the identity ray exactly, including partial offscreen snapshots.
-            float2 sampleAt = image+imageVector(warped-p);
+        half4 opticalSample(float2 sampleAt, float2 p, float3 shape, float2 warped) {
             half4 base = scene(sampleAt);
             bool narrow = narrowBlur.x > 0.0 || narrowBlur.y > 0.0;
             bool inBand = amount != 0.0 && -shape.x < 18.0*density+pixelSpan.y;
@@ -330,33 +271,100 @@ internal object AssistantDesktopWidgetEffect {
             return mix(base,filtered,weight);
         }
 
+        // AGSL does not expose fragment derivatives. Integrate over one
+        // local pixel only where refraction stretches it across image texels.
+        float4 glasmioRay(float2 image, float2 normal, float offsetDp, float sd, float sizeDp, float pixel, bool outer) {
+            float2 position = image + normal * offsetDp;
+            float4 centerRay = float4(scene(position));
+            if (offsetDp == 0.0) return centerRay;
+            float span = glasmioDisplacement(sd+0.5*pixel,sizeDp,outer)
+                       - glasmioDisplacement(sd-0.5*pixel,sizeDp,outer);
+            float2 axis = normal*span;
+            float width = length(axis);
+            if (width <= 1.05) return centerRay;
+            axis *= min(1.0,24.0/width);
+            float4 taps = float4(scene(position+axis*0.2)+scene(position-axis*0.2)
+                               +scene(position+axis*0.4)+scene(position-axis*0.4));
+            return mix(centerRay,(centerRay+taps)*0.2,smoothstep(1.05,1.85,width));
+        }
+
+    """
+    private const val WIDGET_FINISH = """
+        float coatingSize(float sizeDp) { return sizeDp; }
+
+        half4 finishWidget(float3 color, float3 shape, float aa, float darkWeight, float opacity) {
+            float2 ink = desktopInk(shape.x, aa, 0.53333333*density);
+            if (edge > 0.5) color = glasmioRim(color, ink.y, shape.y, darkWeight);
+            float alpha = opacity * ink.x * contentOpacity;
+            return half4(clamp(color, 0.0, 1.0) * alpha, alpha);
+        }
+
+    """
+    // The panel is already clipped by its native outline. Use the library's
+    // CASDF light and hairline together, with one coverage and no widget rim.
+    private const val PANEL_FINISH = SYSTEM_UI_GLASMIO_LIGHT + """
+        // The dock animates its layout height. Keep the face's 128 dp contrast
+        // breakpoint independent of that spring. Rays still use both dimensions.
+        float coatingSize(float sizeDp) { return 2.0 * extent.x / density; }
+
+        half4 finishWidget(float3 color, float3 shape, float aa, float darkWeight, float opacity) {
+            float4 base = float4(baseColor);
+            float3 face = mix(clamp(color, 0.0, 1.0) * opacity, base.rgb, base.a);
+            float alpha = opacity + base.a * (1.0 - opacity);
+            float4 light = edge > 0.5 ? systemUiGlassRim(
+                float3(shape.x / aa, shape.yz), density / aa, darkWeight, 1.0, 1.0) : float4(0.0);
+            return half4(face * (1.0 - light.a) + light.rgb * alpha, alpha) * contentOpacity;
+        }
+    """
+    private const val MAIN = """
+        half4 glasmioWidget(float2 image, float3 shape, float aa) {
+            float darkWeight = dark;
+            float diffusion = clamp(glasmio - 1.0, 0.0, 1.0);
+            float sizeDp = 2.0 * min(extent.x, extent.y) / density;
+            float sd = shape.x / density;
+            float2 normal = imageVector(shape.yz * (density / max(length(shape.yz), 0.25)));
+            float inner = glasmioDisplacement(sd, sizeDp, false);
+            float4 ray = glasmioRay(image, normal, inner, sd, sizeDp, aa/density, false);
+            float weight = glasmioOuterWeight(shape.x / density);
+            if (weight > 0.0) {
+                float outer = glasmioDisplacement(sd, sizeDp, true);
+                float4 second = glasmioRay(image, normal, outer, sd, sizeDp, aa/density, true);
+                ray = mix(ray, second, weight);
+            }
+            float3 color = glasmioFace(ray.rgb / max(ray.a, 0.00001), coatingSize(sizeDp), darkWeight, diffusion);
+            return finishWidget(color, shape, aa, darkWeight, ray.a);
+        }
+
         half4 main(float2 image) {
             if (contentOpacity <= 0.0) return half4(0);
             float2 p = imageOrigin+image.x*imageToLocal.xy+image.y*imageToLocal.zw;
             // Inside the rectangle inset by the entire corner radius, no corner can reach
             // this pixel. Also leave room for every effect sampling the boundary, including
             // the AA footprint when a returning card is scaled down on screen.
-            float2 inner = extent - corner - abs(p-center);
-            float margin = max(18.0*density, 1.8*max(0.75,2.0*extent.y*0.004)) + 3.0*pixelSpan.y;
-            float3 shape, lens;
+            float2 inner = extent - (curve > 0.0 ? 1.52866495 : 1.0)*corner - abs(p-center);
+            float margin = (glasmio > 0.5 ? 20.0 : 18.0)*density + 3.0*pixelSpan.y;
+            float3 shape;
             if (min(inner.x,inner.y) > margin) {
-                shape = float3(-margin,0,-1);
-                lens = shape;
+                float2 gap = extent - abs(p-center);
+                float depth = glasmio > 0.5 ? min(gap.x, gap.y) : margin;
+                shape = float3(-depth,0,-1);
             } else {
-                shape = contour(p, amount != 0.0, lens);
+                shape = contour(p);
             }
             float sd = shape.x;
-            float aa = edgePixelWidth(shape.yz);
+            float2 pixelAxes = float2(dot(shape.yz,imageToLocal.xy),dot(shape.yz,imageToLocal.zw));
+            float aa = max(pixelSpan.x, length(pixelAxes));
             if (sd >= aa) return half4(0);
-            half4 src = opticalSample(image,p,lens);
+            if (glasmio > 0.5) return glasmioWidget(image,shape,aa);
+            float2 warped = warp(p,shape);
+            float2 uv = image + imageVector(warped-p);
+            half4 src = opticalSample(uv,p,shape,warped);
             // Filter input is premultiplied and may contain transparent wallpaper.
             float alpha = baseColor.a+src.a*(1.0-baseColor.a);
             float3 color = (baseColor.rgb*baseColor.a+src.rgb*(1.0-baseColor.a))/max(alpha,0.0001);
-            float lightAlpha=widgetLight(sd,shape.yz,2.0*extent.y,density,light,dark);
-            color += lightAlpha*(1.0-color);
-            float cover=1.0-smoothstep(-aa,aa,sd);
-            float outline=edge*widgetOutline(sd,aa,density,dark,cover);
-            return half4(color*(cover-outline),cover)*half(alpha*contentOpacity);
+            return finishWidget(color, shape, aa, dark, alpha);
         }
     """
+    private const val SOURCE = OPTICS + WIDGET_FINISH + MAIN
+    private const val PANEL_SOURCE = OPTICS + PANEL_FINISH + MAIN
 }

@@ -16,7 +16,7 @@ internal class XhsBottomGradient {
     private val hostPosition = IntArray(2)
     private val parentPosition = IntArray(2)
     fun update(host: View, enabled: Boolean) {
-        if (!enabled) { clear(); return }
+        if (!enabled || (host as? GlassHostLayout)?.config?.bottomGradientBlurEnabled == true) { clear(); return }
         val parent = host.parent as? FrameLayout ?: return
         if (layer?.parent !== parent) {
             clear()

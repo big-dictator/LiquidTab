@@ -57,18 +57,19 @@ internal object WeChatFriendProfile {
     private val paddingOwners = WeakHashMap<View, ProfilePadding>()
     private val identityOwners = WeakHashMap<View, WeakReference<Chrome.IdentityLabel>>()
     private val pendingEntries = WeakHashMap<Activity, Unit>()
+    private val detailBinders = HashMap<Class<out Activity>, (Activity, Boolean) -> Unit>()
     private val interactionHooks = HashSet<Method>()
     private val observedStatus = WeakHashMap<View, Unit>()
     private val statusCovers = WeakHashMap<ViewGroup, WeakHashMap<View, WeakReference<View>>>()
 
     fun install(loader: ClassLoader) {
-        val screen = Class.forName("com.tencent.mm.plugin.profile.ui.ContactInfoUI", false, loader)
+        val screen = WeChatUiHooks.findClass("com.tencent.mm.plugin.profile.ui.ContactInfoUI", loader)
             .asSubclass(Activity::class.java)
-        val profile = Class.forName("com.tencent.mm.plugin.profile.ui.NormalProfileHeaderPreference", false, loader)
+        val profile = WeChatUiHooks.findClass("com.tencent.mm.plugin.profile.ui.NormalProfileHeaderPreference", loader)
         val getList = screen.getMethod("getListView")
         val getColor = screen.getMethod("getActionbarColor")
         val readName = runCatching {
-            Class.forName(PROFILE_TEXT, false, loader).asSubclass(View::class.java).declaredMethods.singleOrNull {
+            WeChatUiHooks.findClass(PROFILE_TEXT, loader).asSubclass(View::class.java).declaredMethods.singleOrNull {
                 Modifier.isPublic(it.modifiers) && !Modifier.isStatic(it.modifiers) && !it.isBridge &&
                     it.parameterCount == 0 && it.returnType == CharSequence::class.java && it.name != "getHint"
             }
@@ -76,7 +77,7 @@ internal object WeChatFriendProfile {
         check(ListView::class.java.isAssignableFrom(getList.returnType) && getColor.returnType == Int::class.javaPrimitiveType)
         installStatusCover(loader)
         installIdentityRebind(profile)
-        XposedBridge.hookMethod(
+        WeChatUiHooks.hookMethod(
             View::class.java.getMethod("setPadding", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType, Int::class.javaPrimitiveType),
             object : XC_MethodHook() {
@@ -89,12 +90,17 @@ internal object WeChatFriendProfile {
     }
 
     fun installGroup(loader: ClassLoader) {
-        val screen = Class.forName("com.tencent.mm.chatroom.ui.ChatroomInfoUI", false, loader)
+        val screen = WeChatUiHooks.findClass("com.tencent.mm.chatroom.ui.ChatroomInfoUI", loader)
             .asSubclass(Activity::class.java)
-        val members = Class.forName("com.tencent.mm.pluginsdk.ui.applet.ContactListExpandPreference", false, loader)
+        val members = WeChatUiHooks.findClass("com.tencent.mm.pluginsdk.ui.applet.ContactListExpandPreference", loader)
         val getList = screen.getMethod("getListView")
         check(ListView::class.java.isAssignableFrom(getList.returnType))
         observeDetails(screen, getList, members, getColor = null, readName = null)
+    }
+
+    fun bindExisting(activity: Activity) {
+        // A late configuration must never rewind an already scrolled profile.
+        detailBinders[activity.javaClass]?.invoke(activity, false)
     }
 
     private fun observeDetails(
@@ -115,20 +121,23 @@ internal object WeChatFriendProfile {
                 }
             })
         }
+        fun observe(activity: Activity, freshEntry: Boolean) {
+            if (activity.javaClass !== screen || activity.isFinishing || activity.isDestroyed) return
+            val list = getList.invoke(activity) as? ListView ?: return
+            if (list.id != android.R.id.list || observed.containsKey(list)) return
+            val body = generateSequence(list.parent as? ViewGroup) { it.parent as? ViewGroup }
+                .take(8).firstOrNull { it.javaClass.name == bodyType } ?: return
+            val binding = Binding(activity, list, body, firstRowType, getColor, readName)
+            observed[list] = Unit
+            if (freshEntry) pendingEntries[activity] = Unit
+            list.addOnAttachStateChangeListener(binding)
+            if (list.isAttachedToWindow) binding.onViewAttachedToWindow(list)
+        }
+        detailBinders[screen] = ::observe
         val create = screen.getDeclaredMethod("onCreate", Bundle::class.java)
-        XposedBridge.hookMethod(create, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(create, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                val activity = param.thisObject as Activity
-                if (activity.javaClass !== screen || activity.isFinishing || param.hasThrowable()) return
-                val list = getList.invoke(activity) as? ListView ?: return
-                if (list.id != android.R.id.list) return
-                val body = generateSequence(list.parent as? ViewGroup) { it.parent as? ViewGroup }
-                    .take(8).firstOrNull { it.javaClass.name == bodyType } ?: return
-                if (observed.put(list, Unit) != null) return
-                if (param.args[0] == null) pendingEntries[activity] = Unit
-                val binding = Binding(activity, list, body, firstRowType, getColor, readName)
-                list.addOnAttachStateChangeListener(binding)
-                if (list.isAttachedToWindow) binding.onViewAttachedToWindow(list)
+                if (!param.hasThrowable()) observe(param.thisObject as Activity, param.args[0] == null)
             }
         })
     }
@@ -143,7 +152,7 @@ internal object WeChatFriendProfile {
                 runCatching { preference.getDeclaredMethod(method.name, View::class.java).returnType == Void.TYPE }
                     .getOrDefault(false)
         } ?: return
-        XposedBridge.hookMethod(bind, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(bind, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (param.hasThrowable()) return
                 val label = identityOwners[param.args[0]]?.get() ?: return
@@ -154,9 +163,9 @@ internal object WeChatFriendProfile {
     }
 
     private fun installStatusCover(loader: ClassLoader) {
-        val type = runCatching { Class.forName(STATUS_COVER, false, loader).asSubclass(ViewGroup::class.java) }
+        val type = runCatching { WeChatUiHooks.findClass(STATUS_COVER, loader).asSubclass(ViewGroup::class.java) }
             .getOrNull() ?: return
-        XposedBridge.hookAllConstructors(type, object : XC_MethodHook() {
+        WeChatUiHooks.hookAllConstructors(type, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val cover = param.thisObject as View
                 if (observedStatus.put(cover, Unit) != null) return

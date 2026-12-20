@@ -19,14 +19,41 @@ internal object ChatGptDockMasks {
     fun install(kind: Kind, draw: String) {
         XposedBridge.hookMethod(b.method(draw), object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                val owners = byMask[param.thisObject] ?: return
+                val node = param.thisObject
+                if (kind == Kind.SCAFFOLD && byMask[node] == null) {
+                    val factory = b.read("scaffoldGradient.factory", node) ?: return
+                    val suppress = runCatching {
+                        when {
+                            b.optionalType("insetFade.builder")?.isInstance(factory) == true ->
+                                ChatGptComposeBackground.ownsDockFade(node, "insetFade")
+                            b.type("scaffoldGradient.builder").isInstance(factory) ->
+                                ChatGptComposeBackground.ownsDockFade(node, "scaffoldFade")
+                            b.optionalType("tabFade.builder")?.isInstance(factory) == true ->
+                                ChatGptBottomBar.ownsFade(node)
+                            else -> false
+                        }
+                    }.getOrDefault(false)
+                    if (suppress) {
+                        b.call("scope.content", param.args[0])
+                        param.result = null
+                    }
+                    return
+                }
+                val owners = byMask[node] ?: return
                 if (kindOf(param.thisObject) != kind) return
-                if (owners.keys.none(ChatGptComposeBackground::isGlassActive)) return
+                if (owners.keys.none(ChatGptComposeBackground::ownsDock)) return
                 b.call("scope.content", param.args[0])
                 param.result = null
             }
         })
         installed.add(kind)
+    }
+
+    fun isDockBrush(node: Any): Boolean {
+        if (Kind.SCAFFOLD !in installed || !b.method("scaffoldGradient.draw").declaringClass.isInstance(node)) return false
+        val factory = b.read("scaffoldGradient.factory", node)
+        return b.optionalType("insetFade.builder")?.isInstance(factory) == true ||
+            b.type("scaffoldGradient.builder").isInstance(factory)
     }
 
     fun kindOf(node: Any): Kind? {

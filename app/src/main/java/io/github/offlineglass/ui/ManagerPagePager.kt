@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -93,7 +94,11 @@ internal fun ManagerPagerTopBar(
                         translationX = (index - pagerState.currentPage - pagerState.currentPageOffsetFraction) *
                             size.width * direction
                     }
-                    .then(if (index == activePage) Modifier else Modifier.semantics { hideFromAccessibility() }),
+                    .then(if (index == activePage) Modifier else Modifier.semantics { hideFromAccessibility() }
+                        .layout { measurable, constraints ->
+                            val header = measurable.measure(constraints)
+                            layout(header.width, constraints.minHeight) { header.place(0, 0) }
+                        }),
             ) {
                 content(page)
             }

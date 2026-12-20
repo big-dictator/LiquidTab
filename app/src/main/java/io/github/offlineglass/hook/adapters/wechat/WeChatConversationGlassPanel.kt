@@ -39,6 +39,7 @@ internal class WeChatConversationGlassPanel(
     private val darkHighlightColor: Int? = null,
     refractionDepth: Float = 1f,
     shadowOpacity: Float = 1f,
+    private val fixedBlurDp: Float? = null,
 ) : FrameLayout(context), AdapterOwnedOverlay {
     private var config = initial
     private var tintFraction = if (fadesSurfaceTint) 0f else 1f
@@ -86,7 +87,8 @@ internal class WeChatConversationGlassPanel(
             nativeSurfaceColor ?: defaultColor
 
         override fun normalizeConfig(config: GlassConfig): GlassConfig {
-            val styled = material.apply(this@WeChatConversationGlassPanel.config)
+            val base = material.apply(this@WeChatConversationGlassPanel.config)
+            val styled = if (fixedBlurDp != null) base.copy(blurRadius = fixedBlurDp) else base
             return if (fadesSurfaceTint && styled.solidBarEnabled) styled.copy(solidBarEnabled = false) else styled
         }
         override fun liveBackdropTransform(parent: View, host: View, out: Matrix): Boolean {
@@ -113,6 +115,7 @@ internal class WeChatConversationGlassPanel(
     }
     private val glass = GlassHostLayout(context, material.apply(config), 1, navigationSource = null,
         sliderEnabled = false, adapterOverride = adapter, managesWindowNavigationInsets = false).apply {
+        fixedPanelBlurDp = fixedBlurDp
         isClickable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (refractionDepth != 1f) setPanelContour(null, null, refractionDepth)
@@ -210,16 +213,16 @@ internal class WeChatConversationGlassPanel(
 
     private var composerShape: WeChatComposerShape? = null
     val composerSeparation get() = composerShape?.separation ?: 0f
-    fun updateComposerShape(enabled: Boolean, join: Boolean, radius: Float, smoothing: Float,
+    fun updateComposerShape(enabled: Boolean, join: Boolean, radius: Float, continuousInput: Boolean = false,
                             hold: Boolean = false, opening: Float = -1f) {
-        if (!enabled) {
+        if (!enabled && !continuousInput) {
             composerShape?.stop()
             composerShape = null
             glass.setAccessoryShape(null)
             return
         }
         val shape = composerShape ?: WeChatComposerShape(glass).also { composerShape = it }
-        shape.update(bounds.width(), bounds.height(), radius, smoothing, join, hold, opening)
+        shape.update(bounds.width(), bounds.height(), radius, enabled, join, hold, opening)
     }
 
     override fun onDetachedFromWindow() {

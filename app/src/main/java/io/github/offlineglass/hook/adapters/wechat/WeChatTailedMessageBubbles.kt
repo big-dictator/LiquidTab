@@ -5,7 +5,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
@@ -16,50 +15,88 @@ internal object WeChatTailedMessageBubbles {
     private const val AVATAR = "com.tencent.mm.ui.chatting.view.ChattingAvatarImageView"
     private val recyclers = WeakHashMap<ViewGroup, Unit>()
     private val rows = WeakHashMap<View, Row>()
+    private var radius: Float? = null
+    private var listGetter: java.lang.reflect.Method? = null
+    private var liveRecyclerType: Class<*>? = null
+    private var rowsHooked = false
+
+    private fun recyclerOf(list: View): ViewGroup? {
+        if (list !is ViewGroup || !WeChatChatInsets.hasType(list, MESSAGE_LIST)) return null
+        val getter = listGetter?.takeIf { it.declaringClass.isInstance(list) }
+            ?: list.javaClass.getMethod("getListView").also { listGetter = it }
+        val recycler = getter.invoke(list) as? ViewGroup ?: return null
+        return recycler.takeIf { WeChatChatInsets.hasType(it, RECYCLER) }
+    }
+
+    fun bindExisting(list: View) {
+        val recycler = recyclerOf(list) ?: return
+        observe(recycler)
+    }
 
     fun install(loader: ClassLoader, radiusDp: Float) {
-        val listType = Class.forName(MESSAGE_LIST, false, loader).asSubclass(ViewGroup::class.java)
-        val recyclerType = Class.forName(RECYCLER, false, loader).asSubclass(ViewGroup::class.java)
-        val getList = listType.getMethod("getListView")
+        radius = radiusDp
+        val recyclerType = WeChatUiHooks.findClass(RECYCLER, loader).asSubclass(ViewGroup::class.java)
         val added = ViewGroup::class.java.getDeclaredMethod("dispatchViewAdded", View::class.java)
         val removed = ViewGroup::class.java.getDeclaredMethod("dispatchViewRemoved", View::class.java)
-        val attachment = object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {
-                val recycler = v as ViewGroup
-                val owner = generateSequence(recycler.parent as? View) { it.parent as? View }
-                    .take(8).firstOrNull(listType::isInstance) ?: return
-                if (getList.invoke(owner) !== recycler) return
-                recyclers[recycler] = Unit
-                for (index in 0 until recycler.childCount) observeRow(recycler.getChildAt(index), radiusDp)
-            }
-
-            override fun onViewDetachedFromWindow(v: View) {
-                val recycler = v as ViewGroup
-                if (recyclers.remove(recycler) == null) return
-                for (index in 0 until recycler.childCount) releaseRow(recycler.getChildAt(index))
-            }
-        }
-        XposedBridge.hookAllConstructors(recyclerType, object : XC_MethodHook() {
+        WeChatUiHooks.hookAllConstructors(recyclerType, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                val recycler = param.thisObject as ViewGroup
-                recycler.removeOnAttachStateChangeListener(attachment)
-                recycler.addOnAttachStateChangeListener(attachment)
+                observe(param.thisObject as ViewGroup)
             }
         })
-        XposedBridge.hookMethod(added, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(added, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                if (recyclerType.isInstance(param.thisObject) && recyclers.containsKey(param.thisObject)) {
+                if (owns(param.thisObject, recyclerType)) {
                     observeRow(param.args[0] as View, radiusDp)
                 }
             }
         })
-        XposedBridge.hookMethod(removed, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(removed, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                if (recyclerType.isInstance(param.thisObject) && recyclers.containsKey(param.thisObject)) {
+                if (owns(param.thisObject, recyclerType)) {
                     releaseRow(param.args[0] as View)
                 }
             }
         })
+        rowsHooked = true
+    }
+
+    private fun owns(view: Any?, type: Class<*>): Boolean = view is ViewGroup &&
+        (type.isInstance(view) || view.javaClass === liveRecyclerType) && recyclers.containsKey(view)
+
+    private fun observe(recycler: ViewGroup) {
+        if (recyclers.containsKey(recycler)) return
+        recycler.removeOnAttachStateChangeListener(attachment)
+        recycler.addOnAttachStateChangeListener(attachment)
+        if (recycler.isAttachedToWindow) attachment.onViewAttachedToWindow(recycler)
+    }
+
+    private val attachment = object : View.OnAttachStateChangeListener, View.OnLayoutChangeListener {
+        override fun onViewAttachedToWindow(v: View) {
+            val recycler = v as ViewGroup
+            val owner = generateSequence(recycler.parent as? View) { it.parent as? View }
+                .take(8).firstOrNull { WeChatChatInsets.hasType(it, MESSAGE_LIST) } ?: return
+            if (runCatching { recyclerOf(owner) }.getOrNull() !== recycler) return
+            liveRecyclerType = recycler.javaClass
+            recyclers[recycler] = Unit
+            if (!rowsHooked) recycler.addOnLayoutChangeListener(this)
+            bindRows(recycler)
+        }
+
+        override fun onViewDetachedFromWindow(v: View) {
+            val recycler = v as ViewGroup
+            if (recyclers.remove(recycler) == null) return
+            recycler.removeOnLayoutChangeListener(this)
+            for (index in 0 until recycler.childCount) releaseRow(recycler.getChildAt(index))
+        }
+
+        override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+            bindRows(v as ViewGroup)
+        }
+
+        private fun bindRows(recycler: ViewGroup) {
+            val radiusDp = radius ?: return
+            for (index in 0 until recycler.childCount) observeRow(recycler.getChildAt(index), radiusDp)
+        }
     }
 
     private fun observeRow(view: View, radiusDp: Float) {

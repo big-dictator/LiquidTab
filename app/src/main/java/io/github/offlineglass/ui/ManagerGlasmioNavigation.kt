@@ -1,5 +1,6 @@
 package io.github.offlineglass.ui
 
+import io.github.offlineglass.config.GlasmioFace
 import androidx.compose.foundation.layout.*
 import io.github.neoruaa.glasmio.icons.SfIcon
 import androidx.compose.material3.Text
@@ -65,11 +66,14 @@ private data class PageItem(val page: ManagerPage) : GlasmioCustomItem {
 @Composable
 internal fun ManagerGlasmioNavigation(
     selected: ManagerPage, select: (ManagerPage) -> Unit, accent: Color, inactive: Color,
-    scene: Backdrop, surface: Color?, dark: Boolean, width: Dp, height: Dp, gap: Dp,
-    iconOnly: Boolean, transparency: Float,
+    scene: Backdrop, surface: Color?, dark: Boolean, height: Dp, gap: Dp,
+    iconOnly: Boolean, face: GlasmioFace,
 ) {
-    SideEffect { XhsGlassFace.commit(transparency) }
-    val source = remember(scene, XhsGlassFace.transparency) { object : Backdrop by scene {} }
+    DisposableEffect(Unit) {
+        onDispose { XhsGlassFace.commit(null) }
+    }
+    SideEffect { XhsGlassFace.commit(face) }
+    val source = remember(scene, XhsGlassFace.face) { object : Backdrop by scene {} }
     val entries = remember { ManagerPage.available.map { GlasmioTabItem(PageItem(it), it.title, it.glassSymbol(false)) } }
     val expanded = remember { mutableFloatStateOf(0f) }
     val palette = surface?.let { NavigationColors(it.toArgb(), accent.toArgb()) }
@@ -81,7 +85,8 @@ internal fun ManagerGlasmioNavigation(
                     XhsNavigationBar(items = entries, selectedKey = PageItem(selected),
                         onSelected = { select(it.page) }, onReselect = { select(it.page) }, onExpand = {},
                         compactProgress = expanded, compactSize = height, backdrop = source,
-                        modifier = Modifier.padding(bottom = gap).width(width))
+                        trailingPress = LocalManagerEdgePress.current,
+                        modifier = Modifier.padding(bottom = gap).fillMaxWidth())
                 }
             }
         }

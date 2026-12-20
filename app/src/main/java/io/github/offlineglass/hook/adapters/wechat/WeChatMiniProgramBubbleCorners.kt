@@ -9,7 +9,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import java.util.WeakHashMap
 
 /** Bind the native share badge and round the bubble body around its original artwork. */
@@ -21,7 +20,7 @@ internal object WeChatMiniProgramBubbleCorners {
     private val observedBadges = WeakHashMap<ImageView, Unit>()
 
     fun install(radiusDp: Float, inMessageList: (View) -> Boolean) {
-        XposedBridge.hookAllConstructors(ImageView::class.java, object : XC_MethodHook() {
+        WeChatUiHooks.hookAllConstructors(ImageView::class.java, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val attrs = param.args.getOrNull(1) as? AttributeSet ?: return
                 val source = attrs.getAttributeResourceValue(ANDROID_NS, "src", 0)

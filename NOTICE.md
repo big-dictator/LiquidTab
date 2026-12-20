@@ -70,8 +70,11 @@ external-command dependency.
 
 ## Glasmio
 
-LiquidTab uses [Glasmio 0.1.6](https://github.com/NEORUAA/Glasmio),
+The Xiaohongshu navigation option uses [Glasmio 0.1.6](https://github.com/NEORUAA/Glasmio),
 Copyright 2026 NEORUAA, under [Apache-2.0](licenses/Apache-2.0.txt).
-Thanks to 喵鲨 (NEORUAA) for Glasmio. LiquidTab modifies the bundled navigation material and exterior hairline shaders at build time. See [upstream third-party notices](https://github.com/NEORUAA/Glasmio/blob/6a9b62003084610da966e41abafc511a29021710/THIRD_PARTY_NOTICES.md)
+The Xiaomi desktop and its assistant widgets adapt Glasmio's regular glass
+geometry, refraction, diffusion and face response for the launcher's Impeller
+and Android RuntimeShader backdrops. They use the host contours and a compact
+sampling kernel in place of the Compose renderer's blur pyramid.
+See [upstream third-party notices](https://github.com/NEORUAA/Glasmio/blob/6a9b62003084610da966e41abafc511a29021710/THIRD_PARTY_NOTICES.md)
 for its dependencies and separate symbol asset terms. Demo fonts and wallpapers are not included.
-

@@ -207,7 +207,9 @@ internal object ChatGptComposerGlass {
                         val icons = slots.mapIndexed { index, slot ->
                             val slotBounds = bounds(slot)
                             entries.asSequence().filter { it !== slot && inside(it, slot) && label(it) in labels[index] }
-                                .map { ChatGptBottomBar.Icon(it.id, bounds(it)) }
+                                .map { ChatGptBottomBar.Icon(it.id, bounds(it),
+                                    (it.node.contentDescription?.toString()?.takeIf(String::isNotBlank)
+                                        ?: it.node.text?.toString().orEmpty()).trim()) }
                                 .filter { (_, icon) ->
                                     slotBounds.contains(icon) && icon.width() in (20f * density).toInt()..(28f * density).toInt() &&
                                         kotlin.math.abs(icon.height() - icon.width()) <= 2
@@ -374,7 +376,7 @@ internal object ChatGptComposerGlass {
             if (!disposed && wasEnabled && anchor.isAttachedToWindow) {
                 nextProbeAt = android.os.SystemClock.uptimeMillis() + probeDelay
                 probeDelay = (probeDelay * 2).coerceAtMost(2_000L)
-                candidateKey = ""
+                if (missingCandidates || backgrounds.any { !attached(it) }) candidateKey = ""
                 val activity = ChatGptWindows.activity(anchor.context)
                 update(findControls(anchor.rootView, popup) { owner, tabs ->
                     if (activity != null) ChatGptBottomBar.update(activity, owner, tabs)
@@ -409,7 +411,7 @@ internal object ChatGptComposerGlass {
                 old != bounds
             }.toSet()
             if (moved.isNotEmpty()) ChatGptComposeBackground.invalidate(moved)
-            val enabledPose = config.enabled && config.postureEffectsEnabled
+            val enabledPose = config.enabled && config.postureEffectsEnabled && !config.glassmioEnabled
             val revision = io.github.offlineglass.rendering.PostureGlass.revision(anchor, enabledPose)
             val motion = io.github.offlineglass.rendering.LiquidMotion.sample(anchor, config.liquidViscosity, enabledPose)
             if (revision != lastPose || motion.active || moving) ChatGptComposeBackground.invalidate(backgrounds)
@@ -454,7 +456,7 @@ internal object ChatGptComposerGlass {
             val bindings = linkedMapOf<Any, ChatGptSurface>()
             val localCandidates = candidates.filter { it.anchor === anchor }
             localCandidates.forEach { candidate ->
-                ChatGptComposeBackground.find(anchor, candidate.semanticsId, candidate.bounds, candidate.surface in setOf(ChatGptSurface.COMPOSER, ChatGptSurface.SEARCH, ChatGptSurface.POPUP),
+                ChatGptComposeBackground.find(anchor, candidate.semanticsId, candidate.bounds,
                     dock = candidate.surface == ChatGptSurface.COMPOSER || candidate.surface == ChatGptSurface.SEARCH)
                     .forEach { bindings[it] = candidate.surface }
             }
@@ -473,7 +475,7 @@ internal object ChatGptComposerGlass {
                 screen != null && material != null && material.draw(canvas, node, screen, shape)
             }
             boundRoles.forEach { (node, role) ->
-                if (bindings[node] != role) materials[role]?.suspendRendering()
+                if (bindings[node] != role && role !in bindings.values) materials[role]?.suspendRendering()
             }
             backgrounds = next
             boundRoles = bindings.toMap()

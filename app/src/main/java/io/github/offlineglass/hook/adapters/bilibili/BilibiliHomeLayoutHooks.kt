@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.bilibili
 
+import io.github.offlineglass.hook.glasmio.TopGradientView
 import io.github.offlineglass.hook.glasmio.GlasmioMenuMotion
 import android.app.Activity
 import android.content.Context
@@ -174,7 +175,7 @@ internal object BilibiliHomeLayoutHooks {
     private class Session(val activity: Activity, val content: FrameLayout, val page: ViewGroup) : ViewTreeObserver.OnPreDrawListener {
         private val overlay = Overlay(activity).apply { clipChildren = false; clipToPadding = false }
         private val topGradient = BilibiliHomeColorGradient(top = true)
-        private val topVeil = View(activity).apply {
+        private val topVeil = TopGradientView(activity).apply {
             background = topGradient
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -579,15 +580,22 @@ internal object BilibiliHomeLayoutHooks {
             val top = (systemTop - contentPosition[1]).coerceAtLeast(0)
             val dark = dark()
             topGradient.setDark(dark)
+            topVeil.updateBlur(config.topGradientBlurEnabled, page)
+            bottomVeil.visibility = if (config.bottomGradientBlurEnabled) View.INVISIBLE else View.VISIBLE
             bottomGradient.setDark(dark)
-            place(topVeil, 0, 0, content.width, top + h + (BILIBILI_HOME_TOP_FADE_DP * d).roundToInt())
+            val veilHeight = if (config.topGradientBlurEnabled)
+                io.github.offlineglass.hook.glasmio.statusStripHeight(content, contentPosition[1])
+            else top + h + (BILIBILI_HOME_TOP_FADE_DP * d).roundToInt()
+            place(topVeil, 0, 0, content.width, veilHeight)
             place(panels[0], channelLeft - gap - circle, top + (h - circle) / 2, circle, circle)
             panels[1].updateTopBarTabs(sizing)
             place(panels[1], channelLeft, top, channelWidth, h)
             place(panels[2], channelLeft + channelWidth + gap, top + (h - circle) / 2, circle, circle)
             val searchTop = if (config.bilibiliDetachedSearch) barTop else barTop - gap - h
-            val bottomVeilTop = (searchTop - h / 2 - gap).coerceAtLeast(0)
-            place(bottomVeil, 0, bottomVeilTop, content.width, (content.height - bottomVeilTop).coerceAtLeast(1))
+            if (!config.bottomGradientBlurEnabled) {
+                val bottomVeilTop = (searchTop - h / 2 - gap).coerceAtLeast(0)
+                place(bottomVeil, 0, bottomVeilTop, content.width, (content.height - bottomVeilTop).coerceAtLeast(1))
+            }
             val searchDockAction = when {
                 !config.feedScrollCollapse || config.bilibiliDetachedSearch -> null
                 config.detachedPublish -> BilibiliAdapter.PUBLISH_INDEX

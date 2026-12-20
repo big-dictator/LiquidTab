@@ -27,7 +27,8 @@ internal class QuoraPageBackdrop {
         buttons = topControls
         val config = navigation.config
         val candidate = web?.takeIf {
-            config.enabled && config.backdropCapture && !config.solidBarEnabled &&
+            config.enabled && ((config.backdropCapture && !config.solidBarEnabled) ||
+                config.topGradientBlurEnabled || config.bottomGradientBlurEnabled) &&
                 navigation.isShown && navigation.hasWindowFocus() && navigation.windowVisibility == View.VISIBLE &&
                 it.isAttachedToWindow && it.isShown && it.isHardwareAccelerated &&
                 it.width > 0 && it.height > 0 && it.layerType != View.LAYER_TYPE_SOFTWARE

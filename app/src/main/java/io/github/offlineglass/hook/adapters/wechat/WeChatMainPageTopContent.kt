@@ -6,7 +6,6 @@ import android.view.ViewGroup
 import android.widget.ListView
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
-import io.github.offlineglass.hook.compat.XposedHelpers
 import java.util.WeakHashMap
 
 /** Bind the main-page lists and maintain the contacts/discovery viewport padding. */
@@ -52,49 +51,52 @@ internal object WeChatMainPageTopContent {
         return viewport
     }
 
+    private class FragmentRole(val kind: Page, val view: java.lang.reflect.Method)
+    private val roles = LinkedHashMap<Class<*>, FragmentRole>()
+    private var fragments: ((android.app.Activity) -> List<*>)? = null
+    private val pendingAttach = WeakHashMap<View, Unit>()
+
     fun install(loader: ClassLoader) {
+        roles.clear()
+        fragments = null
         for ((name, kind) in listOf(
             "com.tencent.mm.ui.contact.address.BaseAddressUIFragment" to Page.CONTACTS,
             "com.tencent.mm.ui.FindMoreFriendsUI" to Page.DISCOVER,
             "com.tencent.mm.ui.MoreTabUI" to Page.PROFILE,
         )) {
-            val type = runCatching { XposedHelpers.findClass(name, loader) }.getOrNull() ?: continue
-            val accessor = type.getMethod("getView")
-            XposedBridge.hookMethod(accessor, object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    if (!type.isInstance(param.thisObject)) return
-                    val page = param.result as? ViewGroup ?: return
-                    if (!WeChatLauncherPages.owns(page) || pages.containsKey(page)) return
-                    val state = State(kind, page.paddingTop)
-                    pages[page] = state
-                    val listener = object : android.view.ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
-                        var observer: android.view.ViewTreeObserver? = null
-                        fun bind() {
-                            val next = page.viewTreeObserver
-                            if (observer === next) return
-                            observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
-                            observer = next
-                            next.addOnPreDrawListener(this)
-                        }
-                        override fun onPreDraw(): Boolean { update(page, state); return true }
-                        override fun onViewAttachedToWindow(view: View) = bind()
-                        override fun onViewDetachedFromWindow(view: View) {
-                            observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
-                            observer = null
-                            state.nextListDiscovery = 0L
-                            (state.list.get() as? ListView)?.let(WeChatPreferenceCards::restoreRowSpacing)
-                            if (state.page == Page.PROFILE) {
-                                (state.list.get() as? ListView)?.let(WeChatPreferenceCards::restoreProfileTop)
-                            }
-                            restoreContactsEnd(state)
-                        }
-                    }
-                    page.addOnAttachStateChangeListener(listener)
-                    listener.bind()
-                }
-            })
+            runCatching {
+                val type = WeChatUiHooks.findClass(name, loader)
+                val accessor = type.getMethod("getView")
+                check(View::class.java.isAssignableFrom(accessor.returnType))
+                roles[type] = FragmentRole(kind, accessor)
+            }.onFailure { XposedBridge.log("[LiquidTab][WeChat] missing $kind fragment view: $it") }
         }
-        XposedBridge.hookAllMethods(View::class.java, "setPadding", object : XC_MethodHook() {
+        // MainTabUI gives its own support FragmentManager to the native pager.
+        // Read its current snapshot only. No getItem(), fragment creation or tab selection.
+        runCatching {
+            val host = WeChatUiHooks.findClass("androidx.fragment.app.FragmentActivity", loader)
+            val manager = host.getMethod("getSupportFragmentManager")
+            val snapshot = manager.returnType.getMethod("getFragments")
+            check(List::class.java.isAssignableFrom(snapshot.returnType))
+            fragments = { activity ->
+                if (host.isInstance(activity)) snapshot.invoke(manager.invoke(activity)) as List<*> else emptyList<Any>()
+            }
+        }.onFailure { XposedBridge.log("[LiquidTab][WeChat] existing tab snapshot unavailable: $it") }
+
+        // All three roles can inherit the same accessor.
+        for (accessor in roles.values.map { it.view }.distinct()) {
+            runCatching {
+                WeChatUiHooks.hookMethod(accessor, object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val page = param.result as? ViewGroup ?: return
+                        if (pages.containsKey(page) || pendingAttach.containsKey(page)) return
+                        val role = roleOf(param.thisObject) ?: return
+                        observe(page, role.kind)
+                    }
+                })
+            }.onFailure { XposedBridge.log("[LiquidTab][WeChat] tab view observer unavailable: $it") }
+        }
+        WeChatUiHooks.hookAllMethods(View::class.java, "setPadding", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
                 val state = pages[param.thisObject] ?: return
@@ -102,6 +104,119 @@ internal object WeChatMainPageTopContent {
                 if (state.active) param.args[1] = 0
             }
         })
+    }
+
+    private fun roleOf(fragment: Any?): FragmentRole? =
+        roles.entries.singleOrNull { it.key.isInstance(fragment) }?.value
+
+    fun bindExisting(activity: android.app.Activity) {
+        val current = fragments?.invoke(activity) ?: return
+        for (i in 0 until minOf(24, current.size)) {
+            val fragment = current[i] ?: continue
+            val role = roleOf(fragment) ?: continue
+            runCatching {
+                val page = role.view.invoke(fragment) as? ViewGroup ?: return@runCatching
+                if (page.rootView === activity.window.peekDecorView()) observe(page, role.kind)
+            }.onFailure { XposedBridge.log("[LiquidTab][WeChat] existing ${role.kind} binding failed: $it") }
+        }
+    }
+
+    // MainTabUI creates contacts/discovery/profile in slots 1/2/3. Do not infer
+    // a role from child order: WxViewPager keeps off-screen siblings attached.
+    fun bindSelected(pager: ViewGroup) {
+        if (!WeChatLauncherPages.isMainPager(pager) || pager.width <= 0 || pager.childCount > 8) return
+        val kind = when (WeChatLauncherPages.settledItem(pager)) {
+            1 -> Page.CONTACTS
+            2 -> Page.DISCOVER
+            3 -> Page.PROFILE
+            else -> return
+        }
+        var visible: ViewGroup? = null
+        for (index in 0 until pager.childCount) {
+            val child = pager.getChildAt(index) as? ViewGroup ?: continue
+            if (!child.isShown || !WeChatLauncherPages.owns(child) || child.width != pager.width ||
+                child.left != pager.scrollX || child.translationX != 0f) continue
+            if (visible != null) return
+            visible = child
+        }
+        val page = visible ?: return
+        val existing = pages[page]
+        if (existing != null && existing.page != kind) return
+        val list = existing?.list?.get()?.takeIf { it.isAttachedToWindow && descendant(it, page) }
+            ?: uniqueList(page, kind) ?: return
+        if (kind == Page.CONTACTS) WeChatUiStartup.recoverOwner(list.javaClass, list.context.classLoader)
+        if (kind != Page.CONTACTS && (list !is ListView ||
+            !WeChatPreferenceCards.matchesPage(list, kind == Page.PROFILE))) return
+        if (existing == null) observe(page, kind)
+    }
+
+    private fun uniqueList(page: ViewGroup, kind: Page): View? {
+        val queue = ArrayDeque<Pair<View, Int>>()
+        queue += page to 0
+        var match: View? = null
+        var remaining = 128
+        while (queue.isNotEmpty()) {
+            val (view, depth) = queue.removeFirst()
+            remaining--
+            val matches = if (kind == Page.CONTACTS) view.javaClass.name == "com.tencent.mm.view.recyclerview.WxRecyclerView"
+                else view is ListView && view.id == android.R.id.list
+            if (matches) {
+                if (match != null) return null
+                match = view
+                continue
+            }
+            if (view !is ViewGroup || view is android.widget.AbsListView || depth >= 9 ||
+                view.javaClass.name.contains("RecyclerView")) continue
+            if (view.childCount > remaining - queue.size) return null
+            for (i in 0 until view.childCount) queue += view.getChildAt(i) to depth + 1
+        }
+        return match
+    }
+
+    private fun observe(page: ViewGroup, kind: Page) {
+        if (pages.containsKey(page)) return
+        if (!page.isAttachedToWindow) {
+            // Fragment.getView can run before the pager has inserted the native root.
+            if (pendingAttach.put(page, Unit) != null) return
+            page.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) {
+                    view.removeOnAttachStateChangeListener(this)
+                    pendingAttach.remove(view)
+                    if (WeChatLauncherPages.owns(view)) observe(page, kind)
+                }
+                override fun onViewDetachedFromWindow(view: View) = Unit
+            })
+            return
+        }
+        if (!WeChatLauncherPages.owns(page)) return
+        val state = State(kind, page.paddingTop)
+        pages[page] = state
+        val listener = object : android.view.ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
+            var observer: android.view.ViewTreeObserver? = null
+            fun bind() {
+                val next = page.viewTreeObserver
+                if (observer === next) return
+                observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
+                observer = next
+                next.addOnPreDrawListener(this)
+            }
+            override fun onPreDraw(): Boolean { update(page, state); return true }
+            override fun onViewAttachedToWindow(view: View) = bind()
+            override fun onViewDetachedFromWindow(view: View) {
+                observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
+                observer = null
+                state.nextListDiscovery = 0L
+                (state.list.get() as? ListView)?.let(WeChatPreferenceCards::restoreRowSpacing)
+                if (state.page == Page.PROFILE) {
+                    (state.list.get() as? ListView)?.let(WeChatPreferenceCards::restoreProfileTop)
+                }
+                restoreContactsEnd(state)
+            }
+        }
+        page.addOnAttachStateChangeListener(listener)
+        listener.bind()
+        if (kind == Page.CONTACTS) WeChatContactsLayoutRepair.bind(page)
+        page.postInvalidateOnAnimation()
     }
 
     private fun update(page: ViewGroup, state: State) {
@@ -114,19 +229,7 @@ internal object WeChatMainPageTopContent {
             val now = SystemClock.uptimeMillis()
             if (now < state.nextListDiscovery) return
             state.nextListDiscovery = now + 300L
-            val candidates = ArrayList<View>()
-            val queue = ArrayDeque<Pair<View, Int>>()
-            queue += page to 0
-            var visited = 0
-            while (queue.isNotEmpty() && visited++ < 128) {
-                val (view, depth) = queue.removeFirst()
-                val matches = if (state.contacts) view.javaClass.name == "com.tencent.mm.view.recyclerview.WxRecyclerView"
-                    else view is android.widget.ListView && view.id == android.R.id.list
-                if (matches) { candidates += view; continue }
-                if (view is android.widget.AbsListView) continue
-                if (view is ViewGroup && depth < 9) for (i in 0 until view.childCount) queue += view.getChildAt(i) to depth + 1
-            }
-            list = candidates.singleOrNull() ?: return
+            list = uniqueList(page, state.page) ?: return
             state.list = java.lang.ref.WeakReference(list)
             state.nextListDiscovery = 0L
             if (list is ListView) WeChatPreferenceCards.bind(list, profile = state.page == Page.PROFILE)

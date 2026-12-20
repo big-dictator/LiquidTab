@@ -125,10 +125,15 @@ internal class WeChatNavigationState : AppNavigationState {
         )
     }
 
+    override fun syncVisibilityCompanion(host: View, selectedIndex: Int): Boolean {
+        if (host is io.github.offlineglass.hook.GlassHostLayout) foldController.syncHost(host)
+        return false // Keep the shared optical surfaces in sync as well.
+    }
+
     override fun onHostFocusLost() {
         foldController.restoreAllWeChatFoldBarTranslations()
         foldController.weChatFoldBarTarget = null
-        foldController.hideWeChatFoldTouchProxy()
+        foldController.weChatFoldBarTouchProxy?.hideWithHost()
     }
 
     override fun onHostWindowFocusChanged(hasFocus: Boolean) {

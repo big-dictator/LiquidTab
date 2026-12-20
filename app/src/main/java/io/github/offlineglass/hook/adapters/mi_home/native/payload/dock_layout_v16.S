@@ -241,8 +241,6 @@ layout_build_hook:
  ldr d1,[x9,:lo12:layout_parent_width]
  fcmp d1,#0.0
  b.le .Lbuild_done
- adrp x9,layout_inset
- ldr d0,[x9,:lo12:layout_inset]
  ldur x10,[x29,#-40]
  ldur w10,[x10,#15]
  add x10,x10,x28,lsl #32
@@ -276,9 +274,22 @@ layout_build_hook:
  adrp x16,layout_unlock_ready
  add x16,x16,:lo12:layout_unlock_ready
  ldar x16,[x16]
+ // Before the first viewport report, there is no physical unlock anchor.
+ adrp x9,layout_indicator_ready
+ ldr x9,[x9,:lo12:layout_indicator_ready]
+ and x16,x16,x9
  add x14,x12,#80
  add x9,x14,#80
  cmp x16,#0
+ csel x14,x14,x9,eq
+ // The usual path shares a boxed zero for both vertical insets. Only a
+ // retained parent with different top/bottom needs one additional double.
+ adrp x9,layout_stack_top
+ ldr d1,[x9,:lo12:layout_stack_top]
+ adrp x9,layout_stack_bottom
+ ldr d0,[x9,:lo12:layout_stack_bottom]
+ fcmp d1,d0
+ add x9,x14,#16
  csel x14,x14,x9,eq
  cmp x14,x13
  b.hs .Lbuild_done
@@ -294,12 +305,23 @@ layout_build_hook:
  stp x13,x13,[x12,#32]
  stp x13,x13,[x12,#48]
  stp x13,x13,[x12,#64]
- // Boxed doubles: inset and zero, followed by the real Positioned parent-data widget.
+ // Boxed horizontal and top insets, followed by Positioned. The optional
+ // bottom box is last, after any unlock objects, inside the reservation.
  ldr x13,.Ldouble_tag
  str x13,[x12]
- str d0,[x12,#8]
+ adrp x9,layout_inset
+ ldr x9,[x9,:lo12:layout_inset]
+ str x9,[x12,#8]
  str x13,[x12,#16]
- str xzr,[x12,#24]
+ str d1,[x12,#24]
+ fcmp d1,d0
+ add x9,x12,#17
+ b.eq .Lstack_bottom_ready
+ ldr x9,[x26,#96]
+ stur x13,[x9,#-16]
+ stur d0,[x9,#-8]
+ sub x9,x9,#15
+.Lstack_bottom_ready:
 #ifdef LIQUIDTAB_LSP_INPROCESS
  adrp x13,layout_native_contract
  add x13,x13,:lo12:layout_native_contract
@@ -325,7 +347,7 @@ layout_build_hook:
  stur w14,[x13,#27]
  add x14,x12,#17
  stur w14,[x13,#23]
- stur w14,[x13,#31]
+ stur w9,[x13,#31]
  stur w13,[x10,#15]
  // Keep Positioned as the direct Stack child. Only its glass child joins the
  // original native UnlockAnimWidget lifecycle; icons retain their own wrappers.
@@ -518,10 +540,15 @@ layout_delegate_hook:
  str q3,[sp,#48]
  mrs x9,nzcv
  str x9,[sp,#64]
+#ifdef LIQUIDTAB_LSP_INPROCESS
+ // Resolved cellLayout spilled this same receiver before the height read.
+ ldur x10,[x29,#-8]
+#else
  adrp x9,layout_delegate_receiver
  ldr x9,[x9,:lo12:layout_delegate_receiver]
  cmp x9,#2
  csel x10,x2,x5,eq
+#endif
  str x10,[sp,#72]
  ldur d0,[x10,#43]
  adrp x9,layout_delegate_trace
@@ -544,17 +571,16 @@ layout_delegate_hook:
  mov x10,#1
  str x10,[x9,#8]
  str d3,[x9,#16]
- adrp x9,layout_parent_width
- ldr d2,[x9,:lo12:layout_parent_width]
+ adrp x9,layout_cell_widths
+ add x9,x9,:lo12:layout_cell_widths
+ ldr d2,[x9]
  fcmp d3,d2
  b.lt .Ldelegate_done
- adrp x9,layout_data
- add x9,x9,:lo12:layout_data
- ldr d2,[x9,#48]
+ ldr d2,[x9,#8]
  fcmp d3,d2
  b.gt .Ldelegate_done
- adrp x9,layout_parent_height
- ldr d1,[x9,:lo12:layout_parent_height]
+ adrp x9,layout_cell_center
+ ldr d1,[x9,:lo12:layout_cell_center]
  adrp x9,layout_delegate_trace
  add x9,x9,:lo12:layout_delegate_trace
  mov x10,#2
@@ -563,9 +589,9 @@ layout_delegate_hook:
  ldr x10,[x10,:lo12:layout_delegate_height_spill]
  ldr d2,[x29,x10]
  str d2,[x9,#24]
+ fmov d3,#0.5
+ fmul d2,d2,d3
  fsub d1,d1,d2
- fmov d2,#2.0
- fdiv d1,d1,d2
  fsub d2,d1,d0
  adrp x9,layout_shift
  str d2,[x9,:lo12:layout_shift]
@@ -713,10 +739,11 @@ DOCK_HORIZONTAL_HOOK layout_x_full_hook,layout_x_full_resume,64
 DOCK_HORIZONTAL_HOOK layout_x_packed_hook,layout_x_packed_resume,48
 
 .text
-.global layout_outer_hook
-.hidden layout_outer_hook
-.type layout_outer_hook,%function
-layout_outer_hook:
+.macro dock_margin_input hook,helper,resume,replace_result
+.global \hook
+.hidden \hook
+.type \hook,%function
+\hook:
  sub sp,sp,#800
  stp x0,x1,[sp,#0]
  stp x2,x3,[sp,#16]
@@ -752,8 +779,10 @@ layout_outer_hook:
  stp q26,q27,[sp,#672]
  stp q28,q29,[sp,#704]
  stp q30,q31,[sp,#736]
- bl layout_outer_margin
+ bl \helper
+ .if \replace_result
  str d0,[sp,#256]
+ .endif
  ldp q0,q1,[sp,#256]
  ldp q2,q3,[sp,#288]
  ldp q4,q5,[sp,#320]
@@ -789,10 +818,15 @@ layout_outer_hook:
  ldp x26,x27,[sp,#208]
  ldp x28,x29,[sp,#224]
  add sp,sp,#800
- adrp x17,layout_outer_resume
- ldr x17,[x17,:lo12:layout_outer_resume]
+ adrp x17,\resume
+ ldr x17,[x17,:lo12:\resume]
  br x17
-.size layout_outer_hook,.-layout_outer_hook
+.size \hook,.-\hook
+.endm
+dock_margin_input layout_outer_hook,layout_outer_margin,layout_outer_resume,1
+#ifdef LIQUIDTAB_LSP_INPROCESS
+dock_margin_input layout_sample_hook,layout_sample_margin,layout_sample_resume,0
+#endif
 
 .include "dock_refresh_asm.generated.inc"
 .text

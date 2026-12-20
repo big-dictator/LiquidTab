@@ -55,7 +55,7 @@ jobs=[
 generation_files={p for p in I.rglob('*')if p.is_file()and p.suffix in {'.h','.cpp','.c','.json','.py'}}
 generation_files|={p for folder in [P,N]for p in folder.iterdir()if p.is_file()and p.suffix in {'.h','.inc'}}
 generation_files|={p for _,source,assembly in jobs for p in [source,assembly]if p is not None}
-generation_files|={N/'compile_desktop_shader.py',P/'kyant_folder_scene.frag'}
+generation_files|={N/'compile_desktop_shader.py',N/'DesktopGlasmioOptics.kt',P/'kyant_folder_scene.frag'}
 generation=hashlib.sha256(b''.join(p.relative_to(N).as_posix().encode()+b'\0'+p.read_bytes()for p in sorted(generation_files))).hexdigest()[:16]
 (out/'runtime_generation.generated.h').write_text('#define HOME_RUNTIME_GENERATION "'+generation+'"\n')
 

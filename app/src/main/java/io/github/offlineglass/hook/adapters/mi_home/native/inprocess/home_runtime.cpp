@@ -9,6 +9,7 @@
 #include <mutex>
 #include <vector>
 #include "home_config_protocol.h"
+#include "home_surface_policy.h"
 #include "dock_geometry_settings.h"
 static std::mutex lock;
 struct Part{const char*file;void*handle=nullptr;uint64_t(*set)(int)=nullptr;uint64_t(*status)()=nullptr;int mode=0;bool available=false;std::string rejection;};
@@ -93,18 +94,27 @@ struct LauncherImage {
   return resolver(files.elf,files.metadata,[&](const auto& source,uint64_t pc,size_t size){return verify(source,pc,size);});
  }
 };
-extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_resolve_semantics_site(){
- static const auto site=[]{
-  uintptr_t semantics=0;
+struct LauncherPlatformSites {uintptr_t semantics=0;HomeCaptureSites capture{};};
+// Share the one metadata decode between early PassBlur registration and
+// the semantics consumer. Never retain an APK buffer or a window pointer.
+static const LauncherPlatformSites& launcher_platform_sites(){
+ static const auto sites=[]{
+  LauncherPlatformSites out{};
   LauncherImage image{"libapp_launcher.so"};
   image.discover([&](const auto& elf,const auto& metadata,const auto& compare){
    const auto offset=home_launcher_sites::resolve_semantics(elf,metadata,compare);
-   if(offset)semantics=image.base+offset;
-   return semantics!=0;
+   if(offset)out.semantics=image.base+offset;
+   if(home_launcher_sites::resolve_capture(elf,metadata,compare,out.capture)){
+    out.capture.add+=image.base;out.capture.enhance+=image.base;
+   }
+   return out.semantics||out.capture.add;
   });
-  return semantics;
+  return out;
  }();
- return site;
+ return sites;
+}
+extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_resolve_semantics_site(){
+ return launcher_platform_sites().semantics;
 }
 extern "C" __attribute__((visibility("default"))) bool mi_home_resolve_folder_sites(uintptr_t* out,size_t count){
  if(!out||count!=4)return false;
@@ -188,7 +198,8 @@ extern "C" __attribute__((visibility("default"))) bool mi_home_resolve_dock_refr
  static const auto resolved=[]{
   HomeDockRefreshSites sites{};
   LauncherImage{"libapp.so"}.discover([&](const auto& elf,const auto& metadata,const auto& compare){
-   return home_dock_refresh::resolve(elf,metadata,compare,sites);
+   return home_dock_refresh::resolve(elf,metadata,compare,sites)||
+          home_dock_refresh::resolve_direct(elf,metadata,compare,sites);
   });
   return sites;
  }();
@@ -229,6 +240,10 @@ extern "C" __attribute__((visibility("default"))) int mi_home_dock_height_contra
       memcmp(reinterpret_cast<void*>(images[0].first+dock_app_resolver.contract.sites[i]-4),&dock_app_resolver.contract.producers[i],4))
     return dock_app_resolver.reject("loaded Dock height code mismatch");
   auto&contract=dock_app_resolver.contract;
+  if(contract.mark_element_dirty&&memcmp(reinterpret_cast<void*>(images[0].first+contract.mark_element_dirty),
+        home_dock_app::dirty_entry,sizeof(home_dock_app::dirty_entry))){
+   contract.mark_element_dirty=0;contract.layer_state_cid=0;
+  }
   if(contract.indicator_anchor&&memcmp(reinterpret_cast<void*>(images[0].first+contract.indicator_anchor),
                                       contract.indicator_words,sizeof(contract.indicator_words))){
    contract.indicator_anchor=contract.indicator_builder=0;
@@ -265,14 +280,27 @@ static bool prepare_engine(){
   if(!engine_resolver.disable_optional(i,"loaded engine/file structure mismatch"))return reject(engine_resolver.error);
   binding={};
  }
+ const auto& canvas=engine_resolver.canvas_access;
+ uintptr_t getter=0;
+ memcpy(&getter,reinterpret_cast<const void*>(resolved_engine_base+canvas.slot),sizeof(getter));
+ if(getter!=resolved_engine_base+canvas.getter)return reject("loaded Canvas dispatcher slot mismatch");
  for(auto* geometry:{&engine_resolver.widget_ellipse,&engine_resolver.widget_rect})if(geometry->vtable){
   uintptr_t mesh=0;
   memcpy(&mesh,reinterpret_cast<const void*>(resolved_engine_base+geometry->slot),sizeof(mesh));
   if(mesh!=resolved_engine_base+geometry->method)*geometry={};
  }
+ const auto& layout=engine_resolver.filter_layout;
+ __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeRuntime",
+    "Verified Canvas=%u snapshot=%u+%u sampler=%u",canvas.canvas,
+    layout.snapshot_stack,layout.valid_offset,layout.sampler_stride);
  if(!engine_resolver.degraded.empty())
   __android_log_print(ANDROID_LOG_WARN,"LiquidTabHomeRuntime","Optional engine bindings unavailable: %s",engine_resolver.degraded.c_str());
  engine_bindings_ready=true;return true;
+}
+extern "C" __attribute__((visibility("default"))) bool mi_home_filter_layout(HomeFilterLayout* out,size_t size){
+ if(!engine_bindings_ready||!out||size!=sizeof(*out))return false;
+ *out=engine_resolver.filter_layout;
+ return true;
 }
 extern "C" __attribute__((visibility("default"))) int mi_home_wallpaper_layout_ready(){
  if(!engine_bindings_ready)return 0;
@@ -321,14 +349,14 @@ extern "C" __attribute__((visibility("default"))) int mi_home_native_contour(uin
  const uint64_t* slots=reinterpret_cast<const uint64_t*>(base+path.table);
  if(slots[0]!=base+path.destroy_geometry.address||slots[22]!=base+path.path_source.address)return 0;
  for(const auto* binding:{&path.polygon,&path.release_path,&path.init_path,
-                         &path.destroy_geometry,&path.contains,&path.path_source}){
+                         &path.destroy_geometry,&path.path_source}){
   if(binding->bytes.empty()||memcmp(reinterpret_cast<const void*>(base+binding->window),
                                    binding->bytes.data(),binding->bytes.size()))return 0;
  }
  offsets[0]=base+path.table;
  offsets[1]=base+path.polygon.address;offsets[2]=base+path.release_path.address;
  offsets[3]=base+path.init_path.address;offsets[4]=base+path.destroy_geometry.address;
- offsets[5]=base+path.contains.address;
+ offsets[5]=0; // Reserved. G2 coverage does not depend on vendor Contains.
  return 1;
 }
 extern "C" __attribute__((visibility("default"))) int mi_home_engine_patch_allowed(uintptr_t offset,int replay){return engine_bindings_ready&&engine_resolver.can_patch(offset,replay!=0);}
@@ -425,6 +453,12 @@ static bool prepare_part(unsigned index,int mode,const int* config){
  // The renderer can consume a retained frame immediately when enabled.
  // Keep it loaded and inactive until apply() has published its settings.
  if(index==8)return true;
+ // A launcher already building its first layer can execute the Dock hooks
+ // during the rest of initialization. Seed both inputs before enabling them.
+ if(index==7&&part.available&&mode){
+  const home_dock::GeometrySettings geometry{unsigned(config[4]),unsigned(config[10])};
+  if(!parameter(7,"mi_home_set_dock_geometry",geometry.packed()))return false;
+ }
  // MAML publishes its radius while creating the widget's first texture.
  // Seed the value before the producer can reach the newly installed hook.
  if(index==5&&part.available&&mode&&!parameter(5,"mi_home_set_maml_radius",
@@ -460,10 +494,15 @@ static bool apply(const int*c){
   if(p.part==8)repaint=true;
   if(!parameter(p.part,p.name,c[p.index])){ok=false;break;}
  }
+ if(ok&&desired[8]&&c[3]&&(all||previous[35]!=c[35])){
+  repaint=true;
+  ok=parameter(8,"mi_home_set_glasmio_diffusion",unsigned(c[35]));
+ }
  // The background is independent of both the layout and the optical recipe.
  if(ok&&desired[8]&&(all||previous[31]!=c[31]||
     (!c[3]&&memcmp(previous+32,c+32,3*sizeof(*c))))) {
-  const unsigned policy=unsigned(c[31])|(unsigned(c[32])<<8)|(unsigned(c[33])<<16)|(unsigned(c[34])<<24);
+  const unsigned policy=unsigned(c[31])|(c[3]?home_surface::glasmio:0u)|
+      (unsigned(c[32])<<8)|(unsigned(c[33])<<16)|(unsigned(c[34])<<24);
   repaint=true;
   ok=parameter(8,"mi_home_set_surface_policy",policy);
  }
@@ -555,7 +594,7 @@ static bool native_consumers_ready(){
 extern "C" JNIEXPORT jboolean JNICALL Java_io_github_offlineglass_hook_adapters_mi_1home_HomeNativeRuntime_ready(JNIEnv*,jclass){return target()&&native_ready();}
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_offlineglass_hook_adapters_mi_1home_HomeNativeRuntime_apply(JNIEnv*env,jclass,jstring root,jintArray values){
  const int count=env->GetArrayLength(values);if(count<10||count>home_config_size)return env->NewStringUTF("configuration size mismatch");
- int c[home_config_size]{};c[10]=100;c[11]=100;c[13]=100;c[15]=8;c[16]=100;c[17]=100;c[30]=100;c[31]=1;c[32]=c[33]=c[34]=100;env->GetIntArrayRegion(values,0,count,c);
+ int c[home_config_size]{};c[10]=100;c[11]=100;c[13]=100;c[15]=8;c[16]=100;c[17]=100;c[30]=100;c[31]=1;c[32]=c[33]=c[34]=100;c[35]=0;env->GetIntArrayRegion(values,0,count,c);
  if(!home_config_valid(c))return env->NewStringUTF("configuration values out of range");
  const char*s=env->GetStringUTFChars(root,nullptr);std::string next=s;env->ReleaseStringUTFChars(root,s);
  return env->NewStringUTF(initialize(next,c).c_str());

@@ -10,7 +10,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.compose.material3.MaterialTheme
 import io.github.offlineglass.ui.ManagerMaterialText as Text
 import androidx.compose.runtime.Composable
@@ -22,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -43,13 +49,26 @@ internal fun WarmAppIcons(installedPackages: Set<String>) {
     }
 }
 
+internal val appIconInset = (68.dp - 48.dp) / 2
+
 @Composable
 fun AppIcon(packageName: String, displayName: String, modifier: Modifier = Modifier) {
+    // Use the alpha of the actual HyperOS artwork, excluding its transparent padding.
+    val mask = ImageBitmap.imageResource(R.drawable.ic_xiaomi_hyperos)
+    val icon = modifier.size(48.dp).graphicsLayer {
+        compositingStrategy = CompositingStrategy.Offscreen
+    }.drawWithContent {
+        drawContent()
+        drawImage(mask, srcOffset = IntOffset(4, 4), srcSize = IntSize(184, 184),
+            dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+            blendMode = BlendMode.DstIn)
+    }
     if (packageName == HyperOsApps.route) {
         Image(
             painter = painterResource(R.drawable.ic_xiaomi_hyperos),
             contentDescription = displayName,
-            modifier = modifier.size(48.dp),
+            // The bundled 192 px artwork has a 4 px transparent border.
+            modifier = modifier.size(48.dp).scale(192f / 184f),
         )
         return
     }
@@ -65,13 +84,11 @@ fun AppIcon(packageName: String, displayName: String, modifier: Modifier = Modif
         Image(
             bitmap = staticImage,
             contentDescription = displayName,
-            modifier = modifier.size(48.dp).clip(RoundedCornerShape(13.dp)),
+            modifier = icon,
         )
     } else {
         Box(
-            modifier = modifier
-                .size(48.dp)
-                .clip(RoundedCornerShape(13.dp))
+            modifier = icon
                 .background(MaterialTheme.colorScheme.secondaryContainer),
             contentAlignment = Alignment.Center,
         ) {
@@ -95,7 +112,7 @@ private object AppIconCache {
         withContext(iconDispatcher) {
         get(packageName)?.let { return@withContext it }
         runCatching {
-            val cacheDir = File(context.cacheDir, "static-app-icons").apply { mkdirs() }
+            val cacheDir = File(context.cacheDir, "static-app-icons-unmasked").apply { mkdirs() }
             val file = File(cacheDir, "$packageName.png")
             if (file.isFile) {
                 android.graphics.BitmapFactory.decodeFile(file.absolutePath)?.let { return@runCatching it }
@@ -124,6 +141,13 @@ private fun Drawable.toBitmap(size: Int): Bitmap {
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
     setBounds(0, 0, size, size)
-    draw(canvas)
+    if (this is android.graphics.drawable.AdaptiveIconDrawable) {
+        // Keep Android's overscan but skip its device-dependent outer mask.
+        val extra = (size * android.graphics.drawable.AdaptiveIconDrawable.getExtraInsetFraction()).roundToInt()
+        for (layer in listOfNotNull(background, foreground)) {
+            layer.setBounds(-extra, -extra, size + extra, size + extra)
+            layer.draw(canvas)
+        }
+    } else draw(canvas)
     return bitmap
 }

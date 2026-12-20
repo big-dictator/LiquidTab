@@ -1,22 +1,20 @@
 package io.github.offlineglass.hook.adapters.mi_health
 
-
 import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.RenderEffect
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.view.View
+import io.github.offlineglass.hook.glasmio.TopGradientLayer
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.ImageView
 
-/** Paints a blurred preview of the health list behind its fixed title. */
+/** Paints a preview of the health list behind its fixed title. */
 internal class MiHealthTopVeil {
     private var header: ViewGroup? = null
     private var originalHeaderBackground: Drawable? = null
@@ -31,7 +29,7 @@ internal class MiHealthTopVeil {
     private var rawScene: View? = null
 
     fun currentRawScene(): View? = rawScene?.takeIf { it.isAttachedToWindow && it.isShown }
-    fun currentGlassScene(): View? = overlay?.takeIf { it.isShown && it.isAttachedToWindow }
+    fun styleTop(blur: Boolean, dark: Boolean) { overlay?.setAppearance(blur, dark) }
     fun currentHeader(): ViewGroup? = header?.takeIf { it.isShown && it.isAttachedToWindow }
 
     fun update(root: View, now: Long) {
@@ -42,7 +40,6 @@ internal class MiHealthTopVeil {
             val wantedHeight = header?.bottom ?: 0
             if (wantedHeight > 0 && current.layoutParams.height != wantedHeight) {
                 current.layoutParams = current.layoutParams.apply { height = wantedHeight }
-                current.enableBlur(wantedHeight)
             }
             current.translationY = -(overlayParent?.paddingTop ?: 0).toFloat()
             return
@@ -66,7 +63,6 @@ internal class MiHealthTopVeil {
 
         dispose()
         val veil = VeilView(title.context, scroll, content, background)
-        if (!veil.enableBlur(title.bottom)) return
         rawScene = content
         originalHeaderBackground = title.background
         header = title
@@ -142,16 +138,10 @@ internal class MiHealthTopVeil {
         private val scroll: ViewGroup,
         private val source: View,
         private val previewBackground: ImageView,
-    ) : View(context) {
+    ) : TopGradientLayer(context) {
         private val sourceLocation = IntArray(2)
         private val veilLocation = IntArray(2)
         private val backgroundLocation = IntArray(2)
-
-        init {
-            setWillNotDraw(false)
-            isClickable = false
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
 
         fun geometryKey(): Long {
             if (!source.isAttachedToWindow || !isAttachedToWindow) return Long.MIN_VALUE
@@ -164,31 +154,7 @@ internal class MiHealthTopVeil {
             return key
         }
 
-        fun enableBlur(height: Int): Boolean = runCatching {
-            val radii = floatArrayOf(32f, 18f, 8f, 2f, 0f)
-            var combined: RenderEffect? = null
-            radii.forEachIndexed { index, radius ->
-                val mask = RuntimeShader(LEVEL_MASK)
-                mask.setFloatUniform("veilHeight", height.toFloat())
-                mask.setFloatUniform("level", index.toFloat())
-                val masking = RenderEffect.createRuntimeShaderEffect(mask, "content")
-                val effect = if (radius == 0f) masking else {
-                    val pixels = radius * resources.displayMetrics.density
-                    RenderEffect.createChainEffect(
-                        masking,
-                        RenderEffect.createBlurEffect(pixels, pixels, Shader.TileMode.MIRROR),
-                    )
-                }
-                combined = combined?.let { RenderEffect.createBlendModeEffect(it, effect, BlendMode.PLUS) }
-                    ?: effect
-            }
-            // The sampled pixels remain opaque so the page background cannot
-            // appear as a separate strip.
-            setRenderEffect(combined ?: return@runCatching false)
-            true
-        }.getOrDefault(false)
-
-        override fun onDraw(canvas: Canvas) {
+        override fun drawPage(canvas: Canvas) {
             if (!source.isAttachedToWindow) return
             source.getLocationOnScreen(sourceLocation)
             getLocationOnScreen(veilLocation)
@@ -255,19 +221,5 @@ internal class MiHealthTopVeil {
                 canvas.restoreToCount(layer)
             }
         }
-    }
-
-    private companion object {
-        const val LEVEL_MASK = """
-            uniform shader content;
-            uniform float veilHeight;
-            uniform float level;
-            half4 main(float2 coord) {
-                float t = clamp(coord.y / max(veilHeight, 1.0), 0.0, 1.0);
-                float position = smoothstep(0.0, 1.0, t) * 4.0;
-                float weight = max(1.0 - abs(position - level), 0.0);
-                return content.eval(coord) * half(weight);
-            }
-        """
     }
 }

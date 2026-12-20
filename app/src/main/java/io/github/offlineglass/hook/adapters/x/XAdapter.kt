@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import io.github.offlineglass.hook.compat.XposedBridge
+import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.GlassInstaller
 import java.lang.ref.WeakReference
 import io.github.offlineglass.hook.NavigationCandidate
@@ -39,9 +40,10 @@ internal object XAdapter : TargetAdapter {
     override fun isOpticalSurfaceTab(selectedIndex: Int) = selectedIndex == 2
     override val retainsExistingBackdropRenderNode = true
     override fun createNavigationState(context: android.content.Context,
-        host: io.github.offlineglass.hook.GlassHostLayout): AppNavigationState =
+        host: GlassHostLayout): AppNavigationState =
         object : AppNavigationState {
             private val collapse = XChromeCollapseController(host).also { collapseControllers[host] = it }
+            private val grokInset = XGrokViewport.NativeInset()
             private val indicatorGeometry = android.graphics.RectF()
             override fun animatedBarLayout(base: io.github.offlineglass.hook.adapters.AdapterBarLayout?, width: Int, height: Int) =
                 collapse.panelLayout() ?: base
@@ -78,7 +80,11 @@ internal object XAdapter : TargetAdapter {
                     else XChromeCollapsePolicy.indicatorWidth(expandedWidth, compactWidth, p, collapse.expanding)
             }
             override fun onHostWindowFocusChanged(hasFocus: Boolean) { collapse.requestRefresh() }
-            override fun dispose() { collapseControllers.remove(host); collapse.dispose() }
+            override fun dispose() {
+                grokInset.release()
+                collapseControllers.remove(host)
+                collapse.dispose()
+            }
             private var surfaceMode: Boolean? = null
             // Coil hardware bitmaps are valid on every X page. A software
             // root.draw() also poisons Compose's cached layer canvas on failure.
@@ -98,13 +104,20 @@ internal object XAdapter : TargetAdapter {
                 return true
             }
             override fun onHostFrame(host: View) {
+                if (host !is GlassHostLayout) return
                 syncChromeOrder(host)
                 collapse.refresh()
-                XGrokViewport.update(host)
+                XGrokViewport.update(host, composeViewRef?.get(), grokInset, chromeVisible && host.config.enabled)
             }
             override fun performTap(host: View, source: ViewGroup?, index: Int, slotCount: Int) =
                 dispatchNavigationTap(source, index, slotCount)
             override fun draw(canvas: Canvas, frame: AdapterNavigationFrame) {
+                // Glasmio samples each icon from its original cell, then folds that cell.
+                // Moving the source too would offset the icon twice and clip later tabs.
+                if (frame.glasmio) {
+                    drawNavigation(canvas, frame)
+                    return
+                }
                 val panel = collapse.panelLayout()
                 val save = canvas.save()
                 if (panel != null) {
@@ -167,11 +180,12 @@ internal object XAdapter : TargetAdapter {
         fabRef?.get()?.takeIf { it.parent === host.parent }?.setCollapseGeometry(host, progress, fullWidth, panelHeight)
     }
 
-    private fun syncChromeOrder(host: View) {
+    private fun syncChromeOrder(host: GlassHostLayout) {
         val parent = host.parent as? ViewGroup ?: return
         val compose = composeViewRef?.get()?.takeIf { it.parent === parent } ?: return
         val shim = shimRef?.get()?.takeIf { it.parent === parent } ?: return
         val fab = fabRef?.get()?.takeIf { it.parent === parent }
+        fab?.syncMaterial(host, compose)
         // Repair relative order only. Promoting both controls to the last
         // position independently would make every pre-draw request layout.
         if (parent.indexOfChild(shim) < parent.indexOfChild(compose)) shim.bringToFront()
@@ -188,6 +202,7 @@ internal object XAdapter : TargetAdapter {
 
     internal fun onSelectedTabChanged() {
         // Grok retains its bar, but has no floating post/chat action.
+        composeViewRef?.get()?.let(XPageSemantics::onTabChanged)
         applyChromeVisibility()
         fabRef?.get()?.invalidate()
     }
@@ -271,7 +286,7 @@ internal object XAdapter : TargetAdapter {
     /** 宿主页面门控：详情页禁止导航 chrome（玻璃条渐隐）。 */
     override fun isBlockingOverlayVisible(): Boolean = detailActive
 
-    /** [XFloatingFab] 配置轮询转发：自动隐藏开关变化时立即重算显隐。 */
+    /** 底栏配置变更时同步发布键显隐。 */
     fun onConfigRefreshed(cfg: io.github.offlineglass.config.GlassConfig) {
         val enabled = cfg.feedScrollCollapse
         if (autoHideEnabled == enabled) return

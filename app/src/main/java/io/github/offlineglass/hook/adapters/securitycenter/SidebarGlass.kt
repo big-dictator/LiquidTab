@@ -22,7 +22,6 @@ import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.adapters.personalassistant.AssistantDesktopWidgetEffect
-import io.github.offlineglass.hook.adapters.personalassistant.AssistantGlass
 import io.github.offlineglass.hook.adapters.personalassistant.AssistantLiveGlass
 import java.lang.reflect.Method
 import java.lang.ref.WeakReference
@@ -49,8 +48,8 @@ internal object SidebarGlass {
     private lateinit var appsType: Class<*>
     private var io: Handler? = null
     private lateinit var api: Api
-    private data class Appearance(val widget: AssistantGlass.Appearance, val rangeDp: Float)
-    private var appearance: Appearance? = null
+    private var appearance: SidebarMaterial.Appearance? = null
+    private var settingsLoaded = false
     private var observer: ContentObserver? = null
     private var refreshSettings: (() -> Unit)? = null
     private var writing = false
@@ -109,6 +108,7 @@ internal object SidebarGlass {
                           var density: Float, var rangeDp: Float, val role: String) {
         val blurPx: Int get() = (spec.blurDp * density).roundToInt().coerceAtLeast(0)
         var edge: SidebarEdge? = null
+        var lens: SidebarGlasmio? = null
         var appliedToken: FloatArray? = null
         var previewBackground: ColorDrawable? = null
         var layout: DockLayout? = null
@@ -355,7 +355,7 @@ internal object SidebarGlass {
     }
 
     private fun observe(context: Context) {
-        if (observer != null && appearance != null) return
+        if (observer != null && settingsLoaded) return
         if (refreshSettings == null) {
             val worker = Handler(HandlerThread("LiquidTab-SidebarSettings").apply { start() }.looper)
             io = worker
@@ -365,15 +365,17 @@ internal object SidebarGlass {
                         SECURITY_PACKAGE, null) ?: return@Runnable
                     if (b.getString(ConfigContract.KEY_PACKAGE) != SECURITY_PACKAGE ||
                         !b.containsKey(ConfigContract.KEY_REVISION)) return@Runnable
-                    val config = GlassConfig.fromBundle(b)
-                    Appearance(AssistantGlass.widgetAppearance(config).copy(blurDp = config.sidebarGlassBlurDp,
-                        refraction = config.sidebarGlassRefractionStrengthPercent / 100f),
-                        config.sidebarGlassRefractionRangeDp)
+                    SidebarMaterial.appearance(GlassConfig.fromBundle(b))
                 }.getOrElse { Log.w(TAG, "Sidebar settings unavailable", it); return@Runnable }
                 main.post {
-                    note("settings", "enabled=${config.widget.enabled} liquid=${config.widget.liquid}")
+                    settingsLoaded = true
+                    note("settings", "mode=${config?.mode ?: "NATIVE"}")
                     if (config != appearance) {
+                        val changed = config?.mode != appearance?.mode
                         appearance = config
+                        // Do not leave a shared transition plate or a hidden apps
+                        // panel using the previous recipe between attach events.
+                        if (changed) active.keys.toList().forEach(::release)
                         panels.keys.toList().filter { it.isAttachedToWindow }.forEach(::update)
                     }
                 }
@@ -393,14 +395,14 @@ internal object SidebarGlass {
     }
 
     private fun update(panel: RelativeLayout) {
-        if (!panel.isAttachedToWindow || !matches(panel)) return
+        if (appearance == null || !panel.isAttachedToWindow || !matches(panel)) return
         val shortcuts = (getter.invoke(panel) as? FrameLayout)?.takeIf { it.parent === panel }
         shortcuts?.let { updateSurface(it, "shortcuts") }
         val preview = previewGetter?.invoke(panel) as? ViewGroup
         if (preview != null && isPreview(preview, panel)) {
             previews[preview] = Unit
             updateSurface(preview, "preview")
-            if (shortcuts != null && shortcuts in active && preview in active) {
+            if (shortcuts != null && active[shortcuts]?.spec?.glasmio == false && preview in active) {
                 bindTransitionPlate(panel, shortcuts, preview)
             }
         }
@@ -477,7 +479,7 @@ internal object SidebarGlass {
             val old = active[dock]
             if (BuildConfig.DEBUG && "eligible-$role" !in events) note("eligible-$role",
                 "hardware=${dock.isHardwareAccelerated} clip=${dock.clipToOutline} pass=${api.pass.invoke(dock)} mode=${api.mode.invoke(dock)} sampling=${sampling != null}")
-            if (settings == null || !settings.widget.enabled || !settings.widget.liquid || !dock.isHardwareAccelerated) {
+            if (settings == null || !dock.isHardwareAccelerated) {
                 release(dock)
                 return
             }
@@ -485,8 +487,7 @@ internal object SidebarGlass {
             if (!dock.clipToOutline) return
             val density = dock.resources.displayMetrics.density
             val colors = old?.colors ?: ArrayList(api.colors.invoke(dock) as? List<*> ?: emptyList<Any>())
-            val material = settings.widget.material(dock)
-            val spec = if (role == "video") material.copy(tint = videoTint(colors)) else material
+            val spec = settings.material(dock, if (role == "video") videoTint(colors) else null)
             if (old?.spec == spec && old.density == density && old.rangeDp == settings.rangeDp) {
                 return
             }
@@ -537,7 +538,17 @@ internal object SidebarGlass {
                     if (state.previewBackground != null) dock.background = null
                 }
             }
-            if (spec.edgesEnabled) {
+            state.lens?.close()
+            state.lens = null
+            if (spec.glasmio) {
+                removeEdge(dock, state)
+                val lens = SidebarGlasmio(dock, spec) { error ->
+                    note("glasmio-error-$role", (error.cause ?: error).toString())
+                    if (active[dock] === state) release(dock)
+                }
+                state.lens = lens
+                lens.attach()
+            } else if (spec.edgesEnabled) {
                 val edge = state.edge ?: SidebarEdge().also {
                     state.edge = it
                     dock.overlay.add(it)
@@ -546,7 +557,7 @@ internal object SidebarGlass {
                 edge.update(dock, spec.highlight.coerceIn(0f, 2f))
             } else removeEdge(dock, state)
             if (BuildConfig.DEBUG || reported.add(role)) {
-                val receipt = "pid=${android.os.Process.myPid()} role=$role backend=pass-glass type=1 " +
+                val receipt = "pid=${android.os.Process.myPid()} role=$role mode=${settings.mode} backend=pass-glass type=1 " +
                     "blurPx=${state.blurPx} rangeDp=${state.rangeDp} refraction=${spec.refraction} tint=${spec.tint} " +
                     "widgetEdge=${state.edge != null}"
                 Log.i(TAG, receipt)
@@ -555,7 +566,7 @@ internal object SidebarGlass {
                 if (BuildConfig.DEBUG) dock.postDelayed({
                     if (active[dock] === state) {
                         val details = sampling?.describe(dock).orEmpty()
-                        val message = "$receipt $details rim=${state.edge?.bounds?.toShortString()}"
+                        val message = "$receipt $details rim=${state.edge?.bounds?.toShortString()} glasmioReady=${state.lens?.ready}"
                         io?.post {
                             runCatching { context.getExternalFilesDir(null)?.resolve("liquidtab-sidebar-$role.txt")?.writeText(message) }
                         }
@@ -584,6 +595,8 @@ internal object SidebarGlass {
             (dock.parent as? RelativeLayout)?.let { transitionPlates.remove(it)?.close() }
         }
         dock.removeOnAttachStateChangeListener(hostLifetime)
+        state.lens?.close()
+        state.lens = null
         removeEdge(dock, state)
         sampling?.detach(dock)
         if (dock.background == null) state.previewBackground?.let { dock.background = it }

@@ -83,6 +83,8 @@ internal interface TargetAdapter {
     /** Exact contour-search pilot; unrelated to material/animation settings. */
     val useBoundedContourSearch: Boolean get() = false
     val ownsNavigationFinding: Boolean get() = false
+    /** A page-owned strip already renders the bottom blur below native floating controls. */
+    val rendersBottomEdgeInPage: Boolean get() = false
     /** Recover when startup or home reconstruction replaces an already installed source. */
     val recheckNavigationBindingOnLayout: Boolean get() = false
 
@@ -136,6 +138,8 @@ internal interface TargetAdapter {
     val hostLiftDp: Float? get() = null
     /** Optional width reference; actual tab count and hit slots stay unchanged. */
     fun hostWidthSlotCount(slots: Int, config: GlassConfig): Int = slots
+    val alwaysFullTabWidth: Boolean get() = false
+    val useGlasmioContour: Boolean get() = false
     /** Optional compound width built from the standard tab-row widths. */
     fun compactHostWidth(
         config: GlassConfig, density: Float, height: Int, tabRowWidth: (Int) -> Int,
@@ -499,6 +503,8 @@ internal data class NavigationColors(val panel: Int, val indicator: Int) {
 }
 
 internal interface AppNavigationState {
+    /** Reserve output pixels for the exterior stroke of a flush Glasmio navigation surface. */
+    val reserveContactHairline: Boolean get() = false
     /** Only publish titles when the same binding can project the glyph without its text. */
     val glasmioTabLabels: List<String>? get() = null
     /** Native selected ink, if supplied by the same binding as its caption. */
@@ -806,6 +812,8 @@ internal object TargetAdapterRegistry {
         FileManagerAdapter,
         TiebaAdapter,
         WeChatAdapter,
+        io.github.offlineglass.hook.adapters.weread.WeReadAdapter,
+        io.github.offlineglass.hook.adapters.fanqie.FanqieAdapter,
         WeiboAdapter,
         MiMarketAdapter,
         YouTubeAdapter,

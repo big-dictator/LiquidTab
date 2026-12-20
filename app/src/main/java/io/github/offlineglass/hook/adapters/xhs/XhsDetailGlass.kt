@@ -15,7 +15,6 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.widget.TextView
-import android.widget.ImageView
 import io.github.offlineglass.hook.compat.XC_MethodHook
 import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.config.GlassConfig
@@ -29,7 +28,6 @@ import java.lang.ref.WeakReference
 internal object XhsDetailGlass {
     private val sessions = WeakHashMap<Activity, Session>()
     private val paddingOwners = WeakHashMap<View, WeakReference<Session>>()
-    private val artworkOwners = WeakHashMap<View, WeakReference<VerticalButtonSkin>>()
     private val observerOwners = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Session, Boolean>())
     private val observers = ArrayList<XC_MethodHook.Unhook>()
     private val configWorker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
@@ -45,7 +43,7 @@ internal object XhsDetailGlass {
         })
         observers += XposedBridge.hookAllMethods(View::class.java, "invalidateDrawable", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                artworkOwners[param.thisObject as? View]?.get()?.invalidateSelf()
+                XhsVerticalButtonSkin.invalidateIcon(param.thisObject as? View)
             }
         })
         observers += XposedBridge.hookAllMethods(View::class.java, "setPadding", object : XC_MethodHook() {
@@ -66,16 +64,18 @@ internal object XhsDetailGlass {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val activity = param.thisObject as? Activity ?: return
                 if (activity.javaClass.name != "com.xingin.matrix.notedetail.NoteDetailActivity") return
-                sessions.getOrPut(activity) { Session(activity) }.start()
-                XhsNoteTop.start(activity)
+                val session = sessions.getOrPut(activity) { Session(activity) }
+                session.start()
+                XhsNoteTop.start(activity, session.scene)
             }
         })
         XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val activity = param.thisObject as? Activity ?: return
                 if (activity.javaClass.name != "com.xingin.matrix.notedetail.NoteDetailActivity") return
-                sessions.getOrPut(activity) { Session(activity) }.start()
-                XhsNoteTop.start(activity)
+                val session = sessions.getOrPut(activity) { Session(activity) }
+                session.start()
+                XhsNoteTop.start(activity, session.scene)
             }
         })
         XposedBridge.hookAllMethods(Activity::class.java, "onDestroy", object : XC_MethodHook() {
@@ -96,6 +96,7 @@ internal object XhsDetailGlass {
 
     private class Session(activity: Activity) {
         private val root = activity.window.decorView as ViewGroup
+        val scene = XhsNoteScene(root)
         private val original = WeakHashMap<View, Drawable?>()
         private val originalClipping = WeakHashMap<ViewGroup, Triple<Boolean, Boolean, Boolean>>()
         private var row: ViewGroup? = null
@@ -117,7 +118,7 @@ internal object XhsDetailGlass {
         val usesGlasmio get() = latestConfig.glassmioEnabled
         private var configReadAt = -1000L
         private val configReading = java.util.concurrent.atomic.AtomicBoolean(false)
-        private val buttonSkins = ArrayList<VerticalButtonSkin>()
+        private val buttonSkins = ArrayList<XhsVerticalButtonSkin>()
         private var compactActions: List<View> = emptyList()
         private val actionCapsule = RectF()
         private val originalBounds = WeakHashMap<View, Rect>()
@@ -154,11 +155,28 @@ internal object XhsDetailGlass {
         }
         private val firstContent = GlasmioFirstContent()
         private var pendingRowLayout = false
+        private var reading = false
         private val listener = ViewTreeObserver.OnPreDrawListener {
+            scene.sync()
             val now = SystemClock.uptimeMillis()
+            val fullscreen = isFullscreenContent()
+            if (fullscreen && latestConfig.enabled) {
+                if (!reading) {
+                    reading = true
+                    pressFeedback?.reset()
+                    skin?.pause()
+                }
+                if (now - configReadAt >= 600L) refreshConfig(now)
+                val frame = row?.parent as? ViewGroup
+                if (frame != null && original.containsKey(frame) && frame.background != null) frame.background = null
+                updateViewport(fullscreen = true)
+                return@OnPreDrawListener true
+            }
+            val returning = reading
+            reading = false
             // Initial post-resume may run before the toolbar has dimensions.
             // Retry at the first drawable frame instead of waiting 600ms.
-            if (row?.isShown != true || buttonSkins.any { !it.isBound } || now - lastCheck >= 600L) {
+            if (returning || row?.isShown != true || buttonSkins.any { !it.isBound } || now - lastCheck >= 600L) {
                 lastCheck = now
                 update()
             }
@@ -200,9 +218,8 @@ internal object XhsDetailGlass {
             if (!original.containsKey(view)) original[view] = view.background
             if (view.background != null) view.background = null
         }
-        private fun update() {
+        private fun refreshConfig(now: Long) {
             // Provider IPC can stall; never wait for it inside a drawing traversal.
-            val now = SystemClock.uptimeMillis()
             if ((!usesGlasmio || now - configReadAt >= 600L) && configReading.compareAndSet(false, true)) {
                 configReadAt = now
                 val context = root.context.applicationContext
@@ -212,8 +229,13 @@ internal object XhsDetailGlass {
                     } finally { configReading.set(false) }
                 }
             }
+        }
+        private fun update() {
+            refreshConfig(SystemClock.uptimeMillis())
             val config = latestConfig
             if (!config.enabled) { restore(); return }
+            // The posted resume callback can run before the first pre-draw.
+            if (isFullscreenContent()) return
             val label = comment?.takeIf { it.isAttachedToWindow && it.isShown }
                 ?: findComment(root) ?: run { restore(); return }
             val candidate = label.parent as? ViewGroup ?: return
@@ -237,7 +259,7 @@ internal object XhsDetailGlass {
                 label.compoundDrawables.filterNotNull().forEach { it.mutate().setTint(Color.WHITE) }
                 compactActions = actions
                 (actions + label).forEach { originalBounds[it] = Rect(it.left, it.top, it.right, it.bottom) }
-                skin = DetailBackground(candidate, label, actionCapsule)
+                skin = DetailBackground(candidate, label, actionCapsule, scene)
                 original[candidate] = candidate.background
                 clear(label)
                 // Only the compact native plate, never the page or keyboard.
@@ -264,7 +286,7 @@ internal object XhsDetailGlass {
             }
             if (buttonSkins.isEmpty()) {
                 val artwork = actions.mapIndexedNotNull { index, action ->
-                    (action as? ViewGroup)?.let { VerticalButtonSkin.create(it, actionCapsule, index) }
+                    (action as? ViewGroup)?.let { XhsVerticalButtonSkin.create(it, actionCapsule, index) }
                 }
                 if (artwork.size == actions.size) {
                     artwork.forEach { it.feedback = pressFeedback }
@@ -322,14 +344,28 @@ internal object XhsDetailGlass {
             }
             visit(root)
         }
-        private fun updateViewport() {
+        // The reader expands the existing gallery inside the note's scroll layout.
+        // Its toolbar becomes INVISIBLE, but the bottom frame remains attached.
+        // Restoring the old frame background and padding here hides the page number.
+        private fun isFullscreenContent(): Boolean {
+            val toolbar = row ?: return false
+            if (toolbar.visibility != View.INVISIBLE || !toolbar.isAttachedToWindow ||
+                comment?.parent !== toolbar) return false
+            val frame = toolbar.parent as? ViewGroup ?: return false
+            val feed = viewportParent ?: return false
+            val list = viewport ?: return false
+            return frame.isShown && frame.parent === feed.parent && list.parent === feed &&
+                list.isShown && feed.height > 0 && list.top >= feed.height
+        }
+        private fun updateViewport(fullscreen: Boolean = false) {
             val list = viewport ?: return
             val toolbar = row ?: return
             val parent = viewportParent ?: return
             val keyboard = root.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
-            val extend = !keyboard && toolbar.isShown && list.isShown
+            val extend = !keyboard && (fullscreen || toolbar.isShown) && list.isShown
             extending = extend
-            if (previousExtending == extend) return
+            if (previousExtending == extend &&
+                (!fullscreen || !extend || parent.paddingBottom == 0 && !parent.clipToPadding)) return
             previousExtending = extend
             val wantedParentPadding = if (extend) 0 else parentPadding
             if (parent.paddingBottom != wantedParentPadding)
@@ -397,6 +433,7 @@ internal object XhsDetailGlass {
                 toolbar.translationY = translation
         }
         private fun restore() {
+            reading = false
             pressFeedback?.reset()
             pressFeedback = null
             for ((container, clipping) in originalClipping) {
@@ -457,210 +494,13 @@ internal object XhsDetailGlass {
             if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnPreDrawListener(listener)
             listening = false
             restore()
-        }
-    }
-
-    /** Project each native action into the same centered icon-and-label layout. */
-    private class VerticalButtonSkin(
-        private val button: ViewGroup, private val icon: ImageView, private val count: TextView,
-        private val actionCapsule: RectF, private val index: Int,
-    ) : Drawable() {
-        var feedback: XhsPressFeedback? = null
-        private var active = false
-        private var iconAlpha = 1f
-        private var countAlpha = 1f
-        private var glyph: RectF? = null
-        val hasGlyph get() = glyph != null
-        val isBound get() = icon.parent === button && count.parent === button &&
-            if (active) button.foreground === this else button.foreground == null
-
-        private data class Source(
-            val drawable: Drawable, val composition: Any?, val selected: Boolean, val width: Int, val height: Int,
-        ) {
-            fun matches(drawable: Drawable?, composition: Any?, icon: ImageView): Boolean =
-                this.drawable === drawable && this.composition === composition && selected == icon.isSelected &&
-                    width == icon.width && height == icon.height
-        }
-
-        private var measuredSource: Source? = null
-        private var failedSource: Source? = null
-        private var lastProbe = 0L
-        private var lastDrawable: Drawable? = null
-        private var lastProgress: Float? = null
-        private var lastSelected = false
-        private var lastComposition: Any? = null
-        private val progressGetter = runCatching {
-            icon.javaClass.getMethod("getProgress").takeIf { it.returnType == Float::class.javaPrimitiveType }
-        }.getOrNull()
-        private val compositionGetter = progressGetter?.let {
-            runCatching { icon.javaClass.getMethod("getComposition") }.getOrNull()
-        }
-        private val animatingGetter = progressGetter?.let {
-            runCatching {
-                icon.javaClass.getMethod("isAnimating").takeIf { it.returnType == Boolean::class.javaPrimitiveType }
-            }.getOrNull()
-        }
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.DEFAULT
-        }
-        private val fontMetrics = Paint.FontMetrics()
-        private var lastText = ""
-        private var lastColor = 0
-        private var lastButtonWidth = 0
-        private var lastButtonHeight = 0
-
-        fun activate() {
-            if (!isBound || active) return
-            iconAlpha = icon.alpha
-            countAlpha = count.alpha
-            active = true
-            artworkOwners[icon] = WeakReference(this)
-            icon.alpha = 0f
-            count.alpha = 0f
-            button.foreground = this
-        }
-
-        fun refresh(now: Long) {
-            if (!isBound) return
-            val drawable = icon.drawable
-            val progress = runCatching { progressGetter?.invoke(icon) as? Float }.getOrNull()
-            val composition = runCatching { compositionGetter?.invoke(icon) }.getOrNull()
-            val animating = (drawable as? android.graphics.drawable.Animatable)?.isRunning == true ||
-                runCatching { animatingGetter?.invoke(icon) as? Boolean }.getOrNull() == true
-            if (drawable != null && icon.width > 0 && icon.height > 0 && !animating &&
-                measuredSource?.matches(drawable, composition, icon) != true &&
-                (failedSource?.matches(drawable, composition, icon) != true || now - lastProbe >= 250L)) {
-                val source = Source(drawable, composition, icon.isSelected, icon.width, icon.height)
-                val bounds = measureVisibleGlyph()
-                lastProbe = now
-                if (bounds != null) {
-                    glyph = bounds
-                    measuredSource = source
-                    failedSource = null
-                    invalidateSelf()
-                } else {
-                    failedSource = source
-                }
-            }
-            val text = count.text.toString()
-            if (lastText != text || lastColor != count.currentTextColor ||
-                lastButtonWidth != button.width || lastButtonHeight != button.height ||
-                lastDrawable !== drawable || lastSelected != icon.isSelected ||
-                lastComposition !== composition || lastProgress != progress) {
-                lastText = text
-                lastColor = count.currentTextColor
-                lastButtonWidth = button.width
-                lastButtonHeight = button.height
-                lastDrawable = drawable
-                lastSelected = icon.isSelected
-                lastComposition = composition
-                lastProgress = progress
-                invalidateSelf()
-            }
-            if (active) {
-                if (icon.alpha != 0f) icon.alpha = 0f
-                if (count.alpha != 0f) count.alpha = 0f
-            }
-        }
-
-        private fun measureVisibleGlyph(): RectF? {
-            // Only the unanimated icon is sampled. The displayed frames are
-            // still drawn live with the cached anchor, including during bursts.
-            val scale = minOf(1f, 192f / maxOf(icon.width, icon.height))
-            val width = maxOf(1, kotlin.math.ceil(icon.width * scale).toInt())
-            val height = maxOf(1, kotlin.math.ceil(icon.height * scale).toInt())
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            return try {
-                val probe = Canvas(bitmap)
-                probe.scale(scale, scale)
-                icon.draw(probe)
-                val pixels = IntArray(width * height)
-                bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
-                var left = width
-                var top = height
-                var right = -1
-                var bottom = -1
-                for (y in 0 until height) for (x in 0 until width) {
-                    if (Color.alpha(pixels[y * width + x]) >= 64) {
-                        left = minOf(left, x)
-                        top = minOf(top, y)
-                        right = maxOf(right, x)
-                        bottom = maxOf(bottom, y)
-                    }
-                }
-                if (right <= left || bottom <= top) null
-                else RectF(left / scale, top / scale, (right + 1) / scale, (bottom + 1) / scale)
-            } catch (_: Exception) {
-                null
-            } finally {
-                bitmap.recycle()
-            }
-        }
-
-        override fun draw(canvas: Canvas) {
-            val source = glyph ?: return
-            if (button.width <= 0 || button.height <= 0) return
-            val display = button.resources.displayMetrics
-            val dp = display.density
-            val availableHeight = minOf(48f * dp, button.height.toFloat())
-            paint.color = count.currentTextColor
-            paint.textSize = minOf(10f * display.scaledDensity, availableHeight / 2f)
-            paint.getFontMetrics(fontMetrics)
-            val lineHeight = fontMetrics.descent - fontMetrics.ascent
-            val gap = minOf(3f * dp, (availableHeight - lineHeight).coerceAtLeast(0f))
-            val iconHeight = minOf(18f * dp, availableHeight - lineHeight - gap).coerceAtLeast(0f)
-            val centerX = if (actionCapsule.isEmpty) button.width / 2f else {
-                val spacing = actionCapsule.width() / 3f * 0.88f
-                actionCapsule.centerX() + (index - 1) * spacing - button.left
-            }
-            val centerY = button.height / 2f
-            val stackTop = centerY - (iconHeight + gap + lineHeight) / 2f
-            val baseline = stackTop + iconHeight + gap - fontMetrics.ascent
-            val feedbackSave = canvas.save()
-            val pressScale = feedback?.actionScale() ?: 1f
-            val pivotX = if (actionCapsule.isEmpty) centerX else actionCapsule.centerX() - button.left
-            val pivotY = if (actionCapsule.isEmpty) centerY else actionCapsule.centerY() - button.top
-            canvas.scale(pressScale, pressScale, pivotX, pivotY)
-            if (iconHeight > 0f) {
-                val iconSave = canvas.save()
-                val scale = iconHeight / source.height()
-                canvas.translate(centerX, stackTop + iconHeight / 2f)
-                canvas.scale(scale, scale)
-                canvas.translate(-source.centerX(), -source.centerY())
-                icon.draw(canvas)
-                canvas.restoreToCount(iconSave)
-            }
-            canvas.drawText(count.text.toString(), centerX, baseline, paint)
-            canvas.restoreToCount(feedbackSave)
-        }
-
-        fun restore() {
-            if (!active) return
-            active = false
-            artworkOwners.remove(icon)
-            if (button.foreground === this) button.foreground = null
-            if (icon.alpha == 0f) icon.alpha = iconAlpha
-            if (count.alpha == 0f) count.alpha = countAlpha
-        }
-
-        override fun setAlpha(alpha: Int) = Unit
-        override fun setColorFilter(colorFilter: ColorFilter?) = Unit
-        @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
-
-        companion object {
-            fun create(button: ViewGroup, actionCapsule: RectF, index: Int): VerticalButtonSkin? {
-                if (button.foreground != null) return null
-                val children = (0 until button.childCount).map(button::getChildAt)
-                val icon = children.filterIsInstance<ImageView>().singleOrNull() ?: return null
-                val count = children.filterIsInstance<TextView>().singleOrNull() ?: return null
-                return VerticalButtonSkin(button, icon, count, actionCapsule, index)
-            }
+            scene.release()
         }
     }
 
     private class DetailBackground(
         private val row: ViewGroup, private val label: View, private val actionCapsule: RectF,
+        private val scene: XhsNoteScene,
     ) : Drawable() {
         var feedback: XhsPressFeedback? = null
         private val capsules = lazy(LazyThreadSafetyMode.NONE) { List(2) { XhsNoteCapsule(row, "detail-$it") } }
@@ -762,8 +602,7 @@ internal object XhsDetailGlass {
                     val source = currentParent.getChildAt(i)
                     if (source === currentBranch) break
                     if (!source.isShown || source.alpha <= 0f) continue
-                    val sourceNode = XhsNoteCapsule.renderNode(source) ?: continue
-                    if (!sourceNode.hasDisplayList()) continue
+                    val sourceNode = scene.source(source) ?: continue
                     source.getLocationInWindow(location)
                     val save = recording.save()
                     recording.translate(location[0] - source.left - source.translationX,

@@ -182,6 +182,7 @@ internal fun symmetricGlassHostWidthPx(
             .toInt()
             .coerceAtLeast((count * config.tabWidth * density).toInt())
     }
+    if (adapter?.alwaysFullTabWidth == true) return fullWidth
     return adapter?.compactHostWidth(config, density, glassHostHeightPx(density, config), ::tabRowWidth)
         ?: tabRowWidth(slots)
 }
@@ -653,6 +654,7 @@ object GlassInstaller {
                     resourceEntryName(navigation) != FILE_MANAGER_ACTION_BAR_ID,
                 // Only installed main bottom bars own cold-tab scheduling.
                 adjustsBottomBarMargins = !isFileManagerActionBar,
+                ownsNavigationEdge = !isFileManagerActionBar,
                 primaryNavigationHost = TargetAdapterRegistry.forSpec(spec)
                     ?.defersColdTapUntilMotionSettles == true,
             ).apply {

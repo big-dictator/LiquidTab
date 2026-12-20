@@ -259,13 +259,9 @@ internal fun io.github.offlineglass.config.GlassConfig.withManagerBarHeight(valu
 
 @Composable
 internal fun managerBottomBarSlotHeight(config: io.github.offlineglass.config.GlassConfig): Float {
-    val view = LocalView.current
     val density = LocalDensity.current
+    val gap = managerDockGap(config).value
     return with(density) {
-        val gap = (io.github.offlineglass.hook.globalGlassBottomGapPx(view) *
-            if (config.classicNavigation) 2 else 1).let {
-            io.github.offlineglass.hook.scaleBottomBarMarginPx(it, config.bottomBarMarginPercent)
-        }.toDp().value
         io.github.offlineglass.rendering.BottomBarIndicatorStyle.compactBarHeightPx(
             config.managerBarHeight.coerceIn(io.github.offlineglass.config.GlassConfig.MIN_BAR_HEIGHT, io.github.offlineglass.config.GlassConfig.MAX_BAR_HEIGHT),
             density.density, config.glassmioEnabled,
@@ -282,7 +278,6 @@ fun ManagerGlassBottomBar(
     backdrop: Backdrop,
     containerColor: Color,
     dynamicColor: Boolean = false,
-    tabWidthDp: Float = 76f,
     liquidGlassEnabled: Boolean = true,
     solidBarEnabled: Boolean = false,
     postureEffectsEnabled: Boolean = true,
@@ -300,7 +295,7 @@ fun ManagerGlassBottomBar(
     bottomBarMarginPercent: Float = 100f,
     iconOnly: Boolean = false,
     glasmioScene: io.github.neoruaa.glasmio.glass.render.Backdrop? = null,
-    glasmioTransparency: Float = io.github.offlineglass.config.GlassConfig.DEFAULT_GLASMIO_TRANSPARENCY,
+    glasmioFace: io.github.offlineglass.config.GlasmioFace = io.github.offlineglass.config.GlasmioFace(),
 ) {
     val liquidOptics = liquidGlassEnabled && !solidBarEnabled
     val density = LocalDensity.current
@@ -320,15 +315,7 @@ fun ManagerGlassBottomBar(
         else -> Color.White
     }
     val glassTint = glassFill.copy(alpha = lightAlpha.coerceIn(0f, 1f))
-    // Same standard four-tab width policy as GlassInstaller: 12dp minimum
-    // screen-side clearance, otherwise configured per-tab width, centred.
-    val screenWidthPx = view.rootView.width.takeIf { it > 0 }
-        ?: view.resources.displayMetrics.widthPixels
-    val tabScale = if (LocalManagerLanguage.current == io.github.offlineglass.config.ManagerLanguage.CHINESE) 1f else 1.2f
-    val barWidth = with(density) {
-        min((screenWidthPx - 24.dp.toPx()).coerceAtLeast(128.dp.toPx()),
-            8.dp.toPx() + (pages.size * tabWidthDp.coerceIn(64f, 92f).dp.toPx() - 8.dp.toPx()) * tabScale).toDp()
-    }
+    // The dock reserves the trailing search button before measuring the tabs.
     // Reuse the injected bars' screen-height reference, independently of width.
     val bottomGap = with(density) {
         (io.github.offlineglass.hook.globalGlassBottomGapPx(view) *
@@ -342,8 +329,8 @@ fun ManagerGlassBottomBar(
     ) / density.density
     if (glasmioScene != null && liquidOptics) {
         ManagerGlasmioNavigation(selectedPage, onSelectedPage, selectedColor, unselectedColor, glasmioScene,
-            if (dynamicColor) containerColor else null, isDark, barWidth, normalizedHeight.dp, bottomGap,
-            iconOnly, glasmioTransparency)
+            if (dynamicColor) containerColor else null, isDark, normalizedHeight.dp, bottomGap,
+            iconOnly, glasmioFace)
         return
     }
     val selectedIndex = pages.indexOf(selectedPage).coerceAtLeast(0)
@@ -427,7 +414,7 @@ fun ManagerGlassBottomBar(
                 .padding(bottom = bottomGap)
                 // Match injected bars: host width is slot count multiplied by
                 // the configured single-slot width, never a screen fraction.
-                .width(barWidth)
+                .fillMaxWidth()
                 .height(normalizedHeight.dp)
                 .graphicsLayer {
                     translationX = io.github.offlineglass.rendering.BottomBarMotionSprings.panelTranslation(
@@ -871,4 +858,12 @@ private class ManagerCombinedBackdrop(
         with(first) { drawBackdrop(density, coordinates, layerBlock, downscaleFactor) }
         with(second) { drawBackdrop(density, coordinates, layerBlock, downscaleFactor) }
     }
+}
+
+@Composable
+internal fun managerDockGap(config: io.github.offlineglass.config.GlassConfig) = with(LocalDensity.current) {
+    val base = io.github.offlineglass.hook.globalGlassBottomGapPx(LocalView.current)
+    io.github.offlineglass.hook.scaleBottomBarMarginPx(
+        base * (if (config.classicNavigation) 2 else 1), config.bottomBarMarginPercent
+    ).toDp()
 }

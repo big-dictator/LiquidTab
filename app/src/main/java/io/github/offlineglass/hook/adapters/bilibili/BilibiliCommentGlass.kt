@@ -427,6 +427,8 @@ internal object BilibiliCommentGlass {
             ambientHost.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw(): Boolean {
                     if (!view.isAttachedToWindow) {
+                        text.release()
+                        emoji.release()
                         if (separateLists) {
                             storyScenes.clear()
                             scene.discardDisplayList()
@@ -444,7 +446,13 @@ internal object BilibiliCommentGlass {
                             ambientVisible = view.isShown
                             ambientLayer.invalidate()
                         }
-                        if (ambientVisible && !api.international) refreshScenePosition()
+                        if (ambientVisible && scene.hasDisplayList()) {
+                            refreshScenePosition()
+                            // Lazy items can move their own layers without re-recording
+                            // the list modifier. Consume that damage before this traversal.
+                            text.prepareFrame(view, scene)
+                            emoji.prepareFrame(view, scene)
+                        }
                     }
                     return true
                 }
@@ -476,53 +484,44 @@ internal object BilibiliCommentGlass {
                     target.endRecording()
                 }
                 canvas.drawRenderNode(target)
-                // The sibling input draw observer must follow the final scroll
-                // recording too, even when its own composition is unchanged.
-                invalidateSceneReaders()
+                publishScene()
             }
         }
         private val sceneRevision = api.newState()
         var sceneVersion = 0L
             private set
-        private fun invalidateSceneReaders() {
-            XposedHelpers.callMethod(sceneRevision, "setValue", ++sceneVersion)
+        private var awaitingScene = false
+        private fun publishScene() {
+            val source = view.get() ?: return
+            sceneVersion++
+            text.refresh(source, scene)
+            emoji.refresh(source, scene)
+            // Only a control drawn before the first valid list needs Compose
+            // to replace its placeholder. Scrolling updates retained nodes directly.
+            if (awaitingScene && !sceneBounds.isEmpty) {
+                awaitingScene = false
+                XposedHelpers.callMethod(sceneRevision, "setValue", sceneVersion)
+            }
         }
 
         private var sceneCoordinates: WeakReference<Any>? = null
         private val scenePositionFrame = RectF()
-        private val windowOrigin = IntArray(2)
-        private var localToWindow: Method? = null
 
         private fun refreshScenePosition() {
             val coordinates = sceneCoordinates?.get() ?: return
-            val root = view.get()?.rootView ?: return
             // Compose can move a graphics layer during overscroll without dispatching
             // onGloballyPositioned. Read the actual layer origin on native frames.
-            val method = localToWindow?.takeIf { it.declaringClass.isInstance(coordinates) } ?:
-                coordinates.javaClass.methods.singleOrNull {
-                    it.name.startsWith("localToWindow-") &&
-                        it.parameterTypes.contentEquals(arrayOf(Long::class.javaPrimitiveType))
-                }?.also { localToWindow = it } ?: return
-            val packed = runCatching { method.invoke(coordinates, 0L) as Long }.getOrNull() ?: return
-            root.getLocationOnScreen(windowOrigin)
-            val x = Float.fromBits((packed ushr 32).toInt()) + windowOrigin[0]
-            val y = Float.fromBits(packed.toInt()) + windowOrigin[1]
-            if (!x.isFinite() || !y.isFinite() || sceneBounds.isEmpty) return
-            sceneBounds.offsetTo(x, y)
-            if (scenePositionFrame != sceneBounds) {
-                scenePositionFrame.set(sceneBounds)
-                invalidateSceneReaders()
+            runCatching { api.updateBounds(coordinates, view, scenePositionFrame) }.getOrElse { return }
+            if (scenePositionFrame.left.isFinite() && scenePositionFrame.top.isFinite() &&
+                !scenePositionFrame.isEmpty && scenePositionFrame != sceneBounds) {
+                sceneBounds.set(scenePositionFrame)
+                publishScene()
             }
         }
         private val scenePosition: (Any) -> Unit = { coordinates ->
-            api.updateBounds(coordinates, this.view, sceneBounds)
-            if (!api.international) {
-                sceneCoordinates = WeakReference(coordinates)
-                if (scenePositionFrame != sceneBounds) {
-                    scenePositionFrame.set(sceneBounds)
-                    invalidateSceneReaders()
-                }
-            }
+            sceneCoordinates = WeakReference(coordinates)
+            if (scene.hasDisplayList()) refreshScenePosition()
+            else api.updateBounds(coordinates, this.view, sceneBounds)
         }
         fun decorateScene(modifier: Any, listKey: Any? = null): Any {
             if (!separateLists) {
@@ -546,23 +545,26 @@ internal object BilibiliCommentGlass {
             val position: (Any) -> Unit = {
                 api.updateBounds(it, view, bounds)
                 coordinates = WeakReference(it)
+                if (scene === node) sceneCoordinates = coordinates
             }
             val draw: (Any) -> Unit = { scope ->
+                if (scene !== node) sceneBounds.set(bounds)
                 scene = node
-                sceneBounds.set(bounds)
                 sceneCoordinates = coordinates
                 recordScene(scope, node)
             }
         }
 
         fun capture(): RenderNode? {
-            XposedHelpers.callMethod(sceneRevision, "getValue")
             val source = view.get() ?: return null
             if (SystemClock.uptimeMillis() - configTime > 1000) {
                 config = HookConfigReader.read(source.context, source.context.packageName)
                 configTime = SystemClock.uptimeMillis()
             }
-            return scene.takeIf { it.hasDisplayList() }
+            if (scene.hasDisplayList() && !sceneBounds.isEmpty) return scene
+            awaitingScene = true
+            XposedHelpers.callMethod(sceneRevision, "getValue")
+            return null
         }
         fun touch(event: MotionEvent) { text.touch(event); emoji.touch(event) }
     }
@@ -589,6 +591,13 @@ internal object BilibiliCommentGlass {
         private var touchX = .5f
         private var touchY = .5f
         private val control = io.github.offlineglass.hook.glasmio.GlasmioControls()
+        private val material = RenderNode("BilibiliCommentOptics").apply { setClipToBounds(false) }
+        private var embedded = false
+        private var legacy = false
+        private var recording = false
+        private var lastInput: RenderNode? = null
+        private var lastX = Float.NaN
+        private var lastY = Float.NaN
         private val drawState = owner.api.newState()
         private var drawVersion = 0L
         private var animator: ValueAnimator? = null
@@ -612,8 +621,69 @@ internal object BilibiliCommentGlass {
                 }
         }
         private val positionCallback: (Any) -> Unit = { coordinates ->
+            val first = bounds.isEmpty
             owner.api.updateBounds(coordinates, owner.view, bounds)
+            if (first && !bounds.isEmpty && !embedded && !legacy && !owner.config.solidBarEnabled)
+                XposedHelpers.callMethod(drawState, "setValue", ++drawVersion)
             owner.invalidateAmbient()
+        }
+        fun release() {
+            embedded = false
+            legacy = false
+            lastInput = null
+            material.discardDisplayList()
+            node.discardDisplayList()
+            control.release()
+        }
+
+        fun prepareFrame(source: View, scene: RenderNode) {
+            if (!embedded && !legacy) return
+            val dirty = embedded && control.prepareEmbeddedFrame(source)
+            if (dirty || scene !== lastInput || lastX != owner.sceneBounds.left - bounds.left ||
+                lastY != owner.sceneBounds.top - bounds.top) refresh(source, scene)
+        }
+
+        fun refresh(source: View, scene: RenderNode) {
+            if (recording || (!embedded && !legacy) || bounds.isEmpty || owner.sceneBounds.isEmpty) return
+            recording = true
+            try {
+                lastInput = scene
+                lastX = owner.sceneBounds.left - bounds.left
+                lastY = owner.sceneBounds.top - bounds.top
+                if (embedded) {
+                    control.refreshEmbeddedOutput(source, material, scene, lastX, lastY, owner.sceneVersion)
+                } else {
+                    val canvas = node.beginRecording()
+                    try {
+                        canvas.drawColor(sceneBaseColor)
+                        canvas.translate(lastX - node.left, lastY - node.top)
+                        canvas.drawRenderNode(scene)
+                    } finally { node.endRecording() }
+                }
+            } catch (failure: Exception) {
+                if (!diagnosticWritten) {
+                    diagnosticWritten = true
+                    XposedBridge.log("[LiquidTab/BilibiliCommentGlass] retained material: $failure")
+                }
+                XposedHelpers.callMethod(drawState, "setValue", ++drawVersion)
+            } finally { recording = false }
+        }
+
+        private fun drawEmbedded(source: View, canvas: Canvas, scene: RenderNode, dark: Boolean,
+                                 width: Int, height: Int): Boolean {
+            if (!owner.config.glassmioEnabled || !owner.config.liquidGlassEnabled ||
+                !canvas.isHardwareAccelerated || width <= 0 || height <= 0) return false
+            lastInput = scene
+            lastX = owner.sceneBounds.left - bounds.left
+            lastY = owner.sceneBounds.top - bounds.top
+            material.setPosition(0, 0, width, height)
+            val output = material.beginRecording()
+            embedded = try {
+                control.draw(source, output, owner.config, dark, scene, lastX, lastY,
+                    width, height, signature = owner.sceneVersion)
+            } finally { material.endRecording() }
+            if (embedded) canvas.drawRenderNode(material)
+            return embedded
         }
         fun decorate(modifier: Any?): Any = owner.api.decorate(modifier, drawCallback, positionCallback)
 
@@ -699,7 +769,10 @@ internal object BilibiliCommentGlass {
                     else path.setBottomBarSquircle(shape, radius, smoothing)
                     ambientDensity = Float.NaN
                 }
-                if (!owner.config.glassmioEnabled) control.release()
+                embedded = false
+                legacy = false
+                if (!owner.config.glassmioEnabled || !owner.config.liquidGlassEnabled || owner.config.solidBarEnabled)
+                    control.release()
                 if (owner.config.solidBarEnabled) {
                     if (node.hasDisplayList()) node.discardDisplayList()
                     if (ambientNode.hasDisplayList()) {
@@ -713,9 +786,8 @@ internal object BilibiliCommentGlass {
                     return
                 }
                 val scene = owner.capture()
-                if (scene != null && !bounds.isEmpty && control.draw(source, canvas, owner.config, dark,
-                        scene, owner.sceneBounds.left - bounds.left, owner.sceneBounds.top - bounds.top,
-                        width.roundToInt(), height.roundToInt(), signature = owner.sceneVersion)) {
+                if (scene != null && !bounds.isEmpty && drawEmbedded(source, canvas, scene, dark,
+                        width.roundToInt(), height.roundToInt())) {
                     if (ambientNode.hasDisplayList()) {
                         ambientNode.discardDisplayList()
                         owner.invalidateAmbient()
@@ -744,11 +816,8 @@ internal object BilibiliCommentGlass {
                     val pad = NativeBackdropBlur.padding(blurRadius, 26f * density).roundToInt()
                     val w = width.roundToInt(); val h = height.roundToInt()
                     node.setPosition(-pad, -pad, w + pad, h + pad)
-                    val recording = node.beginRecording(w + pad * 2, h + pad * 2)
-                    recording.drawColor(sceneBaseColor)
-                    recording.translate(pad - bounds.left + owner.sceneBounds.left, pad - bounds.top + owner.sceneBounds.top)
-                    recording.drawRenderNode(scene)
-                    node.endRecording()
+                    legacy = true
+                    refresh(source, scene)
                     val postureView = owner.view.get()
                     postureView?.let { io.github.offlineglass.rendering.PostureGlass.sync(
                         lens, it, owner.config.postureEffectsEnabled && owner.config.liquidGlassEnabled && !owner.config.solidBarEnabled,

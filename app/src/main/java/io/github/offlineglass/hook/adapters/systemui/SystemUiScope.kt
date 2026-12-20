@@ -96,6 +96,7 @@ internal object SystemUiScope {
             override fun afterHookedMethod(p: MethodHookParam) {
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     // SystemUiMediaLayout.refresh() // Archived media-card layout experiment.
+                    SystemUiLockscreen.refresh()
                     SystemUiGlass.nativeAnimationFrame()
                 }
             }

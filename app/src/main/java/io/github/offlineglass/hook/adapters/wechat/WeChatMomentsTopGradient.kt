@@ -4,6 +4,8 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.ContextWrapper
 import android.graphics.Canvas
+import android.graphics.Rect
+import io.github.offlineglass.hook.glasmio.EdgeBlurBackdrop
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -17,7 +19,6 @@ import android.widget.TextView
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.compat.XposedHelpers
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -45,6 +46,8 @@ internal object WeChatMomentsTopGradient {
         val source = WeakReference(binding.source())
         private val messages = WeakReference(binding.feed())
         val originals = WeakHashMap<View, Drawable?>()
+        private val blur = EdgeBlurBackdrop()
+        private val blurArea = Rect()
         val gradient = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0, 0))
         var enabled = false
         private var config: GlassConfig? = null
@@ -151,6 +154,7 @@ internal object WeChatMomentsTopGradient {
         }
 
         fun detach() {
+            blur.clear()
             animator.cancel()
             dropActions()
             dropRefresh()
@@ -170,6 +174,7 @@ internal object WeChatMomentsTopGradient {
                 try { originals.forEach { (layer, background) -> layer.background = if (enabled) null else background } }
                 finally { writing = false }
                 if (!enabled) {
+                    blur.clear()
                     animator.cancel()
                     opacity = 0f
                     dropActions()
@@ -200,20 +205,31 @@ internal object WeChatMomentsTopGradient {
             drawOffsetY = (rootPosition[1] - frostPosition[1]).toFloat()
             bar.getLocationInWindow(headerPosition)
             val extension = ceil(24f * view.resources.displayMetrics.density).toInt()
-            val height = (headerPosition[1] - rootPosition[1] + bar.height + extension).coerceAtLeast(1)
+            val progressive = config?.topGradientBlurEnabled == true
+            val height = if (progressive) WeChatStatusGradientSurface.statusHeight(view)
+                else (headerPosition[1] - rootPosition[1] + bar.height + extension).coerceAtLeast(1)
             val tint = XposedHelpers.callMethod(view, "getFrostedColor") as Int
             val color = Color.rgb(Color.red(tint), Color.green(tint), Color.blue(tint))
             if (lastColor != color || lastHeight != height) {
+                view.invalidate()
                 lastColor = color; lastHeight = height
                 gradient.colors = intArrayOf((200 shl 24) or (color and 0xffffff),
                     (100 shl 24) or (color and 0xffffff), color and 0xffffff)
             }
             gradient.setBounds(0, 0, bar.width, height)
+            blurArea.set(gradient.bounds)
+            blurArea.offset(drawOffsetX.toInt(), drawOffsetY.toInt())
+            val page = if (progressive && height > 0 && opacity > 0f) source.get() else null
+            if (blur.sync(view, page)) view.invalidate()
         }
 
         fun draw(canvas: Canvas) {
             val view = frost.get() ?: return
             if (!enabled || opacity <= 0f || !view.isShown || gradient.bounds.isEmpty) return
+            if (config?.topGradientBlurEnabled == true) {
+                blur.draw(canvas, view, blurArea, opacity)
+                return
+            }
             val saved = canvas.save()
             canvas.translate(drawOffsetX, drawOffsetY)
             gradient.alpha = (opacity * 255).toInt()
@@ -305,23 +321,22 @@ internal object WeChatMomentsTopGradient {
         return null
     }
 
+    fun bindExisting(activity: Activity) {
+        if (::toolbarType.isInitialized && activityType.isInstance(activity)) bind(activity)?.configure()
+    }
+
     fun install(loader: ClassLoader) {
-        activityType = XposedHelpers.findClass("com.tencent.mm.plugin.sns.ui.improve.ImproveSnsTimelineUI", loader)
-        frostType = XposedHelpers.findClass("com.tencent.mm.ui.FrostedContentView", loader)
-        feedType = XposedHelpers.findClass("com.tencent.mm.plugin.sns.ui.improve.view.ImproveRecyclerView", loader)
-        overlayType = XposedHelpers.findClass("androidx.appcompat.widget.ActionBarOverlayLayout", loader)
-        headerType = XposedHelpers.findClass("androidx.appcompat.widget.ActionBarContainer", loader)
-        toolbarType = XposedHelpers.findClass("androidx.appcompat.widget.Toolbar", loader)
+        activityType = WeChatUiHooks.findClass("com.tencent.mm.plugin.sns.ui.improve.ImproveSnsTimelineUI", loader)
+        frostType = WeChatUiHooks.findClass("com.tencent.mm.ui.FrostedContentView", loader)
+        feedType = WeChatUiHooks.findClass("com.tencent.mm.plugin.sns.ui.improve.view.ImproveRecyclerView", loader)
+        overlayType = WeChatUiHooks.findClass("androidx.appcompat.widget.ActionBarOverlayLayout", loader)
+        headerType = WeChatUiHooks.findClass("androidx.appcompat.widget.ActionBarContainer", loader)
+        toolbarType = WeChatUiHooks.findClass("androidx.appcompat.widget.Toolbar", loader)
         // Native onScrolled writes the same 0..1 progress to android.R.id.text1
         // via MMActivity.setTitleAlpha after updating its frost. Read that public
         // View property at pre-draw, so AOT inlining of the tiny setter is harmless.
-        XposedBridge.hookAllMethods(Activity::class.java, "onPostResume", object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                val activity = param.thisObject as? Activity ?: return
-                if (activityType.isInstance(activity)) activity.window.decorView.post { bind(activity)?.configure() }
-            }
-        })
-        XposedBridge.hookAllMethods(frostType, "dispatchDraw", object : XC_MethodHook() {
+        // WeChatUiStartup routes the shared onPostResume event to bindExisting.
+        WeChatUiHooks.hookAllMethods(frostType, "dispatchDraw", object : XC_MethodHook() {
             private val saved = ThreadLocal.withInitial { ArrayDeque<Pair<View, Int>>() }
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as? View ?: return
@@ -341,7 +356,7 @@ internal object WeChatMomentsTopGradient {
                 states[entry.first]?.draw(param.args[0] as Canvas)
             }
         })
-        XposedBridge.hookAllMethods(View::class.java, "setBackgroundDrawable", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(View::class.java, "setBackgroundDrawable", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (writing) return
                 val view = param.thisObject as? View ?: return

@@ -52,7 +52,7 @@ internal object DouyinTopBar {
         sessions.values.asSequence().mapNotNull { it.get() }
             .singleOrNull { it.row.rootView === root && it.canOpenSearch() }
 
-    fun openSearch(root: View): Boolean = searchSession(root)?.tap(2, 0) == true
+    fun openSearch(root: View): Boolean = searchSession(root)?.openNativeSearch() == true
     private val main = Handler(Looper.getMainLooper())
     private val observed = WeakHashMap<View, Boolean>()
     private val recoveryAt = WeakHashMap<View, Long>()
@@ -380,7 +380,17 @@ internal object DouyinTopBar {
             inputs.clear(); suppressed = false
         }
 
-        fun canOpenSearch(): Boolean = active && bindingReady && right?.isAttachedToWindow == true
+        // Friends shares the home search action while the title row is offscreen.
+        fun canOpenSearch(): Boolean {
+            val button = right ?: return false
+            if (stopped || !suppressed || !row.isAttachedToWindow || !button.isAttachedToWindow ||
+                button.rootView !== row.rootView || (active && !bindingReady)) return false
+            var node: View? = button
+            while (node != null && node !== row) node = node.parent as? View
+            return node === row
+        }
+
+        fun openNativeSearch(): Boolean = right?.let { canOpenSearch() && click(it) } == true
 
         fun tap(role: Int, index: Int): Boolean {
             if (!active || !bindingReady) return false
@@ -403,7 +413,7 @@ internal object DouyinTopBar {
         }
 
         private fun click(target: View): Boolean {
-            if (!bindingReady || !target.isAttachedToWindow || target.rootView !== row.rootView ||
+            if ((!bindingReady && (target !== right || !canOpenSearch())) || !target.isAttachedToWindow || target.rootView !== row.rootView ||
                 (target !== left && target !== right && tabs.none { it.cell === target })) return false
             // Restore the exact saved flags for dispatch, then suppress again. Never arm ancestors.
             inputs.forEach { (v, input) -> v.isClickable = input.clickable; v.isLongClickable = input.longClickable; v.isFocusable = input.focusable }

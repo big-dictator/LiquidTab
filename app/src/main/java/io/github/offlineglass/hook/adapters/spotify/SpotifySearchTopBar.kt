@@ -64,7 +64,8 @@ internal object SpotifySearchTopBar {
         private var feed: ViewGroup?=null
         private var feedTop=0
         private var feedClip=true
-        private var feedBounds: Rect?=null
+        private var nativeFeedHeight=0
+        private var appliedFeedHeight=-1
         private var appliedFeedTop=-1
         private var rootTranslation=0f
         private var appliedRootTranslation: Float?=null
@@ -74,7 +75,7 @@ internal object SpotifySearchTopBar {
         private val rootLocation=IntArray(2)
         private var protection: ViewGroup?=null
         private val protectionAlpha=WeakHashMap<View,Float>()
-        private var attemptedPin=false
+        private var pinRetryAt=0L
         private var panel: GlassHostLayout?=null
         private var backdropSource: View?=null
         private var backdropAttempts=0
@@ -220,32 +221,39 @@ internal object SpotifySearchTopBar {
             return searchBinding.read(current)?.let(action)?.click()==true
         }
         private fun pin() {
-            if(attemptedPin)return
-            attemptedPin=true
             if(composeField)return
+            if(feed!=null) {
+                if(savedBehaviors.all { it.view.parent===bar?.parent && it.view.layoutParams===it.params })return
+                releaseFeed()
+            }
+            val now=SystemClock.uptimeMillis()
+            if(now<pinRetryAt)return
+            pinRetryAt=now+500L
             val view=bar ?: return
             val coordinator=view.parent as? ViewGroup ?: return
             fun read(target: View): Behavior? {
                 val params=target.layoutParams ?: return null
-                val field=params.javaClass.fields.filter { f ->
+                val field=(params.javaClass.fields + params.javaClass.declaredFields).distinct().filter { f ->
                     !java.lang.reflect.Modifier.isStatic(f.modifiers) && f.type.methods.any { m ->
                         m.returnType==Boolean::class.javaPrimitiveType && m.parameterCount==3 &&
                         m.parameterTypes[0].isInstance(coordinator) && ViewGroup::class.java.isAssignableFrom(m.parameterTypes[0]) &&
                         m.parameterTypes[0]!=ViewGroup::class.java && m.parameterTypes[1]==View::class.java && m.parameterTypes[2]==Int::class.javaPrimitiveType
                     }
                 }.singleOrNull()?.apply { isAccessible=true } ?: return null
+                field.isAccessible=true
                 val original=field.get(params) ?: return null
                 val setter=params.javaClass.methods.singleOrNull { it.parameterCount==1 && it.parameterTypes[0]==field.type && it.returnType==Void.TYPE } ?: return null
                 return Behavior(target,params,field,original,setter)
             }
             val recycler=find(coordinator,"browse_recycler_view") as? ViewGroup ?: return
+            if(recycler.parent!==coordinator)return
             val pair=listOfNotNull(read(view),read(recycler))
             if(pair.size!=2)return
             try {
                 pair.forEach { it.setter.invoke(it.params,null);it.view.requestLayout() }
                 savedBehaviors.addAll(pair)
                 feed=recycler;feedTop=recycler.paddingTop;feedClip=recycler.clipToPadding
-                feedBounds=Rect(recycler.left,recycler.top,recycler.right,recycler.bottom)
+                nativeFeedHeight=recycler.layoutParams.height
             } catch(error: Throwable) {
                 pair.forEach { runCatching { it.setter.invoke(it.params,it.original) } };throw error
             }
@@ -290,16 +298,22 @@ internal object SpotifySearchTopBar {
         }
         private fun layoutFeed() {
             val recycler=feed ?: return
-            val parent=root ?: return
-            val space=bar?.height ?: return
+            val parent=recycler.parent as? ViewGroup ?: return
+            if(parent!==bar?.parent || parent.height<=0)return
+            val space=bar?.height?.takeIf { it>0 } ?: return
             val top=feedTop+space+viewportLift
             if(recycler.paddingTop!=top)recycler.setPadding(recycler.paddingLeft,top,recycler.paddingRight,recycler.paddingBottom)
-            appliedFeedTop=top;recycler.clipToPadding=false
-            val height=parent.height+viewportLift
-            if(parent.width>0 && height>0 && (recycler.top!=0 || recycler.height!=height)) {
-                recycler.measure(View.MeasureSpec.makeMeasureSpec(parent.width,View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(height,View.MeasureSpec.EXACTLY))
-                recycler.layout(0,0,parent.width,height)
+            appliedFeedTop=top
+            if(recycler.clipToPadding)recycler.clipToPadding=false
+            // CoordinatorLayout owns traversal. Never dispatch a second RecyclerView
+            // layout from pre-draw or use a collapsing header as a clipping edge.
+            val params=recycler.layoutParams
+            // Use the window bottom as a cap even for wrap-content ancestors.
+            val height=minOf(parent.height,decor.height)+viewportLift
+            if(params.height!=height) {
+                params.height=height
+                recycler.layoutParams=params
+                appliedFeedHeight=height
             }
         }
         private fun layout() {
@@ -404,13 +418,7 @@ internal object SpotifySearchTopBar {
                 layer.addView(host,FrameLayout.LayoutParams(1,dp(48f)))
             }
         }
-        private fun restore() {
-            SpotifyTopContinuity.leave(activity,SpotifyTopContinuity.Page.SEARCH)
-            if(!config.enabled || activity.resources.configuration.orientation!=Configuration.ORIENTATION_PORTRAIT || stopped)nativeChrome.restore()
-            else nativeChrome.maintain()
-            if(!config.enabled || activity.resources.configuration.orientation!=Configuration.ORIENTATION_PORTRAIT || stopped) {
-                SpotifyLibraryCompose.clear(composeNodes,this);composeNodes=emptyList()
-            } else SpotifyLibraryCompose.maintain(composeNodes)
+        private fun releaseFeed() {
             savedBehaviors.forEach { saved -> runCatching {
                 if(saved.view.layoutParams===saved.params && saved.field.get(saved.params)==null)
                     saved.setter.invoke(saved.params,saved.original)
@@ -419,9 +427,19 @@ internal object SpotifySearchTopBar {
             feed?.let { recycler ->
                 if(recycler.paddingTop==appliedFeedTop)recycler.setPadding(recycler.paddingLeft,feedTop,recycler.paddingRight,recycler.paddingBottom)
                 if(feedClip && !recycler.clipToPadding)recycler.clipToPadding=true
-                feedBounds?.let { if(recycler.isAttachedToWindow)recycler.layout(it.left,it.top,it.right,it.bottom) }
+                if(appliedFeedHeight>0 && recycler.layoutParams.height==appliedFeedHeight)
+                    recycler.layoutParams=recycler.layoutParams.apply { height=nativeFeedHeight }
                 recycler.requestLayout()
-            };feed=null;feedBounds=null;appliedFeedTop=-1
+            };feed=null;appliedFeedHeight=-1;appliedFeedTop=-1
+        }
+        private fun restore() {
+            SpotifyTopContinuity.leave(activity,SpotifyTopContinuity.Page.SEARCH)
+            if(!config.enabled || activity.resources.configuration.orientation!=Configuration.ORIENTATION_PORTRAIT || stopped)nativeChrome.restore()
+            else nativeChrome.maintain()
+            if(!config.enabled || activity.resources.configuration.orientation!=Configuration.ORIENTATION_PORTRAIT || stopped) {
+                SpotifyLibraryCompose.clear(composeNodes,this);composeNodes=emptyList()
+            } else SpotifyLibraryCompose.maintain(composeNodes)
+            releaseFeed()
             root?.let { page -> if(page.translationY==appliedRootTranslation)page.translationY=rootTranslation }
             appliedRootTranslation=null;viewportLift=0
             if(!config.enabled || activity.resources.configuration.orientation!=Configuration.ORIENTATION_PORTRAIT || stopped) {
@@ -434,7 +452,7 @@ internal object SpotifySearchTopBar {
                 if(saved.padding && !saved.view.clipToPadding)saved.view.clipToPadding=true
             };viewportClips.clear()
             if(active) { activity.window.statusBarColor=oldStatus;activity.window.isStatusBarContrastEnforced=oldContrast }
-            attemptedPin=false;active=false;layer.visibility=View.GONE
+            pinRetryAt=0L;active=false;layer.visibility=View.GONE
             structure=null;bound=null;root=null;bar=null
             backdropSource=null;backdropAttempts=0
             semanticAttempts=0;semanticRetryAt=0L

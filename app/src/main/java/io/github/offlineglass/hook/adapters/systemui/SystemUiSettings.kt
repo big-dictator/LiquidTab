@@ -30,3 +30,6 @@ internal fun systemUiButtonBlurPx(radiusDp: Float, density: Float): Float =
     (radiusDp * density).roundToInt().toFloat()
 
 internal fun formatSystemUiButtonBlurPx(radiusPx: Float): String = "${radiusPx.roundToInt()} px"
+
+// The manager may open before the first SystemUI capability report.
+internal fun lockBlurLimit(reported: Int): Int = reported.takeIf { it > 0 } ?: 130

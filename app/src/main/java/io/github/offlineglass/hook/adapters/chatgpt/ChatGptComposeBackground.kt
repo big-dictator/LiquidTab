@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 
 /** Native draw replacement driven exclusively by the shared verified capability graph. */
 internal object ChatGptComposeBackground {
-    data class Shape(val path:Path,val radii:FloatArray,val width:Float,val height:Float,var contentClip:Path?=null)
+    data class Shape(val path:Path,val radii:FloatArray,val width:Float,val height:Float,var contentClip:Path?=null,var afterContent:((Canvas)->Unit)?=null)
     private val b get()=ChatGptBindings
     private val renderers=WeakHashMap<Any,(Any,Canvas,Shape)->Boolean>()
     private val extras=WeakHashMap<Any,java.lang.ref.WeakReference<Any>>()
@@ -27,10 +27,30 @@ internal object ChatGptComposeBackground {
     fun isGlassActive(owner: Any): Boolean =
         renderedGlass.containsKey(owner) && ChatGptPageSource.hasBackdrop(owner) && b.attached(owner)
 
+    // A sibling fade can draw while its parent is recording the backdrop.
+    // Recording forbids sampling that node recursively, but it does not undo
+    // an already painted editor or give the page its scrim back.
+    fun ownsDock(owner: Any): Boolean =
+        editorViews.containsKey(owner) && renderedGlass.containsKey(owner) && b.attached(owner)
+
     private fun suppressShadow(owner: Any) =
         nativeShadowInstalled && renderedGlass.containsKey(owner) && ChatGptPageSource.hasBackdrop(owner)
 
-    fun hasSkippedBorder(owner:Any)=false
+    private val borders = WeakHashMap<Any,java.lang.ref.WeakReference<Any>>()
+    private var borderType: Class<*>? = null
+    fun hasSkippedBorder(owner:Any)=borders.values.any { it.get() === owner }
+    fun installBorder() {
+        val draw = b.method("border.draw")
+        XposedBridge.hookMethod(draw, object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val owner = borders[param.thisObject]?.get() ?: return
+                if (!isGlassActive(owner)) return
+                b.call("scope.content",param.args[0])
+                param.result = null
+            }
+        })
+        borderType = draw.declaringClass
+    }
     fun hasSkippedShadow(owner:Any)=shadows.values.any {it.get()===owner}
     private fun painter(value:Any,owner:Any){
         painters[value]=java.lang.ref.WeakReference(owner)
@@ -78,6 +98,67 @@ internal object ChatGptComposeBackground {
         })
         nativeShadowInstalled = true
     }
+    // ComposerSurfaceFade is a tagged Box with a linear-brush Background. It
+    // is not a drawWithCache node and can be outside the editor's ancestors.
+    private val editorViews = WeakHashMap<Any,java.lang.ref.WeakReference<View>>()
+    private val fadeViews = WeakHashMap<Any,java.lang.ref.WeakReference<View>>()
+    // The inset-aware drawWithCache modifiers paint from a sibling or a
+    // page-wide ancestor. Their local bounds need not intersect the input.
+    fun ownsDockFade(node: Any, stage: String): Boolean {
+        val layout = b.layout(node) ?: return false
+        val view = b.read("layout.owner",layout) as? View ?: return false
+        if (fadeViews[node]?.get() !== view) fadeViews[node] = java.lang.ref.WeakReference(view)
+        val active = editorViews.any { (owner,host) -> host.get() === view && ownsDock(owner) }
+        ChatGptDiagnostics.report(view.context,stage,"same owner active=$active")
+        return active
+    }
+
+    // Material can be installed after Compose has cached a sibling's display list.
+    // Inspect only nearby branch roots once per binding, never the scrolling feed.
+    private fun discoverFades(ancestors: Set<Any>, view: View) {
+        val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any,Boolean>())
+        val queue = java.util.ArrayDeque<Pair<Any,Int>>()
+        ancestors.forEach { queue.add(it to 0) }
+        val background = b.type("background.type")
+        var budget = 1024
+        while(queue.isNotEmpty() && visited.size < 128 && budget > 0) {
+            val (layout,depth) = queue.removeFirst()
+            if (!visited.add(layout)) continue
+            val chain = b.read("layout.chain", layout) ?: continue
+            var current = b.read("chain.head", chain)
+            while (current != null && budget-- > 0) {
+                val node = current
+                if (ChatGptDockMasks.isDockBrush(node)) fadeViews[node] = java.lang.ref.WeakReference(view)
+                else if (background.isInstance(node)) suppressFade(node)
+                current = b.read("node.next",node)
+            }
+            if (depth < 2) b.children(layout).take(12).forEach { queue.add(it to depth+1) }
+        }
+    }
+
+    private fun suppressFade(node: Any): Boolean {
+        val gradient = b.optionalType("fade.gradient") ?: return false
+        if (!gradient.isInstance(b.read("fade.brush",node))) return false
+        val layout = b.layout(node) ?: return false
+        val view = b.read("layout.owner",layout) as? View ?: return false
+        val chain = b.read("layout.chain",layout) ?: return false
+        val tag = b.field("fade.tag")
+        var cursor = b.read("chain.head",chain)
+        repeat(32) {
+            val current = cursor ?: return false
+            if (tag.declaringClass.isInstance(current) && tag.get(current) == "ComposerSurfaceFade") {
+                if(fadeViews[node]?.get() !== view) fadeViews[node] = java.lang.ref.WeakReference(view)
+                val active = editorViews.any { (editor,host) -> host.get() === view && ownsDock(editor) }
+                ChatGptDiagnostics.report(view.context,"composerFade","tagged linear background suppressed=$active")
+                return active
+            }
+            cursor = b.read("node.next",current)
+        }
+        return false
+    }
+    private fun refreshFades(view: View) {
+        invalidate(fadeViews.filterValues { it.get() === view }.keys)
+    }
     fun installResolved(){
         check(!installed)
         ChatGptPageSource.installResolved()
@@ -86,6 +167,11 @@ internal object ChatGptComposeBackground {
                 val owner=param.thisObject
                 val renderer=renderers[owner]
                 if(renderer==null){
+                    if(runCatching { suppressFade(owner) }.getOrDefault(false)) {
+                        b.call("scope.content",param.args[0])
+                        param.result=null
+                        return
+                    }
                     val primary=extras[owner]?.get()?:return
                     if(renderedGlass.containsKey(primary)&&ChatGptPageSource.hasBackdrop(primary)){b.call("scope.content",param.args[0]);param.result=null}
                     return
@@ -124,6 +210,7 @@ internal object ChatGptComposeBackground {
                     val save=canvas.save()
                     try{shape.contentClip?.let(canvas::clipPath);b.call("scope.content",scope)}finally{canvas.restoreToCount(save)}
                     param.result=null
+                    shape.afterContent?.invoke(canvas)
                     painted = true
                 } catch (error: Exception) {
                     XposedBridge.log("[LiquidTab][ChatGPT] native draw contract: $error")
@@ -132,7 +219,9 @@ internal object ChatGptComposeBackground {
                     if (changed) {
                         val view = b.layout(owner)?.let { b.read("layout.owner", it) } as? View
                         view?.post {
+                            if (editorViews.containsKey(owner)) refreshFades(view)
                             invalidate(ownedExtras[owner].orEmpty().toSet())
+                            invalidate(borders.filterValues { it.get()===owner }.keys)
                             invalidate(shadows.filterValues { it.get() === owner }.keys)
                             ChatGptDockMasks.invalidate(owner)
                         }
@@ -143,7 +232,7 @@ internal object ChatGptComposeBackground {
         installed=true
     }
     fun find(
-        anchor: View, semanticsId: Int, bounds: Rect, composer: Boolean = false, dock: Boolean = false,
+        anchor: View, semanticsId: Int, bounds: Rect, dock: Boolean = false,
     ): Set<Any> = runCatching {
         val start = b.semanticLayout(anchor, semanticsId) ?: return emptySet()
         val layouts=linkedSetOf<Any>();val queue=java.util.ArrayDeque<Pair<Any,Int>>();queue.add(start to 0)
@@ -154,7 +243,8 @@ internal object ChatGptComposeBackground {
         layouts.addAll(ancestors)
         val maskCandidates = ArrayList<Triple<ChatGptDockMasks.Kind, Any, Any>>()
         val backgroundType = b.type("background.type")
-        val shadowType = if (composer && nativeShadowInstalled) b.method("shadow.draw").declaringClass else null
+        val shadowType = if (nativeShadowInstalled) b.method("shadow.draw").declaringClass else null
+        val nativeBorders=linkedSetOf<Any>()
         val backgrounds=linkedSetOf<Any>();val nativeShadows=linkedSetOf<Any>()
         val visited=java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any,Boolean>())
         for(layout in layouts){
@@ -169,9 +259,11 @@ internal object ChatGptComposeBackground {
                 }
                 val background = backgroundType.isInstance(node)
                 val shadow = shadowType?.isInstance(node) == true
-                if (background || shadow) {
+                val border = borderType?.isInstance(node) == true
+                if (background || shadow || border) {
                     val rect = screenBounds(node, anchor)
                     if(rect!=null&&abs(rect.left-bounds.left)<=3&&abs(rect.top-bounds.top)<=3&&abs(rect.width()-bounds.width())<=3&&abs(rect.height()-bounds.height())<=3){
+                        if(border)nativeBorders.add(node)
                         if(background)backgrounds.add(node)
                         if(shadow)nativeShadows.add(node)
                     }
@@ -180,6 +272,11 @@ internal object ChatGptComposeBackground {
             }
         }
         backgrounds.take(1).toSet().also { owners->owners.forEach {owner->
+            borders.entries.removeAll { it.value.get() === owner && it.key !in nativeBorders }
+            nativeBorders.forEach { node ->
+                borders[node] = java.lang.ref.WeakReference(owner)
+                b.invalidate(node)
+            }
             nativeShadows.forEach { node ->
                 runCatching {
                     bindPainter(node, owner)
@@ -187,9 +284,15 @@ internal object ChatGptComposeBackground {
                     b.invalidate(node)
                 }.onFailure { ChatGptDiagnostics.report(anchor.context, "nativeShadowBindingFailure", it.toString()) }
             }
+            if (dock && editorViews[owner]?.get() !== anchor) {
+                editorViews[owner] = java.lang.ref.WeakReference(anchor)
+                runCatching { discoverFades(ancestors,anchor) }.onFailure {
+                    ChatGptDiagnostics.report(anchor.context,"fadeDiscoveryFailure",it.toString())
+                }
+            }
             if (dock) runCatching { ChatGptDockMasks.bind(anchor, owner, bounds, maskCandidates) }
                 .onFailure { ChatGptDiagnostics.report(anchor.context, "dockGradientBindingFailure", it.toString()) }
-            if(composer)ownedExtras[owner]=backgrounds.filter {it!==owner}
+            ownedExtras[owner]=backgrounds.filter {it!==owner}
             ChatGptDiagnostics.report(anchor.context,"nativeDecoration","backgrounds=${backgrounds.size}; shadows=${nativeShadows.size}")
         }}
     }.getOrElse {ChatGptDiagnostics.report(anchor.context,"findFailure",it.toString());emptySet()}
@@ -221,9 +324,15 @@ internal object ChatGptComposeBackground {
     fun invalidate(nodes:Set<Any>){nodes.forEach {runCatching {b.invalidate(it)}}}
     fun replace(old:Set<Any>,next:Set<Any>,renderer:((Any,Canvas,Shape)->Boolean)?=null){
         (old-next).forEach {owner->
+            editorViews.remove(owner)?.get()?.let(::refreshFades)
             ChatGptDockMasks.clear(owner)
             renderers.remove(owner);renderedGlass.remove(owner);shapes.remove(owner);ownedExtras.remove(owner)?.forEach {runCatching {b.invalidate(it)}};ChatGptPageSource.unbind(owner)}
         next.forEach {if(renderer!=null)renderers[it]=renderer}
+        borders.entries.removeAll {
+            val removed = it.value.get()?.let(renderers::containsKey) != true
+            if (removed) runCatching { b.invalidate(it.key) }
+            removed
+        }
         shadows.entries.removeAll {
             val removed = it.value.get()?.let(renderers::containsKey) != true
             if (removed) runCatching { b.invalidate(it.key) }

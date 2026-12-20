@@ -35,6 +35,10 @@ extern "C" {__attribute__((visibility("hidden"))) uint64_t layout_data[40]{};__a
 struct Patch{uintptr_t off;void* hook;void** resume;uint32_t original;unsigned char* relay;bool borrowed;unsigned char previous_jump[64];};
 static uintptr_t base;static unsigned matches;static bool ready,enabled;
 extern "C" void layout_unlock_location_hook();
+#ifdef LIQUIDTAB_LSP_INPROCESS
+extern "C" void layout_sample_hook();
+extern "C" {__attribute__((visibility("hidden"))) void* layout_sample_resume;}
+#endif
 extern "C" void layout_indicator_anchor_hook();
 extern "C" void layout_drag_placeholder_y_hook();
 extern "C" {
@@ -55,6 +59,7 @@ __attribute__((visibility("hidden"))) uint64_t layout_height_percent=100;}
 static double layout_native_height,layout_returned_height,layout_icon_extent;static unsigned height_reads;
 static home_dock::GeometryInbox requested_dock_geometry;
 static home_dock::ParentHeightRecovery height_recovery;
+static home_dock::PositionRefresh position_refresh;
 static double position_native_height,position_icon_extent;
 static double expected_parent_height(){
  const auto native=position_native_height>0?position_native_height:layout_native_height;
@@ -68,20 +73,37 @@ void layout_position_height_hook();
 __attribute__((visibility("hidden"))) void* layout_position_height_resume;
 }
 static std::atomic<unsigned> height_recoveries;
-static unsigned height_reported_generation;
+static unsigned height_reported_generation,stack_before_viewport;
+static bool measured_baseline;
+static double retained_origin;
+static const char* dock_error="native_image";
+extern "C" __attribute__((visibility("default"))) const char* mi_home_bridge_last_error(){return dock_error;}
+static unsigned position_missed_generation;
+extern "C" {
+// Logical coordinates in the original parent, never screen pixels.
+__attribute__((visibility("hidden"))) double layout_stack_top,layout_stack_bottom,layout_cell_center;
+}
 static void(*report_dock_geometry)(unsigned,double,double);
 static std::atomic<bool> dock_binding_pending{false};
 static std::atomic<unsigned> dock_paint_reported{0};
+// One immutable sample per settled geometry for the manager's bounded ACK.
+// Publish the measured pixels, not the requested logical dimensions.
+struct DockPaintSample{ unsigned generation; double left,right,bottom,height; };
+static DockPaintSample dock_last_paint{};
 static bool dock_owner_bound;
 static int32_t dock_owner_id;
 static float dock_owner_viewport[2];
-struct DockPaintGeometry{double viewport_w=0,viewport_h=0,scale=0,height=0,width=0,margin=0;unsigned generation=0;double native_height=0,icon=0,maximum_margin=0,radius=-1;};
+#include "dock_backdrop.h"
+struct DockPaintGeometry{double viewport_w=0,viewport_h=0,scale=0,height=0,width=0,margin=0;unsigned generation=0;double native_height=0,icon=0,maximum_margin=0,radius=-1;int owner=-1;};
 static unsigned dock_density_bits;
 extern "C" __attribute__((visibility("default"))) float mi_home_dock_density(){
  const auto bits=__atomic_load_n(&dock_density_bits,__ATOMIC_ACQUIRE);
  float scale;memcpy(&scale,&bits,sizeof(scale));return scale;
 }
 static std::mutex dock_paint_mutex;static DockPaintGeometry dock_paint_geometry;
+static home_dock::InitialPaint initial_paint;
+static std::atomic<bool> initial_sample_ready{false};
+static unsigned paint_baselines;
 extern "C" {__attribute__((visibility("hidden"))) uint64_t layout_build_trace[4]{};__attribute__((visibility("hidden"))) uint64_t layout_delegate_trace[5]{};}
 static int (*copy_bindings)(home_semantics::Snapshot*);
 static uint64_t (*shortcut_scene_active)();
@@ -94,13 +116,30 @@ __attribute__((visibility("hidden"))) uintptr_t layout_refresh_native_load;
 __attribute__((visibility("hidden"))) uintptr_t layout_refresh_native_call;
 __attribute__((visibility("hidden"))) uintptr_t layout_refresh_after_call;
 }
-static bool layout_needs_parent_rebuild(){
- if(!height_contract.mark_element_dirty||!layout_refresh_native_call||!dock_owner_bound||
-    layout_menu_visible())return false;
- return home_dock::ParentHeightRecovery::mismatch(layout_parent_height,expected_parent_height());
+static bool layout_needs_parent_rebuild(unsigned generation){
+ if(!height_contract.mark_element_dirty||!layout_refresh_native_call||layout_menu_visible())return false;
+ return position_refresh.pending(generation)||(dock_owner_bound&&
+        home_dock::ParentHeightRecovery::mismatch(layout_parent_height,expected_parent_height()));
 }
 #include "dock_refresh_runtime.h"
+// A grid read can predate module activation, and semantic bounds can
+// include the title. The unmodified Stack must be identifiable before
+// its first painted margin, otherwise layout and paint wait on each other.
+extern "C" __attribute__((visibility("default"))) bool mi_home_matches_dock_backdrop(
+ int owner,float vw,float vh,float x,float y,float w,float h,float scale){
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return false;
+ std::lock_guard<std::mutex>hold(dock_paint_mutex);
+ const auto generation=__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE);
+ if(!__atomic_load_n(&layout_active,__ATOMIC_ACQUIRE))
+  return initial_paint.matches(generation,owner,vw,vh,x,y,w,h,scale);
+ return generation==dock_paint_geometry.generation&&
+        home_dock::matches_backdrop(dock_paint_geometry,owner,vw,vh,x,y,w,h,scale);
+}
 static bool layout_menu_visible(){return dock_menu_visible.load(std::memory_order_acquire);}
+static bool local_stack_placement(unsigned generation){
+ return !dock_has_writer()||position_missed_generation==generation||!height_recovery.can_retry()||
+        !height_contract.count||expected_parent_height()<=0;
+}
 static home_dock::BindingLifecycle binding_lifecycle;
 static void(*observe_bindings)(void(*)(const home_semantics::Snapshot*));
 static void on_owned_binding(const home_semantics::Snapshot*s){
@@ -116,17 +155,33 @@ static void layout_apply_requested_geometry(){
  const bool rebind=dock_binding_pending.load(std::memory_order_acquire)&&
   dock_binding_pending.exchange(false,std::memory_order_acq_rel);
  const bool settings_changed=requested.margin!=layout_margin_percent||requested.height!=layout_height_percent;
- if(!rebind&&!settings_changed)return;
- if(settings_changed||rebind)height_recovery.reset();
+ bool acquired=false;
+ if(initial_sample_ready.load(std::memory_order_acquire)&&
+    initial_sample_ready.exchange(false,std::memory_order_acq_rel)&&!rebind&&!settings_changed&&layout_maximum_margin<0){
+  std::lock_guard<std::mutex>hold(dock_paint_mutex);
+  const double fallback=initial_paint.take(__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE));
+  if(fallback>=0){
+   layout_maximum_margin=fallback;measured_baseline=true;acquired=true;++paint_baselines;
+  }
+ }
+ if(!rebind&&!settings_changed&&!acquired)return;
+ height_recovery.reset();
  bool same_viewport=true;
  if(rebind){
   home_semantics::Snapshot current{};
   same_viewport=dock_owner_bound&&copy_bindings(&current)&&current.has_hotseat&&
    current.viewport[0]==dock_owner_viewport[0]&&current.viewport[1]==dock_owner_viewport[1];
   dock_owner_bound=false;
-  if(!same_viewport){margin_alignment.reset();layout_indicator_ready=0;}
+  retained_origin=0;
+  if(!same_viewport){
+   if(measured_baseline){layout_maximum_margin=-1;measured_baseline=false;layout_margin_ready=0;}
+   margin_alignment.reset();layout_indicator_ready=0;
+   // Invalidate the wrapper and drag transform from the previous viewport.
+   layout_parent_width=0;layout_active=0;layout_shift=0;
+  }
  }
- if(settings_changed&&same_viewport)margin_alignment.rearm();
+ if(same_viewport)margin_alignment.rearm();
+ if(settings_changed)retained_origin=0;
  __atomic_store_n(&layout_margin_percent,requested.margin,__ATOMIC_RELEASE);
  __atomic_store_n(&layout_height_percent,requested.height,__ATOMIC_RELEASE);
  if(layout_maximum_margin>=0){
@@ -143,6 +198,8 @@ static Patch unlock_patch{};
 static unsigned protected_dock_sites;
 extern "C" {
 __attribute__((visibility("hidden"))) uint64_t layout_delegate_receiver=5;
+__attribute__((visibility("hidden"))) home_dock::CellWidths layout_cell_widths{};
+static_assert(sizeof(layout_cell_widths)==2*sizeof(double));
 __attribute__((visibility("hidden"))) int64_t layout_delegate_height_spill=-112;
 }
 static int modules(dl_phdr_info* i,size_t,void*){if(i->dlpi_name&&strstr(i->dlpi_name,"/libapp.so")){base=i->dlpi_addr;++matches;}return 0;}
@@ -155,13 +212,13 @@ __attribute__((constructor))static void prepare(){char n[128]{};FILE*f=fopen("/p
  auto resolve=owner?reinterpret_cast<bool(*)(HomeDockLayoutSites*,size_t)>(dlsym(owner,"mi_home_resolve_dock_layout")):nullptr;
  auto refresh=owner?reinterpret_cast<bool(*)(HomeDockRefreshSites*,size_t)>(dlsym(owner,"mi_home_resolve_dock_refresh")):nullptr;
  auto material=owner?reinterpret_cast<bool(*)(HomeMaterialRoleSites*,size_t)>(dlsym(owner,"mi_home_resolve_material_roles")):nullptr;
- const bool resolved=resolve&&resolve(&layout_native_contract,sizeof(layout_native_contract))&&
-  refresh&&refresh(&layout_refresh_contract,sizeof(layout_refresh_contract))&&
-  material&&material(&layout_material_contract,sizeof(layout_material_contract));
+ const bool layout_ok=resolve&&resolve(&layout_native_contract,sizeof(layout_native_contract));
+ const bool refresh_ok=layout_ok&&refresh&&refresh(&layout_refresh_contract,sizeof(layout_refresh_contract));
+ const bool resolved=refresh_ok&&material&&material(&layout_material_contract,sizeof(layout_material_contract));
+ dock_error=!layout_ok?"hotseat_layout":!refresh_ok?"build_dispatch":!resolved?"element_visitors":"site_table";
  if(owner)dlclose(owner);
  if(!resolved)return;
  const auto& current=layout_native_contract;
- layout_delegate_receiver=current.delegate_receiver;
  layout_delegate_height_spill=current.delegate_height_spill;
  const uintptr_t layout_sites[]={current.relayout,kDockRefreshChoose,kDockRefreshInvoke,current.outer,current.build,
   current.margin,current.delegate,current.center,current.x_full,current.x_packed};
@@ -169,6 +226,7 @@ __attribute__((constructor))static void prepare(){char n[128]{};FILE*f=fopen("/p
  for(unsigned index=0;index<patches.size();index++)patches[index].off=layout_sites[index];
  build_clip_resume=current.clip_resume;drag_return=current.drag_return;
  unlock_location=current.unlock.location;
+ if(current.margin_sample)patches.push_back({current.margin_sample,(void*)layout_sample_hook,&layout_sample_resume});
 #else
  for(const auto& check:kDockLayoutChecks)if(memcmp((void*)(base+check.offset),check.bytes,24)){__android_log_print(6,"LiquidTabHomeLayout","instruction contract mismatch %lx",check.offset);return;}
  bool unlock_verified=true;
@@ -200,11 +258,20 @@ __attribute__((constructor))static void prepare(){char n[128]{};FILE*f=fopen("/p
    layout_drag_placeholder_x_return=base+height_contract.drag_placeholder_x_return;
   }
  }
+ if(dock_direct_only()){
+  if(!height_contract.mark_element_dirty){dock_error="direct_dirty_contract";return;}
+  // No verified position callback: leave the native parent and its title
+  // calculation alone. Apply both settings to the owned child and delegate.
+  patches.erase(std::remove_if(patches.begin(),patches.end(),[](const Patch& p){
+   return p.hook==(void*)layout_margin_hook||p.hook==(void*)layout_height_hook;
+  }),patches.end());
+ }
  if(!height_contract.count&&geometry){
   auto describe=reinterpret_cast<const char*(*)()>(dlsym(runtime,"mi_home_dock_height_error"));
   if(describe)snprintf(height_binding_error,sizeof(height_binding_error),"%s",describe());
  }
  if(!height_contract.count)__android_log_print(ANDROID_LOG_ERROR,"LiquidTabHomeLayout","Dock height unavailable: %s",height_binding_error);
+ dock_error="layout_protection";
  // The engine can discard private AOT code pages while Home stays alive.
  // Register the exact validated patch list, including runtime-discovered
  // height sites, before writing any of the branch instructions.
@@ -236,7 +303,7 @@ __attribute__((constructor))static void prepare(){char n[128]{};FILE*f=fopen("/p
   __android_log_print(ANDROID_LOG_ERROR,"LiquidTabHomeLayout","Dock code-page protection rejected");
   return;
  }
- protected_dock_sites=sites.size();
+ protected_dock_sites=sites.size();dock_error="semantic_provider";
  void* provider=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_semantic_provider.so",RTLD_NOW|RTLD_NOLOAD);if(!provider)return;
  copy_bindings=(int(*)(home_semantics::Snapshot*))dlsym(provider,"mi_home_copy_semantic_bindings");if(!copy_bindings)return;
  observe_bindings=reinterpret_cast<decltype(observe_bindings)>(dlsym(provider,"mi_home_set_binding_observer"));if(!observe_bindings)return;
@@ -250,9 +317,10 @@ __attribute__((constructor))static void prepare(){char n[128]{};FILE*f=fopen("/p
  };
  for(auto& patch:patches)claim_relay(patch);
  if(unlock_patch.off)claim_relay(unlock_patch);
+ dock_error="frame_request";
  void* shell=dlopen("/data/local/tmp/liquidtab-home-probe/libliquidtab_home_shell_bootstrap_v3.so",RTLD_NOW|RTLD_NOLOAD);
  if(!shell)return;request_native_frame=reinterpret_cast<uint64_t(*)()>(dlsym(shell,"mi_home_request_owned_frame"));if(!request_native_frame)return;
- layout_build_clip_resume=base+build_clip_resume;layout_position_return=base+kDockPositionReturn;layout_skip_background_return=base+drag_return;ready=true;}
+ layout_build_clip_resume=base+build_clip_resume;layout_position_return=base+kDockPositionReturn;layout_skip_background_return=base+drag_return;dock_error="";ready=true;}
 extern "C" __attribute__((visibility("default"))) uintptr_t mi_home_bridge_target(){return ready?base+patches[0].off:0;}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_status(){return (layout_data[0]<<8)|(ready?1:0)|(enabled?2:0);}
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_metrics(){return (uintptr_t)layout_data;}
@@ -297,7 +365,7 @@ extern "C" __attribute__((visibility("default"))) uint64_t mi_home_bridge_set_en
   }
  }
  __atomic_store_n(&enabled,value!=0,__ATOMIC_RELEASE);
- if(value)observe_bindings(on_owned_binding);else binding_lifecycle.reset();
+ if(value){observe_bindings(on_owned_binding);request_frame();}else binding_lifecycle.reset();
  return mi_home_bridge_status();
 }
 
@@ -306,50 +374,98 @@ extern "C" __attribute__((visibility("hidden"))) void layout_prepare(double pare
  home_semantics::Snapshot semantic{};home_dock::Geometry next{};
  layout_data[2]++;
  const unsigned percent=__atomic_load_n(&layout_margin_percent,__ATOMIC_ACQUIRE);
- if(layout_maximum_margin<0||!copy_bindings(&semantic)||!semantic.has_hotseat)return;
- const bool same_owner=dock_owner_bound&&dock_owner_id==semantic.hotseat.id&&
+ const bool viewport=copy_bindings(&semantic)&&semantic.has_hotseat&&
+  semantic.viewport[0]>0&&semantic.viewport[1]>0&&std::isfinite(semantic.viewport[0])&&
+  std::isfinite(semantic.viewport[1])&&screen_w>0;
+ const bool same_owner=viewport&&dock_owner_bound&&dock_owner_id==semantic.hotseat.id&&
   dock_owner_viewport[0]==semantic.viewport[0]&&dock_owner_viewport[1]==semantic.viewport[1];
- if(!home_dock::resolve(semantic.viewport[0],semantic.viewport[1],semantic.hotseat.bounds,screen_w,parent_w,parent_h,next,layout_maximum_margin,percent,layout_parent_height,layout_native_height,same_owner))return;
+ const double observed=viewport?home_dock::retained_margin(semantic.viewport[0],semantic.viewport[1],
+                  semantic.hotseat.bounds,screen_w,parent_w,parent_h):-1;
+ if(layout_maximum_margin<0&&viewport){
+  if(observed>=0){
+   measured_baseline=true;layout_maximum_margin=observed;
+  }else if(home_dock::resolve_stack(screen_w,parent_w,parent_h,0,percent,semantic.viewport[0]/screen_w,next)){
+   std::lock_guard<std::mutex>hold(dock_paint_mutex);
+   initial_paint.arm(__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE),semantic.viewport[0],
+                     semantic.viewport[1],screen_w,parent_w,parent_h,semantic.hotseat.id);
+  }
+ }
+ // The producer itself is unique to Home's Hotseat. The assembly also checks
+ // its fresh glass child before wrapping it. Geometry never identifies a view.
+ if(!home_dock::resolve_stack(screen_w,parent_w,parent_h,layout_maximum_margin,percent,
+                              viewport?semantic.viewport[0]/screen_w:1.,next)){
+  layout_parent_width=0;layout_active=0;layout_shift=0;layout_indicator_ready=0;
+  return;
+ }
+ const unsigned generation=__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE);
+ const bool retained=local_stack_placement(generation);
+ // Physical calibration is relative to the glass actually painted, not
+ // the semantic bounds of a title or transient animation.
+ const double measured=(observed>=0?observed:next.margin)+retained_origin;
+ const auto native_target=expected_parent_height();
+ // Position can provide the original height even when the inline grid
+ // getter is absent. Do not scale a previously resized parent twice.
+ const auto target=(position_native_height>0||height_contract.count)&&!dock_direct_only()&&native_target>0?native_target:
+  home_dock::height(parent_h,layout_icon_extent,__atomic_load_n(&layout_height_percent,__ATOMIC_ACQUIRE));
+ const auto placement=home_dock::place_stack(parent_h,target,next.margin,measured,retained);
+ if(placement.center()!=layout_cell_center)__atomic_store_n(&layout_relayout_pending,1,__ATOMIC_RELEASE);
+ layout_stack_top=placement.top;layout_stack_bottom=placement.bottom;
+ layout_cell_center=placement.center();next.height=placement.height;
  if(!same_owner)__atomic_store_n(&layout_data[15],0,__ATOMIC_RELEASE);
- const float density=next.scale;unsigned bits;memcpy(&bits,&density,sizeof(bits));
- __atomic_store_n(&dock_density_bits,bits,__ATOMIC_RELEASE);
- dock_owner_bound=true;dock_owner_id=semantic.hotseat.id;
- dock_owner_viewport[0]=semantic.viewport[0];dock_owner_viewport[1]=semantic.viewport[1];
+ dock_owner_bound=viewport;
+ if(viewport){
+  const float density=next.scale;unsigned bits;memcpy(&bits,&density,sizeof(bits));
+  __atomic_store_n(&dock_density_bits,bits,__ATOMIC_RELEASE);
+  dock_owner_id=semantic.hotseat.id;
+  dock_owner_viewport[0]=semantic.viewport[0];dock_owner_viewport[1]=semantic.viewport[1];
+  layout_unlock_x=screen_w/2;layout_unlock_y=semantic.viewport[1]/next.scale-next.margin-next.height/2;
+ }else ++stack_before_viewport;
  layout_outer_delta=layout_maximum_margin-next.margin+margin_alignment.correction();layout_margin_ready=1;
- layout_unlock_x=screen_w/2;layout_unlock_y=semantic.viewport[1]/next.scale-next.margin-next.height/2;
  layout_indicator_dock_top=next.height+next.margin;
- layout_indicator_ready=1;
+ layout_indicator_ready=viewport;
  if(layout_parent_width!=parent_w||layout_parent_height!=parent_h||layout_span!=next.width-next.height)
   __atomic_store_n(&layout_relayout_pending,1,__ATOMIC_RELEASE);
+ layout_cell_widths=home_dock::cell_widths(parent_w,screen_w,next,layout_maximum_margin);
  layout_inset=next.inset;layout_parent_width=parent_w;layout_parent_height=parent_h;layout_span=next.width-next.height;
- if(height_recovery.can_retry()&&!layout_menu_visible()&&
+ if(!retained&&height_recovery.can_retry()&&!layout_menu_visible()&&
     __atomic_load_n(&served_generation,__ATOMIC_ACQUIRE)==__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE)&&
     home_dock::ParentHeightRecovery::mismatch(parent_h,expected_parent_height()))request_frame();
  double* data=reinterpret_cast<double*>(layout_data);
  data[1]=next.margin;data[4]=parent_w;data[5]=parent_h;data[6]=screen_w;data[7]=next.scale;data[8]=next.width;data[9]=next.inset;
- {std::lock_guard<std::mutex>hold(dock_paint_mutex);dock_paint_geometry={semantic.viewport[0],semantic.viewport[1],next.scale,parent_h,next.width,next.margin,__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE),
-   position_native_height>0?position_native_height:layout_native_height,
+ if(!viewport)return; // No fabricated density, preview or physical calibration.
+ {std::lock_guard<std::mutex>hold(dock_paint_mutex);dock_paint_geometry={semantic.viewport[0],semantic.viewport[1],next.scale,next.height,next.width,next.margin,generation,
+   position_native_height>0?position_native_height:height_contract.count&&!dock_direct_only()&&layout_native_height>0?layout_native_height:parent_h,
    position_native_height>0?position_icon_extent:layout_icon_extent,layout_maximum_margin,
-   dock_paint_geometry.scale==next.scale&&dock_paint_geometry.height==parent_h?dock_paint_geometry.radius:-1};}
+   dock_paint_geometry.scale==next.scale&&dock_paint_geometry.height==next.height?dock_paint_geometry.radius:-1,semantic.hotseat.id};}
 }
 
-// This is called only at the verified Dock parent margin argument, with its
-// original native double. It moves the whole native layout/hit-test parent.
-extern "C" __attribute__((visibility("hidden"))) double layout_outer_margin(double original){
- if(!std::isfinite(original)||original<0)return original;
+// Both producers read the original grid value. The position writer may run
+// before the center builder, especially on a cold start with titles enabled.
+static unsigned margin_samples;
+static void layout_set_margin_baseline(double original){
  const unsigned percent=__atomic_load_n(&layout_margin_percent,__ATOMIC_ACQUIRE);
  // GridController.hotSeatsMarginBottom is the original scalar consumed by
  // WidgetLocationCalculator. Overlay/rebind bounds may already be displaced.
- if(layout_maximum_margin!=original){
-  layout_maximum_margin=original;
+ if(layout_maximum_margin!=original||measured_baseline){
+  layout_maximum_margin=original;measured_baseline=false;retained_origin=0;
   margin_alignment.reset();
   __atomic_add_fetch(&refresh_generation,1,__ATOMIC_RELEASE);
   request_frame();
  }
  const double desired=layout_maximum_margin*percent/100.;layout_outer_delta=layout_maximum_margin-desired+margin_alignment.correction();layout_margin_ready=1;
  double* data=reinterpret_cast<double*>(layout_data);
- data[32]=layout_maximum_margin;data[33]=desired;data[34]=layout_outer_delta;data[38]=original;layout_data[35]=percent;++layout_data[36];
- return original-layout_outer_delta;
+ data[32]=layout_maximum_margin;data[33]=desired;data[34]=layout_outer_delta;data[38]=original;layout_data[35]=percent;
+}
+extern "C" __attribute__((visibility("hidden"))) void layout_sample_margin(double original){
+ if(!std::isfinite(original)||original<0)return;
+ ++margin_samples;
+ if(original!=layout_maximum_margin||!layout_margin_ready||measured_baseline)layout_set_margin_baseline(original);
+}
+extern "C" __attribute__((visibility("hidden"))) double layout_outer_margin(double original){
+ if(!std::isfinite(original)||original<0)return original;
+ layout_set_margin_baseline(original);
+ ++layout_data[36];
+ return dock_direct_only()?original:original-layout_outer_delta;
 }
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_dock_margin(uint64_t percent){
  if(!ready||percent>100)return 0;
@@ -359,7 +475,12 @@ extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_dock_marg
 extern "C" __attribute__((visibility("default"))) uint64_t mi_home_set_dock_geometry(uint64_t packed){
  const auto next=home_dock::GeometrySettings::decode(packed);
  if(!ready||!next.valid())return 0;
- if(requested_dock_geometry.submit(next))request_frame();
+ const bool changed=requested_dock_geometry.submit(next);
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)){
+  // No consumers are attached yet. Publish the pair before the first frame.
+  __atomic_store_n(&layout_margin_percent,next.margin,__ATOMIC_RELEASE);
+  __atomic_store_n(&layout_height_percent,next.height,__ATOMIC_RELEASE);
+ }else if(changed)request_frame();
  return 1;
 }
 
@@ -367,7 +488,7 @@ extern "C" __attribute__((visibility("hidden"))) uintptr_t layout_should_relayou
  if(!enabled||!layout_active||!__atomic_load_n(&layout_relayout_pending,__ATOMIC_ACQUIRE))return native;
  DockHeap h{heap<<32,nil,0};if(!h.object(delegate))return native;auto constraints=h.ref(delegate,27);if(!h.object(constraints))return native;
  double width=refresh_read<double>(constraints,15),height=refresh_read<double>(constraints,31);
- if(!std::isfinite(width)||!std::isfinite(height)||(width<layout_parent_width-.001||width>reinterpret_cast<double*>(layout_data)[6]+.001)||height<=0)return native;
+ if(!layout_cell_widths.accepts(width)||!std::isfinite(height)||height<=0)return native;
  ++layout_data[39];return nil+0x20;
 }
 extern "C" __attribute__((visibility("hidden"))) double layout_height_value(double native,uintptr_t config,uintptr_t heap,uintptr_t nil){
@@ -415,9 +536,9 @@ extern "C" __attribute__((visibility("hidden"))) double layout_position_height(d
 }
 
 static void layout_verify_parent_height(){
- if(!dock_owner_bound||layout_menu_visible())return;
+ if(!dock_owner_bound||layout_menu_visible()||!dock_has_writer())return;
  const auto generation=__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE);
- if(__atomic_load_n(&served_generation,__ATOMIC_ACQUIRE)!=generation)return;
+ if(position_missed_generation==generation||__atomic_load_n(&served_generation,__ATOMIC_ACQUIRE)!=generation)return;
  const double target=expected_parent_height();
  using Action=home_dock::ParentHeightRecovery::Action;
  const auto action=height_recovery.check(layout_parent_height,target);
@@ -477,7 +598,17 @@ extern "C" __attribute__((visibility("default"))) bool mi_home_dock_baseline(flo
  return true;
 }
 extern "C" __attribute__((visibility("default"))) void mi_home_observe_dock_paint(double x,double y,double w,double h,double scale,double radius){
- if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE)||!__atomic_load_n(&layout_active,__ATOMIC_ACQUIRE))return;
+ if(!__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
+ if(!__atomic_load_n(&layout_active,__ATOMIC_ACQUIRE)){
+  if(layout_menu_visible())return;
+  bool notify;
+  {
+   std::lock_guard<std::mutex>hold(dock_paint_mutex);
+   notify=initial_paint.observe(__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE),x,y,w,h,scale);
+  }
+  if(notify){initial_sample_ready.store(true,std::memory_order_release);request_frame();}
+  return;
+ }
  DockPaintGeometry g;{
   std::lock_guard<std::mutex>hold(dock_paint_mutex);
   g=dock_paint_geometry;
@@ -491,10 +622,17 @@ extern "C" __attribute__((visibility("default"))) void mi_home_observe_dock_pain
  if(layout_menu_visible()){margin_alignment.discard(generation);return;}
  const bool settled=__atomic_load_n(&served_generation,__ATOMIC_ACQUIRE)==generation;
  if(margin_alignment.observe(generation,settled,g.viewport_w,g.viewport_h,scale,g.height,g.width,g.margin,x,y,w,h))request_frame();
+ const double tolerance=std::fmax(1.,.25*scale);
  if(dock_paint_reported.load(std::memory_order_relaxed)!=generation&&settled&&
-    std::abs(w-g.width*scale)<=.25*scale&&std::abs(h-g.height*scale)<=.25*scale&&
-    std::abs(x-g.viewport_w/2)<=.25*scale&&std::abs(g.viewport_h-y-h/2-g.margin*scale)<=.25*scale&&
+    std::abs(w-g.width*scale)<=tolerance&&std::abs(h-g.height*scale)<=tolerance&&
+    std::abs(x-g.viewport_w/2)<=tolerance&&std::abs(g.viewport_h-y-h/2-g.margin*scale)<=tolerance&&
     dock_paint_reported.exchange(generation,std::memory_order_relaxed)!=generation){
+  {
+   std::lock_guard<std::mutex>hold(dock_paint_mutex);
+   if(dock_paint_geometry.generation!=generation)return;
+   dock_last_paint={generation,x-w*.5,g.viewport_w-x-w*.5,g.viewport_h-y-h*.5,h};
+  }
+  if(report_dock_geometry)report_dock_geometry(generation,h/scale,g.height);
   __android_log_print(ANDROID_LOG_INFO,"LiquidTabHomeLayout",
     "Dock painted generation=%u logical=%.3fx%.3f margin=%.3f center_px=%.1f,%.1f viewport_px=%.0fx%.0f measured_bottom=%.3f",
     generation,g.width,g.height,g.margin,x,y,g.viewport_w,g.viewport_h,(g.viewport_h-y-h/2)/scale);
@@ -503,7 +641,8 @@ extern "C" __attribute__((visibility("default"))) void mi_home_observe_dock_pain
 static bool layout_consume_alignment(){
  const auto generation=__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE);
  if(layout_menu_visible()){margin_alignment.discard(generation);return false;}
- if(!margin_alignment.consume(generation))return false;
+ const bool local=local_stack_placement(generation);
+ if(!margin_alignment.consume(generation,local?&retained_origin:nullptr))return false;
  if(layout_maximum_margin>=0)layout_outer_delta=layout_maximum_margin*(100-__atomic_load_n(&layout_margin_percent,__ATOMIC_ACQUIRE))/100.+margin_alignment.correction();
  __atomic_store_n(&layout_relayout_pending,1,__ATOMIC_RELEASE);__atomic_add_fetch(&refresh_generation,1,__ATOMIC_RELEASE);++dock_refresh_trace.requests;return true;
 }
@@ -516,7 +655,14 @@ extern "C" __attribute__((visibility("default"))) const char*mi_home_layout_diag
   const auto expected=0x14000000u|uint32_t(((target-site)>>2)&0x3ffffffu);
   if(target&&__atomic_load_n(reinterpret_cast<const uint32_t*>(site),__ATOMIC_RELAXED)==expected)++intact_sites;
  }
- static char text[1360];snprintf(text,sizeof(text),"height_pct=%llu height_reads=%u height_sites=%u height_binding=%s native_h=%.3f returned_h=%.3f icon_extent=%.3f delegate_seen=%llu delegate_stage=%llu delegate_width=%.3f cell_h=%.3f center_y=%.3f center_shift=%.3f origin_correction=%.3f dock_build=%llu stage=%llu child_cid=%llu free=%llu prepare=%llu outer=%llu requests=%llu walks=%llu delivered=%llu missing=%llu phase=%llu native_margin=%.3f desired_margin=%.3f parent=%.3fx%.3f unlock_ready=%llu unlock_wrapped=%llu unlock_locations=%llu indicator_native=%u indicator_bound=%d indicator_reads=%llu position_written_h=%.3f height_recoveries=%u positioned_parent_bound=%d positioned_parent_refreshes=%llu position_calls=%llu position_matches=%u position_workers=%u position_misses=%u",
+ DockPaintSample paint;
+ {std::lock_guard<std::mutex>hold(dock_paint_mutex);paint=dock_last_paint;}
+ const bool aligned=paint.generation&&paint.generation==__atomic_load_n(&refresh_generation,__ATOMIC_ACQUIRE);
+ static char text[1800];
+ int prefix=aligned?snprintf(text,sizeof(text),"dock_paint_aligned=1 dock_lrbh_px=%.1f/%.1f/%.1f/%.1f ",
+    paint.left,paint.right,paint.bottom,paint.height):snprintf(text,sizeof(text),"dock_paint_aligned=0 ");
+ if(prefix<0||size_t(prefix)>=sizeof(text))return "";
+ snprintf(text+prefix,sizeof(text)-prefix,"height_pct=%llu height_reads=%u height_sites=%u height_binding=%s native_h=%.3f returned_h=%.3f icon_extent=%.3f delegate_seen=%llu delegate_stage=%llu delegate_width=%.3f cell_h=%.3f center_y=%.3f center_shift=%.3f origin_correction=%.3f dock_build=%llu stage=%llu child_cid=%llu free=%llu prepare=%llu outer=%llu requests=%llu walks=%llu delivered=%llu missing=%llu phase=%llu native_margin=%.3f desired_margin=%.3f parent=%.3fx%.3f unlock_ready=%llu unlock_wrapped=%llu unlock_locations=%llu indicator_native=%u indicator_bound=%d indicator_reads=%llu position_written_h=%.3f height_recoveries=%u positioned_parent_bound=%d positioned_parent_refreshes=%llu position_calls=%llu position_matches=%u position_workers=%u position_misses=%u",
   (unsigned long long)layout_height_percent,height_reads,height_contract.count,height_contract.count?"ready":height_binding_error,layout_native_height,layout_returned_height,layout_icon_extent,(unsigned long long)layout_delegate_trace[0],(unsigned long long)layout_delegate_trace[1],reinterpret_cast<double*>(layout_delegate_trace)[2],reinterpret_cast<double*>(layout_delegate_trace)[3],reinterpret_cast<double*>(layout_data)[10],layout_shift,margin_alignment.correction(),(unsigned long long)layout_build_trace[0],(unsigned long long)layout_build_trace[1],(unsigned long long)layout_build_trace[2],(unsigned long long)layout_build_trace[3],
   (unsigned long long)layout_data[2],(unsigned long long)layout_data[36],(unsigned long long)dock_refresh_trace.requests,(unsigned long long)dock_refresh_trace.walks,(unsigned long long)dock_refresh_trace.delivered,(unsigned long long)dock_refresh_trace.missing,(unsigned long long)dock_refresh_trace.phase,layout_maximum_margin,reinterpret_cast<double*>(layout_data)[1],layout_parent_width,layout_parent_height,
   (unsigned long long)layout_unlock_ready,(unsigned long long)layout_unlock_wraps,(unsigned long long)layout_unlock_locations,
@@ -533,5 +679,9 @@ extern "C" __attribute__((visibility("default"))) const char*mi_home_layout_diag
   unsigned(layout_menu_visible()),dock_menu_deferrals.load(std::memory_order_relaxed),position_writes.load(std::memory_order_relaxed),
   protected_dock_sites,intact_sites,unsigned(layout_drag_placeholder_x_return!=0),
   (unsigned long long)layout_drag_placeholder_writes,layout_drag_placeholder_shift);
+ const auto end=strlen(text);
+ snprintf(text+end,sizeof(text)-end," dock_dispatch=%s state_refresh=%u margin_reads=%u early_stack=%u stack_top=%.3f stack_bottom=%.3f cell_center=%.3f paint_baselines=%u",
+  dock_direct_only()?"element":dock_has_writer()?"position":"stack",dock_direct_rebuilds,
+  margin_samples,stack_before_viewport,layout_stack_top,layout_stack_bottom,layout_cell_center,paint_baselines);
  return text;
 }

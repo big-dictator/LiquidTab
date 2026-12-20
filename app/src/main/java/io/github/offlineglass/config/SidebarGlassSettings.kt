@@ -1,6 +1,21 @@
 package io.github.offlineglass.config
 
+enum class SidebarMode {
+    NATIVE, GLASMIO, LEGACY;
+
+    companion object {
+        fun resolve(enabled: Boolean, glasmio: Boolean) = when {
+            !enabled -> NATIVE
+            glasmio -> GLASMIO
+            else -> LEGACY
+        }
+    }
+}
+
+internal val GlassConfig.sidebarMode get() = SidebarMode.resolve(enabled, sidebarGlasmio)
+
 internal object SidebarGlassSettings {
+    const val GLASMIO = "sidebar_glasmio"
     const val BLUR = "sidebar_glass_blur_dp"
     const val REFRACTION_RANGE = "sidebar_glass_refraction_range_dp"
     const val REFRACTION_STRENGTH = "sidebar_glass_refraction_strength_percent"

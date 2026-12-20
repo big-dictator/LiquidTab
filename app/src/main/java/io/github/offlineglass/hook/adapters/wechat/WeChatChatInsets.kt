@@ -18,7 +18,6 @@ import android.view.WindowInsets
 import io.github.offlineglass.hook.GlassInstaller
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import java.util.WeakHashMap
 
 /** Keep navigation spacing local to the active conversation layout. */
@@ -30,6 +29,34 @@ internal object WeChatChatInsets {
     private val observed = WeakHashMap<View, Unit>()
     private val gestureFeeds = java.util.Collections.newSetFromMap(WeakHashMap<View, Boolean>())
     private val mainHandler = Handler(Looper.getMainLooper())
+    private const val CHAT_LAYOUT = "com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout"
+
+    // The page, host and Activity can each come from different defining loaders.
+    // Check the live hierarchy once at attach, including notification subclasses.
+    internal fun hasType(view: Any, name: String): Boolean {
+        var type: Class<*>? = view.javaClass
+        while (type != null) {
+            if (type.name == name) return true
+            type = type.superclass
+        }
+        return false
+    }
+
+    internal fun embeddedHost(page: View): ViewGroup? {
+        var ancestor = page.parent as? ViewGroup
+        while (ancestor != null) {
+            if (hasType(ancestor, "com.tencent.mm.ui.tools.TestTimeForChatting")) return ancestor
+            ancestor = ancestor.parent as? ViewGroup
+        }
+        return null
+    }
+
+    fun bindExisting(view: View) {
+        if (view !is ViewGroup || !hasType(view, CHAT_LAYOUT) || observed.put(view, Unit) != null) return
+        val binding = ChatBinding(view)
+        view.addOnAttachStateChangeListener(binding)
+        if (view.isAttachedToWindow) binding.onViewAttachedToWindow(view)
+    }
 
     fun setGestureFeed(page: View, enabled: Boolean) {
         if (enabled) gestureFeeds.add(page) else gestureFeeds.remove(page)
@@ -50,28 +77,16 @@ internal object WeChatChatInsets {
     }
 
     fun install(loader: ClassLoader) {
-        val pageType = Class.forName("com.tencent.mm.pluginsdk.ui.chat.ChattingUILayout", false, loader)
+        val pageType = WeChatUiHooks.findClass(CHAT_LAYOUT, loader)
             .asSubclass(ViewGroup::class.java)
-        val embeddedType = Class.forName("com.tencent.mm.ui.tools.TestTimeForChatting", false, loader)
-            .asSubclass(ViewGroup::class.java)
-        val standaloneType = try {
-            Class.forName("com.tencent.mm.ui.chatting.ChattingUI", false, loader).asSubclass(Activity::class.java)
-        } catch (_: ClassNotFoundException) {
-            null
-        }
-
-        XposedBridge.hookAllConstructors(pageType, object : XC_MethodHook() {
+        WeChatUiHooks.hookAllConstructors(pageType, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
-                val page = param.thisObject as? ViewGroup ?: return
-                if (observed.put(page, Unit) != null) return
-                val binding = ChatBinding(page, embeddedType, standaloneType)
-                page.addOnAttachStateChangeListener(binding)
-                if (page.isAttachedToWindow) binding.onViewAttachedToWindow(page)
+                bindExisting(param.thisObject as? View ?: return)
             }
         })
 
-        val windowType = Class.forName("com.android.internal.policy.PhoneWindow", false, loader)
-        XposedBridge.hookAllMethods(windowType, "setNavigationBarColor", object : XC_MethodHook() {
+        val windowType = WeChatUiHooks.findClass("com.android.internal.policy.PhoneWindow", loader)
+        WeChatUiHooks.hookAllMethods(windowType, "setNavigationBarColor", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val color = param.args.firstOrNull() as? Int ?: return
                 if (Color.alpha(color) < 224) return
@@ -110,8 +125,6 @@ internal object WeChatChatInsets {
 
     private class ChatBinding(
         private val page: ViewGroup,
-        private val embeddedType: Class<out ViewGroup>,
-        private val standaloneType: Class<out Activity>?,
     ) : View.OnAttachStateChangeListener, ViewTreeObserver.OnPreDrawListener {
         private var observer: ViewTreeObserver? = null
         private var activity: Activity? = null
@@ -119,6 +132,7 @@ internal object WeChatChatInsets {
         private var standaloneImmersed = false
         private var edgeChild: View? = null
         private var edgeWrapper: ViewGroup? = null
+        private var edgeChecked = false
         private var originalMargin = 0
         private var ownedMargin: Int? = null
         private var openedPadding = false
@@ -159,10 +173,9 @@ internal object WeChatChatInsets {
         override fun onViewAttachedToWindow(v: View) {
             val host = activityOf(page) ?: return
             if (host.isFinishing || host.isDestroyed) return
-            val container = findOwner()
+            val container = embeddedHost(page)
             // Notification chats subclass ChattingUI and use the same message layout.
-            if (container == null && standaloneType?.isInstance(host) != true) return
-            if (container == null) WeChatChatExitTrace.observe(host)
+            if (container == null && !hasType(host, "com.tencent.mm.ui.chatting.ChattingUI")) return
             activity = host
             changeOwner(container)
             observer = page.viewTreeObserver.also { it.addOnPreDrawListener(this) }
@@ -197,15 +210,6 @@ internal object WeChatChatInsets {
             lastFillLeft = Int.MIN_VALUE
         }
 
-        private fun findOwner(): View? {
-            var ancestor = page.parent as? View
-            while (ancestor != null) {
-                if (embeddedType.isInstance(ancestor)) return ancestor
-                ancestor = ancestor.parent as? View
-            }
-            return null
-        }
-
         override fun onPreDraw(): Boolean {
             val host = activity ?: return true
             if (host.isFinishing || host.isDestroyed) return true
@@ -217,12 +221,15 @@ internal object WeChatChatInsets {
                 // same fitting through the IME animation while the feed is bound.
                 val active = page.isShown && page.height > 0 && page in gestureFeeds
                 setStandaloneImmersed(host, active)
-                if (active) extendEdge(root) else restoreEdge()
+                if (active) extendEdge(root, standalone = true) else restoreEdge()
                 return true
             }
             if (currentOwner.rootView !== root) return true
             val enabled = HookConfigReader.startupSnapshot("com.tencent.mm")?.enabled != false &&
                 immersiveRoots[root] != false
+            if (enabled && page.isShown && page.height > 0 && page in gestureFeeds) {
+                extendEdge(root, standalone = false)
+            } else if (edgeChecked) restoreEdge()
             if (!page.isShown || page.height <= 0 || root.height <= 0) {
                 updateFill(currentOwner, root, 0)
                 // Keep the outgoing conversation's measured geometry.
@@ -275,52 +282,53 @@ internal object WeChatChatInsets {
             ownedMargin = null
             edgeChild = null
             edgeWrapper = null
+            edgeChecked = false
         }
 
-        // Standalone ChattingUI can reserve a navigation strip outside
-        // android.R.id.content. The message list can only extend to that
-        // container's bottom. Reclaim just the measured gesture inset.
-        private fun extendEdge(root: View) {
+        // WeChat can paint a solid strip *after* drawing descendants in either
+        // window. Walk the actual chat branch once, never an unrelated sibling.
+        private fun extendEdge(root: View, standalone: Boolean) {
             if (Build.VERSION.SDK_INT < 30) return
             val insets = root.rootWindowInsets ?: return
-            if (insets.isVisible(WindowInsets.Type.ime())) return
-            val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
-            if (nav <= 0 || insets.getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement()).bottom > 0) {
+            if (insets.isVisible(WindowInsets.Type.ime()) || insets.getInsets(WindowInsets.Type.ime()).bottom > 0) return
+            val buttons = insets.getInsetsIgnoringVisibility(WindowInsets.Type.tappableElement())
+            if (buttons.bottom > 0 || buttons.left > 0 || buttons.right > 0) {
                 restoreEdge()
                 return
             }
-            if (edgeChild?.parent !== edgeWrapper || edgeChild?.rootView !== root) {
+            if (edgeChecked && edgeWrapper == null) return
+            if (!edgeChecked || edgeChild?.parent !== edgeWrapper || edgeChild?.rootView !== root) {
                 restoreEdge()
-                var child = root.findViewById<View>(android.R.id.content) ?: return
-                var parent = child.parent as? ViewGroup ?: return
-                for (depth in 0 until 12) {
-                    if (parent.javaClass.name == "com.tencent.mm.ui.widget.EdgeToEdgeWrapperLayout") {
-                        edgeChild = child
-                        edgeWrapper = parent
-                        val type = parent.javaClass
-                        edgeColor = runCatching {
-                            val getter = type.getMethod("getNavigationBarBackgroundColor")
-                            val setter = type.getMethod("setNavigationBarBackgroundColor", Integer.TYPE)
-                            check(getter.returnType == Integer.TYPE && setter.returnType == Void.TYPE)
-                            check(!java.lang.reflect.Modifier.isStatic(getter.modifiers) &&
-                                !java.lang.reflect.Modifier.isStatic(setter.modifiers))
-                            EdgeColor(getter, setter)
-                        }.onFailure {
-                            android.util.Log.w("LiquidTabWeChatInsets", "Navigation background contract unavailable", it)
-                        }.getOrNull()
-                        break
-                    }
-                    child = parent
-                    parent = child.parent as? ViewGroup ?: return
-                }
+                edgeChecked = true
+                val child = generateSequence<View>(page) { it.parent as? View }.take(20)
+                    .singleOrNull { view -> (view.parent as? ViewGroup)?.let {
+                        hasType(it, "com.tencent.mm.ui.widget.EdgeToEdgeWrapperLayout")
+                    } == true } ?: return
+                val parent = child.parent as? ViewGroup ?: return
+                val type = parent.javaClass
+                edgeColor = runCatching {
+                    val getter = type.getMethod("getNavigationBarBackgroundColor")
+                    val setter = type.getMethod("setNavigationBarBackgroundColor", Integer.TYPE)
+                    check(getter.returnType == Integer.TYPE && setter.returnType == Void.TYPE)
+                    check(!java.lang.reflect.Modifier.isStatic(getter.modifiers) &&
+                        !java.lang.reflect.Modifier.isStatic(setter.modifiers))
+                    EdgeColor(getter, setter)
+                }.onFailure {
+                    android.util.Log.w("LiquidTabWeChatInsets", "Navigation background contract unavailable", it)
+                }.getOrNull() ?: return
+                edgeChild = child
+                edgeWrapper = parent
             }
             val child = edgeChild ?: return
             val wrapper = edgeWrapper ?: return
-            if (child.isLayoutRequested || child.width != wrapper.width || wrapper.height != root.height) return
-            val params = child.layoutParams as? ViewGroup.MarginLayoutParams ?: return
-            val gap = wrapper.height - child.bottom
-            // dispatchDraw paints a separate opaque strip after drawing the child.
-            if (gap == 0 || kotlin.math.abs(gap - nav) <= 1) edgeColor?.let { field ->
+            if (child.isLayoutRequested || child.width != wrapper.width || wrapper.width != root.width) return
+            if (wrapper.height != root.height) {
+                wrapper.getLocationInWindow(ownerPosition)
+                if (ownerPosition[1] + wrapper.height != root.height) return
+            }
+            // A consumed navigation inset can be zero even though the wrapper
+            // still paints its own strip. The color writer does not relayout.
+            edgeColor?.let { field ->
                 runCatching {
                     val color = field.read(wrapper)
                     if (color != Color.TRANSPARENT) {
@@ -330,7 +338,13 @@ internal object WeChatChatInsets {
                     }
                 }.onFailure { edgeColor = null }
             }
-            if (gap <= 0 || kotlin.math.abs(gap - nav) > 1 || params.bottomMargin == ownedMargin) return
+            // Preserve the proven standalone fitting only for an exact match.
+            // Other layouts extend their drawing without changing margins.
+            if (!standalone || wrapper.height != root.height) return
+            val nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+            val gap = wrapper.height - child.bottom
+            val params = child.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+            if (nav <= 0 || gap <= 0 || kotlin.math.abs(gap - nav) > 1 || params.bottomMargin == ownedMargin) return
             originalMargin = params.bottomMargin
             params.bottomMargin -= gap
             ownedMargin = params.bottomMargin

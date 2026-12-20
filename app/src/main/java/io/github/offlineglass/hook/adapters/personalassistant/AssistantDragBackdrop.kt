@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.view.View
+import android.view.SurfaceControl
 import android.view.WindowManager
 import java.lang.ref.WeakReference
 import kotlin.math.ceil
@@ -17,14 +18,26 @@ import kotlin.math.floor
 internal class AssistantDragBackdrop(
     view: View,
     val spec: AssistantDesktopWidgetEffect.Spec,
-    val shape: AssistantDesktopWidgetEffect.Geometry,
+    shape: AssistantDesktopWidgetEffect.Geometry,
+    private val panel: Boolean = false,
 ) {
+    var shape = shape
+        private set
+
+    fun resize(next: AssistantDesktopWidgetEffect.Geometry) {
+        check(panel)
+        if (shape == next) return
+        shape = next
+        mapping = null
+        current = null
+        session?.resize(next)
+    }
     private val transform = Matrix()
     private val inverse = Matrix()
     private val values = FloatArray(9)
     private val bounds = RectF()
     // StackBlurColorUtil writes this native role tag after every setMiSelfBlur change.
-    private val selfBlurTag = view.resources.getIdentifier("tag_current_blur_radius", "id", AssistantGlass.PACKAGE)
+    private val selfBlurTag = if (panel) 0 else view.resources.getIdentifier("tag_current_blur_radius", "id", AssistantGlass.PACKAGE)
     private var density = view.resources.displayMetrics.density
     private var dark = AssistantLiveGlass.isDark(view)
     private var mapping: AssistantDesktopWidgetEffect.Mapping? = null
@@ -59,9 +72,10 @@ internal class AssistantDragBackdrop(
     // Off-window pages can become visible in a single native reorder. Keep a prepared
     // material on the node even before the compositor has a non-empty crop to sample.
     private fun uncropped(view: View): RenderEffect? =
-        current ?: AssistantDesktopWidgetEffect.create(view, spec, shape)?.also { current = it }
+        current ?: if (panel) resolveEffect(view, 0f, 0f, 1f, 0f, 0f, 1f, view.width, view.height, 1f)
+        else AssistantDesktopWidgetEffect.create(view, spec, shape)?.also { current = it }
 
-    fun resolve(view: View, target: View = view): RenderEffect? {
+    fun resolve(view: View, target: View = view, bufferTransform: Int = 0): RenderEffect? {
         // The grid animates expandedAlpha on the widget host, then transfers it to the
         // card for collapse. The backdrop on the card must inherit just the intervening
         // content opacity. The compositor already applies the card's own alpha.
@@ -160,7 +174,18 @@ internal class AssistantDragBackdrop(
         val yx = b * stepX
         val xy = c * stepY
         val yy = d * stepY
-        val clipped = left != bounds.left || top != bounds.top || right != bounds.right || bottom != bounds.bottom
+        // An overlay's root buffer can be pre-rotated by Vulkan. Offscreen layers
+        // are always in local coordinates, even on a rotated display.
+        if (panel && layer == null) when (bufferTransform) {
+            SurfaceControl.BUFFER_TRANSFORM_ROTATE_90 -> return resolveEffect(view,
+                ox + xy * height, oy + yy * height, -xy, -yy, xx, yx, height, width, opacity)
+            SurfaceControl.BUFFER_TRANSFORM_ROTATE_180 -> return resolveEffect(view,
+                ox + xx * width + xy * height, oy + yx * width + yy * height,
+                -xx, -yx, -xy, -yy, width, height, opacity)
+            SurfaceControl.BUFFER_TRANSFORM_ROTATE_270 -> return resolveEffect(view,
+                ox + xx * width, oy + yx * width, xy, yy, -xx, -yx, height, width, opacity)
+        }
+        val clipped = panel || left != bounds.left || top != bounds.top || right != bounds.right || bottom != bounds.bottom
         val clampWidth = if (clipped) width else 0
         val clampHeight = if (clipped) height else 0
         return resolveEffect(view, ox, oy, xx, yx, xy, yy, clampWidth, clampHeight, opacity)
@@ -174,12 +199,12 @@ internal class AssistantDragBackdrop(
             old.localXPerPixelY == xy && old.localPerPixelY == yy &&
             old.imageWidth == clampWidth && old.imageHeight == clampHeight && old.opacity == opacity) return current
         val next = AssistantDesktopWidgetEffect.Mapping(ox, oy, xx, yy, clampWidth, clampHeight, yx, xy, opacity)
-        val shared = opacity == 1f && clampWidth == 0 && clampHeight == 0 &&
+        val shared = !panel && opacity == 1f && clampWidth == 0 && clampHeight == 0 &&
             ox == 0f && oy == 0f && xx == 1f && yy == 1f && yx == 0f && xy == 0f
         val effect = if (shared) {
             AssistantDesktopWidgetEffect.create(view, spec, shape)
         } else {
-            val moving = session ?: AssistantDesktopWidgetEffect.createDrag(view, spec, shape)?.also { session = it }
+            val moving = session ?: AssistantDesktopWidgetEffect.createDrag(view, spec, shape, panel)?.also { session = it }
             moving?.effect(next)
         } ?: return current
         mapping = next

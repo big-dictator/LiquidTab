@@ -151,10 +151,10 @@ internal class BilibiliInCommentAbi(private val roles: Properties, private val l
         return requireNotNull(then.invoke(base, element))
     }
 
+    private val location = IntArray(2)
     override fun updateBounds(coordinates: Any, view: View, bounds: RectF) {
         val packed = toRoot.invoke(coordinates, 0L) as Long
         val size = coordinatesSize.invoke(coordinates) as Long
-        val location = IntArray(2)
         view.getLocationOnScreen(location)
         val x = Float.fromBits((packed shr 32).toInt()) + location[0]
         val y = Float.fromBits(packed.toInt()) + location[1]

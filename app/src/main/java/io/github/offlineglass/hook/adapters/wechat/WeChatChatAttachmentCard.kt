@@ -16,7 +16,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.setBottomBarSquircle
 import java.util.WeakHashMap
 import kotlin.math.abs
@@ -188,7 +187,7 @@ internal class WeChatChatAttachmentCard(private val host: ViewGroup, private val
             surfaceColor = color
             surface = WeChatConversationGlassPanel(footer.context, scene, style,
                 height / footer.resources.displayMetrics.density, corners, nativeSurfaceColor = color,
-                darkHighlightColor = WeChatMenuMaterial.DARK_HIGHLIGHT,
+                fixedBlurDp = WeChatMenuMaterial.BLUR_DP, darkHighlightColor = WeChatMenuMaterial.DARK_HIGHLIGHT,
                 refractionDepth = WeChatMenuMaterial.REFRACTION_DEPTH).also {
                 footer.addView(it, 0, FrameLayout.LayoutParams(-1, -1))
             }
@@ -204,7 +203,7 @@ internal class WeChatChatAttachmentCard(private val host: ViewGroup, private val
         glass.visibility = View.VISIBLE
         glass.alpha = shadowOpacity
         glass.update(style, shadowBounds.left.toInt(), shadowBounds.top.toInt(), width, height, corners)
-        glass.updateComposerShape(style.glassmioEnabled, true, radius, style.cornerSmoothing)
+        glass.updateComposerShape(style.glassmioEnabled, true, radius)
         return true
     }
 
@@ -312,6 +311,21 @@ internal class WeChatChatAttachmentCard(private val host: ViewGroup, private val
         }
     }
 
+    // The native flipper builds its grid adapters on first measure. Measure
+    // only the hidden pager, never show the bottom panel or resize the IME.
+    fun listPager(): ViewGroup? {
+        val content = findBody() ?: return null
+        val pager = content.getChildAt(0) as? ViewGroup ?: return null
+        if (pager.childCount == 0) {
+            val width = host.rootView.width
+            val height = content.layoutParams.height
+            if (width <= 0 || height <= 0) return null
+            pager.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        }
+        return pager.takeIf { it.childCount in 1..12 }
+    }
+
     private fun findBody(): LinearLayout? {
         if (menu.childCount != 1) return null
         val shell = menu.getChildAt(0) as? LinearLayout ?: return null
@@ -336,9 +350,9 @@ internal class WeChatChatAttachmentCard(private val host: ViewGroup, private val
         }
 
         fun install(loader: ClassLoader) {
-            val type = Class.forName("com.tencent.mm.pluginsdk.ui.chat.ChatFooterBottom", false, loader)
+            val type = WeChatUiHooks.findClass("com.tencent.mm.pluginsdk.ui.chat.ChatFooterBottom", loader)
             val draw = type.getDeclaredMethod("draw", Canvas::class.java)
-            XposedBridge.hookMethod(draw, object : XC_MethodHook() {
+            WeChatUiHooks.hookMethod(draw, object : XC_MethodHook() {
                 private val saves = WeakHashMap<MethodHookParam, Int>()
 
                 override fun beforeHookedMethod(param: MethodHookParam) {

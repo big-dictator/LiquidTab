@@ -78,15 +78,25 @@ bool resolve(const home_engine::Elf& elf,const home_engine::Elf& metadata,Compar
   const auto load=read(pc),spill=read(pc+4);
   if((load&0xfffffc1f)!=0xfc42b000||(spill&0xffe00fff)!=0xfc0003a0)continue;
   const unsigned source=(load>>5)&31;
-  if(source!=2&&source!=5)continue;
+  if(source>=29)continue;
   const auto offset=unsigned(next.delegate_height_spill)&511;
   const auto height_load=0xfc4003a1|(offset<<12);
   if(read(pc+12)!=height_load&&read(pc+16)!=height_load)continue;
   bool receiver_proved=false;
-  for(unsigned distance=4;distance<=40&&pc>=delegate.address+distance;distance+=4)
-   if(read(pc-distance)==(0xf85f83a0|source)){
+  // The receiver is saved at entry. Prove the load from that very slot
+  // without relying on a particular compiler-assigned temporary register.
+  for(unsigned distance=4;distance<=40&&pc>=delegate.address+distance;distance+=4){
+   const auto op=read(pc-distance);
+   if(op==(0xf85f83a0|source)){
     receiver_proved=verified(pc-distance,distance+20);break;
    }
+   // Only straight-line spills to other locals, reads and address extends
+   // which leave both the receiver and its saved frame slot intact.
+   if((op&0xffe00fe0)==0xf80003a0&&((op>>12)&511)!=504)continue;
+   if((op&31)==source)break;
+   if((op&0xffe00c00)!=0xb8400000&&(op&0xffe00c00)!=0xf8400000&&
+      (op&0xffe0fc00)!=0x8b008000)break;
+  }
   if(!receiver_proved||next.delegate)return false;
   next.delegate=pc;next.delegate_receiver=source;
  }
@@ -97,8 +107,18 @@ bool resolve(const home_engine::Elf& elf,const home_engine::Elf& metadata,Compar
  const auto height=unique_call(location,Height),config=unique_call(location,Config);
  if(!outer||!calculator||(height!=0)==(config!=0)||(height?height:config)>=outer||outer>=calculator||
     read(outer+4)!=0x4ea01c03||read(outer+8)!=0xfc5f83a0||!verified(outer+4,8))return false;
- if(config&&((read(config+4)&~31u)!=0xfc44b000||!verified(config+4,4)))return false;
+ if(config){
+  const auto reader=home_dock_app::grid_height_read(elf,def(Height),def(Config),def(Rx).address);
+  if(!reader.accepts(read(config+4),32)||!verified(config+4,4)||
+     !verified(reader.pc-(reader.via_rx?8:0),reader.via_rx?16:8))return false;
+ }
  next.outer=outer+4;
+ const auto sample=unique_call(flow(Margin),GridMargin);
+ // The original bottom is spilled before any title/device branches. Replay
+ // this exact spill after observing d0; never replace the native input here.
+ if(sample&&sample+8<=def(Margin).address+def(Margin).size&&
+    (read(sample+4)&0xffe00fff)==0xfc0003a0&&((read(sample+4)>>12)&511)>=256&&
+    verified(sample,8))next.margin_sample=sample+4;
  const auto grid=def(Config);const auto grid_end=grid.address+grid.size;
  if(grid.size<44||read(grid.address+12)!=0xf9403f40||(read(grid.address+16)&0xffc003ff)!=0xf9400000||
     read(grid.address+20)!=0x6b16001f||!verified(grid.address+12,12)||

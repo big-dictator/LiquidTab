@@ -104,6 +104,7 @@ internal val LocalControlCenterStackPage = staticCompositionLocalOf<MutableState
 
 @Composable
 internal fun ShadeMaterialAction(onClick: () -> Unit) {
+    if (LocalDemoScene.current != null) return SystemToolbarButton("材质", Icons.Rounded.Tune, onClick)
     Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
         .padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -170,6 +171,7 @@ internal fun ControlCenterOutlineEditor(
             resolver.registerContentObserver(ControlCenterBlueprint.orderUri, false, observer)
             resolver.registerContentObserver(Settings.Secure.getUriFor(ControlCenterBlueprint.TILES), false, observer)
             resolver.registerContentObserver(Settings.Secure.getUriFor(ControlCenterBlueprint.WORDLESS), false, observer)
+            resolver.registerContentObserver(Settings.Secure.getUriFor(ControlCenterBlueprint.DEVICE_CONTROL), false, observer)
             resolver.registerContentObserver(ControlCenterBlueprint.cardLabelUri, false, labelObserver)
         }
         cardLabels = readCardLabels()
@@ -192,11 +194,17 @@ internal fun ControlCenterOutlineEditor(
         ControlCenterArrangement.decode(config.systemUiControlArrangement)
             ?.takeIf { it.board.width == nativeLayout.width }
     }
-    val base = remember(saved, nativeLayout) {
-        saved?.includeNativeTiles(nativeLayout.controls.map { it.key }) ?: ControlCenterArrangement(nativeLayout)
+    val fusionEnabled = blueprint?.fusionEnabled != false
+    val base = remember(saved, nativeLayout, fusionEnabled) {
+        val native = ControlCenterArrangement(nativeLayout, hidden = if (fusionEnabled) emptySet() else setOf("fusion"))
+        val current = saved?.includeNativeTiles(nativeLayout.controls.map { it.key })
+        if (fusionEnabled) current ?: native else current?.withoutDeviceCenter() ?: native
     }
-    var draft by remember { mutableStateOf<ControlCenterArrangement?>(null) }
-    var drag by remember { mutableStateOf<OutlineDrag?>(null) }
+    LaunchedEffect(fusionEnabled) {
+        if (!fusionEnabled && selectedKey == "fusion") selectedKey = null
+    }
+    var draft by remember(fusionEnabled) { mutableStateOf<ControlCenterArrangement?>(null) }
+    var drag by remember(fusionEnabled) { mutableStateOf<OutlineDrag?>(null) }
     var editSelection by remember { mutableStateOf<String?>(null) }
     var selectedStackMember by remember { mutableStateOf<String?>(null) }
     var dissolvingStack by remember { mutableStateOf<StackDissolve?>(null) }
@@ -217,7 +225,7 @@ internal fun ControlCenterOutlineEditor(
         val updated = next.withoutFusionTwoRows()
         val current = draft ?: base
         if (current == updated) return null
-        val encoded = updated.encode()
+        val encoded = updated.forStorage()?.encode() ?: run { layoutError = true; return null }
         if (ControlCenterArrangement.decode(encoded) == null) {
             layoutError = true
             return null
@@ -584,12 +592,12 @@ internal fun ControlCenterOutlineEditor(
                 val expandedCurve = if (fraction < .5f) startShape.expandedFusion else end.expandedFusion
                 val sliderCurve = (!expandedCurve && !isNetworkCard && ControlCenterLayout.usesSliderCurve(control.key)) ||
                     wideFraction > 0f
-                val path = remember(w, h, radius, curve, value >= 100f, control.circular, sliderCurve) {
+                val path = remember(w, h, radius, curve, value >= 100f, control.circular, sliderCurve, config.systemUiGlasmioCurve) {
                     when {
                         control.circular && w <= h + .5f && value >= 100f -> Path().apply {
                             addCircle(w / 2f, h / 2f, minOf(w, h) / 2f, Path.Direction.CW)
                         }
-                        curve -> SystemUiGlassCurve.contour(w, h, radius, slider = sliderCurve)
+                        curve -> SystemUiGlassCurve.contour(w, h, radius, slider = sliderCurve, glasmio = config.systemUiGlasmioCurve)
                         else -> Path().apply { addRoundRect(0f, 0f, w, h, radius, radius, Path.Direction.CW) }
                     }.asComposePath()
                 }
@@ -720,7 +728,7 @@ internal fun ControlCenterOutlineEditor(
                         if (control.key == "media") icons.mediaCardMetrics?.let { media ->
                             val cover = if (mediaExpansion > 0f) icons.wideMediaCoverExample else icons.mediaCoverExample
                             drawMediaCorners(media, radius, glyphColor, cover, icons.mediaDeviceExample,
-                                mediaExpansion, curve && mediaExpansion > 0f)
+                                mediaExpansion, curve && mediaExpansion > 0f, config.systemUiGlasmioCurve)
                             if (mediaExpansion > 0f) media.wideLayout(size.width.roundToInt(), size.height.roundToInt())?.let {
                                 drawWideMediaPreview(it, glyphColor.copy(alpha = mediaExpansion), icons.mediaPlaybackExamples)
                             }
@@ -889,7 +897,7 @@ internal fun ControlCenterOutlineEditor(
                 }.size(with(density) { w.toDp() }, with(density) { h.toDp() })
                     .alpha(((1f - fraction) / .24f).coerceIn(0f, 1f))) {
                     val r = blend(transition.groupRadius, transition.survivorRadius)
-                    val path = SystemUiGlassCurve.contour(size.width, size.height, r, slider = true).asComposePath()
+                    val path = SystemUiGlassCurve.contour(size.width, size.height, r, slider = true, glasmio = config.systemUiGlasmioCurve).asComposePath()
                     drawPath(path, outline, style = Stroke(1.dp.toPx()))
                     art?.let {
                         val ratio = icons.stackGlyphRatio(it)
@@ -1135,13 +1143,13 @@ internal fun ControlCenterRadiusPopup(
 
 
 private fun DrawScope.drawMediaCorners(metrics: ControlCenterMediaCardMetrics, radius: Float, color: Color,
-    cover: Drawable?, device: Drawable?, expansion: Float, continuous: Boolean) {
+    cover: Drawable?, device: Drawable?, expansion: Float, continuous: Boolean, glasmio: Boolean) {
     val rtl = layoutDirection == LayoutDirection.Rtl
     val inset = metrics.coverInset.toFloat()
     val coverSize = metrics.coverSize + (size.height - 2 * inset - metrics.coverSize) * expansion
     val coverStart = if (rtl) size.width - inset - coverSize else inset
     val coverRadius = metrics.coverRadius(radius, coverSize.roundToInt())
-    val clip = if (continuous) SystemUiGlassCurve.contour(coverSize, coverSize, coverRadius, slider = true)
+    val clip = if (continuous) SystemUiGlassCurve.contour(coverSize, coverSize, coverRadius, slider = true, glasmio = glasmio)
         else Path().apply { addRoundRect(0f, 0f, coverSize, coverSize, coverRadius, coverRadius, Path.Direction.CW) }
     translate(coverStart, inset) {
         val path = clip.asComposePath()

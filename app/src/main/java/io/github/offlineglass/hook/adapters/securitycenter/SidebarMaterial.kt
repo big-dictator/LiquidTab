@@ -1,7 +1,11 @@
 package io.github.offlineglass.hook.adapters.securitycenter
 
 import android.graphics.Color
+import android.view.View
+import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.config.SidebarGlassSettings
+import io.github.offlineglass.config.SidebarMode
+import io.github.offlineglass.config.sidebarMode
 import io.github.offlineglass.hook.adapters.personalassistant.AssistantDesktopWidgetEffect
 import io.github.offlineglass.hook.adapters.personalassistant.AssistantLiveGlass
 
@@ -11,6 +15,27 @@ internal object SidebarMaterial {
     // Both HyperOS glass shader paths multiply token[31] by 0.85 before
     // sampling about the panel center. Cancel only that intrinsic magnification.
     private const val UNIT_BACKDROP_SCALE = 1f / 0.85f
+
+    data class Appearance(val mode: SidebarMode, val spec: AssistantDesktopWidgetEffect.Spec,
+                          val rangeDp: Float = 0f, val tintPercent: Int = 0) {
+        fun material(host: View, videoTint: Int?): AssistantDesktopWidgetEffect.Spec {
+            val tint = videoTint ?: if (mode == SidebarMode.LEGACY)
+                AssistantLiveGlass.widgetTint(AssistantLiveGlass.isDark(host), tintPercent) else Color.TRANSPARENT
+            return if (tint == spec.tint) spec else spec.copy(tint = tint)
+        }
+    }
+
+    // Project before comparing settings. Hidden sliders and Home's material
+    // switch must never rebuild the Glasmio layer or re-enable a native panel.
+    fun appearance(config: GlassConfig): Appearance? = when (val mode = config.sidebarMode) {
+        SidebarMode.NATIVE -> null
+        SidebarMode.GLASMIO -> Appearance(mode, AssistantDesktopWidgetEffect.Spec(
+            Color.TRANSPARENT, 0f, 0f, 0f, config.outlineEnabled, glasmio = true))
+        SidebarMode.LEGACY -> Appearance(mode, AssistantDesktopWidgetEffect.Spec(
+            Color.TRANSPARENT, config.sidebarGlassBlurDp, config.sidebarGlassRefractionStrengthPercent / 100f,
+            kotlin.math.round(config.sidebarLegacyHighlightPercent * 10f) / 1000f, config.outlineEnabled),
+            config.sidebarGlassRefractionRangeDp, config.assistantWidgetTintPercent)
+    }
 
     fun token(spec: AssistantDesktopWidgetEffect.Spec, density: Float, rangeDp: Float, original: FloatArray?): FloatArray {
         val t = original?.clone() ?: FloatArray(AssistantLiveGlass.TOKEN_SIZE)
@@ -60,6 +85,14 @@ internal object SidebarMaterial {
         t[35] = 0f
         // HWUI applies unShade as the final RGB mix after refraction.
         t[36] = Color.alpha(spec.tint) / 255f
+        if (spec.glasmio) {
+            // PassBlur only imports the underlying window. The local filter owns
+            // both rays, the themed coating and rim. Apply toolbox tint last.
+            t[19] = 1f
+            t[21] = 1f
+            t[32] = 1f
+            t[36] = 0f
+        }
         return t
     }
 }

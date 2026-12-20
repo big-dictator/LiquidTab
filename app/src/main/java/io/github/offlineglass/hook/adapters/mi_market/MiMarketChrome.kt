@@ -345,7 +345,10 @@ internal class MiMarketChrome(private val context: Context, private val backdrop
         }
         veil.visibility=if(host.config.enabled)View.VISIBLE else View.GONE
         val status=host.rootWindowInsets?.getInsets(android.view.WindowInsets.Type.statusBars())?.top ?: dp(28f)
-        veil.update(context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
+        val source = if (host.config.enabled && host.config.topGradientBlurEnabled && nativePage != null)
+            backdropState.nativeScene(nativePage, index) else null
+        veil.update(source, host.config.topGradientBlurEnabled, host.config.bottomGradientBlurEnabled,
+            context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES,status+dp(if(index in 0..2)110f else 24f),
             (host.top-dp(28f)).coerceAtLeast(0))
         val active = index in 0..2 && host.config.enabled

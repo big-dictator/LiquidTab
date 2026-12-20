@@ -283,9 +283,12 @@ internal object TikTokTopBar {
             hosts.getOrNull(1)?.setAdapterSelectionVisible(selectedIndex() >= 1)
             suppress()
             overlay.visibility = View.VISIBLE
-            val action = bottomHosts[root]?.get()?.takeIf { it.isShown && it.alpha > .01f }
-                ?.animatedNavigationLayout()?.actionIndex
-            hideTopSearch = action == SEARCH_INDEX || action == 2
+            // Only the home search shortcut handles this tap. A detached publish
+            // button or a shortcut leaving the feed cannot replace the top action.
+            val bottom = bottomHosts[root]?.get()
+            hideTopSearch = config.tiktokDetachedSearch && bottom != null &&
+                bottom.adapterSelectedIndex == 0 && bottom.isShown && bottom.alpha > .01f &&
+                bottom.animatedNavigationLayout()?.let { it.actionIndex == SEARCH_INDEX && it.actionSize > 0f } == true
             hosts.forEachIndexed { index, panel ->
                 panel.updateAnimatedVisibility(index != 2 || !hideTopSearch, skipExitAnimation = hideTopSearch)
             }

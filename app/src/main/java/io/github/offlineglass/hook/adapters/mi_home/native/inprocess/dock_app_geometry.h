@@ -79,6 +79,35 @@ inline bool rx_config_call(const home_engine::Elf&elf,uint64_t pc,uint32_t recei
  const auto*p=receiver?elf.code(pc-8,12):nullptr;
  return p&&word(p)==receiver&&word(p+4)==0x8b1c8021&&call_to(word(p+8),pc,rx);
 }
+// All inline Dock height consumers must read the same GridConfig field as
+// hotSeatsHeight. The position cache uses D1, while the getter returns D0.
+// Recover the load from its producer, including the inlined currentConfig form.
+struct GridHeightRead {
+ uint64_t pc=0;
+ uint32_t load=0;
+ bool via_rx=false;
+ bool accepts(uint32_t op,unsigned dest)const{
+  return pc&&(op&~31u)==load&&((op&31)==dest||dest==32);
+ }
+};
+inline GridHeightRead grid_height_read(const home_engine::Elf& elf,const home_engine::Definition& height,
+                                       const home_engine::Definition& config,uint64_t rx){
+ if(height.kind!=2||config.kind!=2||!height.size||height.size>256||height.size%4||
+    !elf.code(height.address,height.size))return {};
+ const auto receiver=rx?config_rx_receiver(elf,config,rx):0;
+ GridHeightRead found;
+ for(uint64_t pc=height.address;pc+8<=height.address+height.size;pc+=4){
+  const auto* code=elf.code(pc,8);
+  const auto op=word(code+4);
+  if((op&0xffe00fff)!=0xfc400000)continue;
+  const bool inlined=pc>=height.address+8&&rx_config_call(elf,pc,receiver,rx);
+  if(!inlined&&!call_to(word(code),pc,config.address))continue;
+  const unsigned field=(op>>12)&511;
+  if(found.pc||!field||field>255)return {};
+  found={pc,op,inlined};
+ }
+ return found;
+}
 inline bool inlined_indicator_sum(const home_engine::Elf&elf,uint64_t pc,const home_engine::Definition&owner,uint64_t margin){
  const auto*tail=elf.code(pc+4,24);
  if(!tail||pc<owner.address||pc+28>owner.address+owner.size||
@@ -128,13 +157,14 @@ inline void resolve_layer_position_builder(const home_engine::Elf&elf,const home
  }
  if(matches==1)contract.layer_position_builder=frame;
 }
+inline constexpr uint32_t dirty_entry[]={0xa9bf79fd,0xaa0f03fd,0xaa0103e2};
 inline void resolve_layer_rebuild(const home_engine::Elf&elf,const home_engine::Definition&create_state,
                                   const home_engine::Definition&mark,HomeDockHeightContract&contract){
  if(!contract.layer_position_builder||create_state.kind!=2||mark.kind!=2||
     create_state.size>256||mark.size<84||mark.size>256||
     !elf.code(create_state.address,create_state.size)||!elf.code(mark.address,mark.size))return;
  const auto*head=elf.code(mark.address,12);
- if(word(head)!=0xa9bf79fd||word(head+4)!=0xaa0f03fd||word(head+8)!=0xaa0103e2)return;
+ if(memcmp(head,dirty_entry,sizeof(dirty_entry)))return;
  // Confirm the receiver's dirty flag and BuildOwner read before dispatch.
  const uint32_t dirty[]={0x910082c0,0xb8033040,0xb841b041,0x8b1c8021};
  unsigned dirty_checks=0;
@@ -247,12 +277,10 @@ class Resolver {
   if(h.kind!=2||c.kind!=2||bg.kind!=2||h.size>256||bg.size>16384||!elf.code(h.address,h.size)||!elf.code(c.address,c.size)||!elf.code(bg.address,bg.size))return reject("Dock semantic ownership rejected");
   const uint64_t rx=defs.count(rx_value)?defs.at(rx_value).address:0;
   const uint32_t rx_receiver=rx?config_rx_receiver(elf,c,rx):0;
-  unsigned matches=0;uint32_t load=0;bool getter_uses_rx=false;
-  for(uint64_t pc=h.address;pc+8<=h.address+h.size;pc+=4){auto*p=elf.code(pc,8);uint32_t w=word(p),n=word(p+4);
-   if((n&0xffe00fff)!=0xfc400000)continue;
-   const bool inlined=rx_config_call(elf,pc,rx_receiver,rx);
-   if(call_to(w,pc,c.address)||inlined){load=n;++matches;getter_uses_rx=inlined;}}
-  if(matches!=1)return reject("Dock height getter dataflow missing/ambiguous");
+  const auto reader=grid_height_read(elf,h,c,rx);
+  if(!reader.pc)return reject("Dock height getter dataflow missing/ambiguous");
+  const auto load=reader.load;
+  const bool getter_uses_rx=reader.via_rx;
   const auto&dh=defs.at(dock_height);const auto&dc=defs.at(dock_config);
   if(dh.kind!=2||dc.kind!=2||dh.size>256||dc.size>16384||!elf.code(dh.address,dh.size)||!elf.code(dc.address,dc.size))return reject("Dock effective config owner rejected");
   unsigned dock_reads=0,config_relations=0;

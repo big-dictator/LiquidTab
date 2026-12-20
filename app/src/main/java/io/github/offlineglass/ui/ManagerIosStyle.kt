@@ -17,6 +17,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalView
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
+import io.github.neoruaa.glasmio.ui.GlasmioListRowText
 import io.github.offlineglass.ui.ios.LiquidSlider
 import io.github.offlineglass.ui.ios.LiquidToggle
 import top.yukonga.miuix.kmp.basic.CardColors
@@ -46,12 +48,20 @@ internal val LocalIosCaptureState = staticCompositionLocalOf<IosCaptureState?> {
 // headline1 size / Medium title, body2 size / normal secondary description.
 @Composable
 internal fun ManagerCardTitle(text: String, modifier: Modifier = Modifier) {
+    if (LocalDemoScene.current != null) {
+        DemoSurface { GlasmioListRowText(managerText(text), modifier, maxLines = Int.MAX_VALUE) }
+        return
+    }
     Text(text, modifier = modifier, fontSize = MiuixTheme.textStyles.headline1.fontSize,
         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
 }
 
 @Composable
 internal fun ManagerCardDescription(text: String, modifier: Modifier = Modifier) {
+    if (LocalDemoScene.current != null) {
+        DemoSurface { GlasmioListRowText(managerText(text), modifier, secondary = true, maxLines = Int.MAX_VALUE) }
+        return
+    }
     Text(text, modifier = modifier, fontSize = MiuixTheme.textStyles.body2.fontSize,
         fontWeight = androidx.compose.ui.text.font.FontWeight.Normal, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
 }
@@ -71,12 +81,14 @@ internal fun ManagerBottomBarVisibility(visible: Boolean, heightDp: Float, conte
 internal fun ManagerFeedbackMaterialSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit, enabled: Boolean = true) {
     ExcludeControlCardTilt()
     val view = LocalView.current
-    androidx.compose.material3.Switch(checked = checked, enabled = enabled, onCheckedChange = { next ->
+    val change: (Boolean) -> Unit = { next ->
         if (enabled && next != checked) {
             view.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
             onCheckedChange(next)
         }
-    })
+    }
+    if (LocalDemoScene.current != null) DemoSurface { DemoSwitch(checked, change, enabled = enabled) }
+    else androidx.compose.material3.Switch(checked = checked, enabled = enabled, onCheckedChange = change)
 }
 
 internal fun Modifier.excludeIosGlassFromCapture(state: IosCaptureState?): Modifier =
@@ -92,7 +104,9 @@ internal fun ManagerStyleSwitch(checked: Boolean, onCheckedChange: (Boolean) -> 
             onCheckedChange(next)
         }
     }
-    if (LocalIosStyle.current) {
+    if (LocalDemoScene.current != null) {
+        DemoSurface { DemoSwitch(checked, onChange) }
+    } else if (LocalIosStyle.current) {
         LiquidToggle(selected = { checked }, onSelect = onChange, modifier = Modifier.size(64.dp, 44.dp))
     } else {
         top.yukonga.miuix.kmp.basic.Switch(checked = checked, onCheckedChange = onChange)
@@ -102,7 +116,7 @@ internal fun ManagerStyleSwitch(checked: Boolean, onCheckedChange: (Boolean) -> 
 @Composable
 internal fun ManagerStyleCard(
     modifier: Modifier = Modifier,
-    colors: CardColors = CardDefaults.defaultColors(),
+    colors: CardColors? = null,
     allowTilt: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -113,15 +127,17 @@ internal fun ManagerStyleCard(
     val cardContent: @Composable ColumnScope.() -> Unit = {
         CompositionLocalProvider(LocalCardFeedbackPolicies provides policies) { content() }
     }
-    val demo = LocalDemoScene.current != null
-    if (demo && !LocalIosStyle.current) {
-        Column(feedbackModifier.clip(demoCardShape).background(colors.color), content = cardContent)
-    } else if (!LocalIosStyle.current) {
-        top.yukonga.miuix.kmp.basic.Card(modifier = feedbackModifier, colors = colors, content = cardContent)
+    if (LocalDemoScene.current != null && colors == null) {
+        DemoSurface { GlasmioGroupedList(modifier = feedbackModifier, content = cardContent) }
+        return
+    }
+    val palette = colors ?: CardDefaults.defaultColors()
+    if (!LocalIosStyle.current) {
+        top.yukonga.miuix.kmp.basic.Card(modifier = feedbackModifier, colors = palette, content = cardContent)
     } else {
         // Exactly the shared bar's continuous path, not merely a round-rect.
         val smoothing = LocalIosSmoothing.current
-        val shape = if (demo) demoCardShape else remember(smoothing) { BottomBarSquircleShape(CornerSize(22.dp), smoothing) }
+        val shape = if (LocalDemoScene.current != null) demoCardShape else remember(smoothing) { BottomBarSquircleShape(CornerSize(22.dp), smoothing) }
         // Capture the full opaque card background separately from the controls.
         // Sampling a 6dp track leaves the enlarged glass thumb mostly outside
         // its source texture, producing black/transparent regions on press.
@@ -129,7 +145,7 @@ internal fun ManagerStyleCard(
         // One owner records the source and registers its coordinates. Do not
         // attach another layerBackdrop or manually overwrite its GraphicsLayer.
         val cardBackdrop = rememberLayerBackdrop {
-            drawRect(colors.color)
+            drawRect(palette.color)
             if (capture.activeOpticalConsumers > 0) {
                 capture.recording = true
                 try { drawContent() } finally { capture.recording = false }
@@ -141,7 +157,7 @@ internal fun ManagerStyleCard(
         Box(feedbackModifier.graphicsLayer().clip(shape)) {
             // Background is ordinary paint; only the content Column below owns
             // the backdrop coordinates and glass-free source display list.
-            Box(Modifier.matchParentSize().background(colors.color))
+            Box(Modifier.matchParentSize().background(palette.color))
             CompositionLocalProvider(LocalIosCardBackdrop provides cardBackdrop, LocalIosCaptureState provides capture) {
                 Column(Modifier.layerBackdrop(cardBackdrop), content = cardContent)
             }
@@ -158,6 +174,10 @@ internal fun ManagerStyleSwitchPreference(
     enabled: Boolean = true,
     startAction: (@Composable () -> Unit)? = null,
 ) {
+    if (LocalDemoScene.current != null) {
+        DemoSwitchRow(title, summary, checked, enabled, onCheckedChange, startAction)
+        return
+    }
     ExcludeControlCardTilt()
     val view = LocalView.current
     val onChange: (Boolean) -> Unit = { next ->
@@ -234,7 +254,9 @@ internal fun ManagerStyleSlider(
     trackAccent: Color? = null,
 ) {
     ExcludeControlCardTilt()
-    if (!LocalIosStyle.current) {
+    if (LocalDemoScene.current != null) {
+        DemoSlider(value, onValueChange, onValueChangeFinished, valueRange, detents, trackAccent)
+    } else if (!LocalIosStyle.current) {
         top.yukonga.miuix.kmp.basic.Slider(
             value = value, onValueChange = onValueChange, onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange, showKeyPoints = showKeyPoints,

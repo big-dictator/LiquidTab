@@ -1,6 +1,5 @@
 #pragma once
 #include "dock_app_geometry.h"
-#include "source_quality.generated.h"
 #include "capture_sites.h"
 
 namespace home_launcher_sites {
@@ -88,60 +87,62 @@ static bool resolve_folder(const Elf& elf,const Elf& metadata,Compare&& compare,
 template<class Compare>
 static bool resolve_capture(const Elf& elf,const Elf& metadata,Compare&& compare,CaptureSites& out){
  out={};
- enum Slot {Vsync,Add,Readd,Lookup,Unlock,Count};
- struct Rule {const char* scope;const char* owner;const char* action;const unsigned char* prefix;};
- const Rule rules[Count]={
-  {"15engine_platform","14WindowDelegate","8on_vsync",kQualityVsyncBytes},
-  {"16pass_blur_window","14PassBlurWindow","8add_impl",kRustQualityAddBytes},
-  {"16pass_blur_window","14PassBlurWindow","13readd_if_need",kRustQualityReaddBytes},
-  {"7HashMap","14PassBlurWindow","7get_mutj",kQualityGetWindowBytes},
-  {"11parking_lot","8RawMutex","11unlock_slow",kQualityUnlockBytes},
- };
- Definition sites[Count]{};
- unsigned counts[Count]{};
- metadata.visit_definitions([&](const char* name,Definition definition){
-  if(definition.kind!=2||strncmp(name,"_R",2))return;
-  for(unsigned index=0;index<Count;index++){
-   const auto& rule=rules[index];
-   if(strstr(name,rule.scope)&&strstr(name,rule.owner)&&strstr(name,rule.action)){
-    sites[index]=definition;++counts[index];
-   }
-  }
+ // Match the producer and the later quality update separately. A window
+ // resize calls add_impl again. No delegate layout, mutex or vsync hook.
+ enum Slot {Create,Add,Rate,Apply,Count};
+ Definition sites[Count]{};unsigned counts[Count]{};
+ metadata.visit_definitions([&](const char* name,Definition d){
+  if(d.kind!=2||strncmp(name,"_R",2)||!strstr(name,"15engine_platform"))return;
+  Slot role=Count;
+  if(strstr(name,"16pass_blur_window")&&strstr(name,"14PassBlurWindow")){
+   if(strstr(name,"8add_impl"))role=Create;
+   else if(strstr(name,"3add"))role=Add;
+   else if(strstr(name,"18apply_enhance_flag"))role=Apply;
+  }else if(strstr(name,"22PlatformMessageHandler")&&strstr(name,"18pass_blur_set_rate"))role=Rate;
+  if(role!=Count){sites[role]=d;++counts[role];}
  });
- for(unsigned index=0;index<Count;index++){
-  const auto& site=sites[index];
-  if(counts[index]!=1||site.size<24||site.size>16384||site.size%4)return false;
-  const auto*entry=elf.code(site.address,site.size);
-  if(!entry||!compare(elf,site.address,24))return false;
-  if(index!=Readd&&memcmp(entry,rules[index].prefix,24))return false;
+ const unsigned char* code[Count]{};
+ for(unsigned j=0;j<Count;++j){
+  const auto& d=sites[j];
+  if(counts[j]!=1||d.size<20||d.size>16384||d.size%4||!compare(elf,d.address,d.size))return false;
+  code[j]=elf.code(d.address,d.size);if(!code[j])return false;
  }
- const auto readd=sites[Readd].address;
- const auto* prefix=elf.code(readd,24);
- const auto first=word(prefix),branch=word(prefix+4);
- if((first&0xffc003ff)!=0x39400008||(branch&0xfff8001f)!=0x36000008||
-    memcmp(prefix+8,kRustQualityReaddBytes+8,12))return false;
- const auto immediate=(branch>>5)&0x3fff;
- const auto done=readd+4+4*(int(immediate)-(immediate&0x2000?0x4000:0));
- const auto* ret=elf.code(done,4);
- const auto mark=(first>>10)&4095;
- if(done<readd+24||done>=readd+sites[Readd].size||!ret||word(ret)!=0xd65f03c0||
-    !compare(elf,done,4)||!mark)return false;
- const auto find_field=[&](uint32_t shape)->uint32_t{
-  const auto& owner=sites[Add];
-  const auto* body=elf.code(owner.address,owner.size);
-  uint32_t found=0;
-  for(size_t off=0;off<owner.size;off+=4){
-   const auto instruction=word(body+off);
-   if((instruction&0xffc003ff)!=shape)continue;
-   if(found||!compare(elf,owner.address+off,4))return 0;
-   found=(instruction>>10)&4095;
+ auto calls=[&](Slot from,Slot to){
+  unsigned hits=0;
+  for(size_t off=0;off<sites[from].size;off+=4){
+   const uint32_t ins=word(code[from]+off);
+   if(ins>>26==0x25&&home_engine::destination(ins,sites[from].address+off)==int64_t(sites[to].address))++hits;
+  }
+  return hits==1;
+ };
+ if(!calls(Add,Create)||!calls(Rate,Apply))return false;
+ // add_impl(&mut window) retains x0 in x19, loads the float passed in
+ // s0 and the rate flags forwarded in w2. Validate both field consumers.
+ const auto field=[&](Slot role,uint32_t opcode){
+  unsigned found=0;
+  for(size_t off=0;off<sites[role].size;off+=4){
+   const auto ins=word(code[role]+off);
+   if((ins&0xffc003ff)!=opcode)continue;
+   if(found)return 0u;
+   found=4*((ins>>10)&4095u);
   }
   return found;
  };
- const unsigned scale=4*find_field(0xbd400268u),flags=4*find_field(0xb9400262u);
- if(scale<64||scale>512||flags!=scale+4||mark<=flags||mark-flags>32||
-    find_field(0x39000260u)!=mark)return false;
- out={sites[Vsync].address,sites[Add].address,readd,sites[Lookup].address,sites[Unlock].address,scale,flags,mark};
+ bool owner=false,forward=false,rateMask=false,rateStore=false;
+ const auto scale=field(Create,0xbd400268u),flags=field(Create,0xb9400262u);
+ if(scale<64||scale>512||flags!=scale+4||field(Apply,0xb9400002u)!=flags)return false;
+ for(size_t off=0;off<sites[Create].size;off+=4){
+  const auto ins=word(code[Create]+off);
+  if(off<96&&ins==0xaa0003f3)owner=true;
+  if(ins==0x1e204100u)forward=true; // fmov s0, s8
+ }
+ for(size_t off=0;off<sites[Rate].size;off+=4){
+  const auto ins=word(code[Rate]+off);
+  if((ins&0xfffffc00u)==0x121b6800u)rateMask=true; // and wD,wN,#0xffffffe0
+  if((ins&0xffc00000u)==0xb9000000u&&4*((ins>>10)&4095u)==flags&&rateMask)rateStore=true;
+ }
+ if(!owner||!forward||!rateStore)return false;
+ out={sites[Create].address,sites[Apply].address,scale,flags};
  return true;
 }
 }

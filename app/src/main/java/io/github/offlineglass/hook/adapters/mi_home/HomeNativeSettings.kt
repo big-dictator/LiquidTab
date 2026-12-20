@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.Parcel
 import android.os.SystemClock
 import android.provider.Settings
+import io.github.offlineglass.config.DESKTOP_GLASMIO_CURVE_PERCENT
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.config.LocalSettings
 import io.github.offlineglass.config.SystemTheme
@@ -31,7 +32,7 @@ internal object HomeNativeSettings {
     private const val ENDPOINT = "io.github.offlineglass.home.Settings"
     private const val CALLBACK = "io.github.offlineglass.home.SettingsCallback"
     private const val RELOAD = IBinder.FIRST_CALL_TRANSACTION + 1
-    private const val PROTOCOL = 18
+    private const val PROTOCOL = 20
     private const val HYPEROS_NIGHT_MODE = "dark_mode_enable"
     private fun valueCount(protocol: Int) = when (protocol) {
         1 -> 10
@@ -49,7 +50,8 @@ internal object HomeNativeSettings {
         15 -> 27
         16 -> 30
         17 -> 31
-        else -> 35
+        18, 19 -> 35
+        else -> 36
     }
     private var peerProtocol = PROTOCOL
     private val worker = Executors.newSingleThreadScheduledExecutor { Thread(it, "LiquidTab-HomeConfig").apply { isDaemon = true } }
@@ -72,12 +74,14 @@ internal object HomeNativeSettings {
     }
 
     fun dockPreview(): FloatArray? {
-        val callback = synchronized(guard) { peer.takeIf { peerProtocol >= 18 } } ?: return null
+        val (callback, protocol) = synchronized(guard) {
+            peer?.takeIf { peerProtocol >= 18 }?.let { it to peerProtocol }
+        } ?: return null
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken(CALLBACK)
-            data.writeInt(PROTOCOL)
+            data.writeInt(protocol)
             if (!callback.transact(IBinder.FIRST_CALL_TRANSACTION + 3, data, reply, 0)) return null
             val count = reply.readInt()
             if ((count != 8 && count !in 41..57) || reply.dataAvail() != count * 4) return null
@@ -116,45 +120,38 @@ internal object HomeNativeSettings {
     }
 
     private const val OUTLINE_DISABLED = 1024
-    private const val ABOVE_BASELINE = 2048
-
-    private fun edgeAppearance(strength: Float, outline: Boolean): Int {
-        val tenths = (strength.coerceIn(0f, GlassConfig.MAX_HOME_GLASS_HIGHLIGHT_PERCENT) * 10f).roundToInt()
-        val strengthBits = if (tenths > 1000) ABOVE_BASELINE or (tenths - 1000) else 1000 - tenths
-        return strengthBits or (if (outline) 0 else OUTLINE_DISABLED)
-    }
 
     private fun wireValues(values: IntArray, protocol: Int): List<Int> {
         val wire = values.take(valueCount(protocol)).toMutableList()
+        // Peers predating Glasmio still validate slot 3 as a boolean.
+        if (protocol < 19 && wire[3] == 2) wire[3] = 1
         if (protocol == 9) wire[18] = 0
         if (protocol == 11) { wire[20] = 0; wire[21] = 0 }
-        if (protocol < 7) {
-            wire[5] = wire[5].coerceAtMost(300)
-            if (wire.size > 12 && (wire[12] and ABOVE_BASELINE) != 0) wire[12] = wire[12] and OUTLINE_DISABLED
-        }
+        if (protocol < 7) wire[5] = wire[5].coerceAtMost(300)
         return wire
     }
 
     private fun core(c: GlassConfig, night: Boolean) = intArrayOf(
         if (c.enabled) 1 else 0, (c.homeShortcutBlurRadius * 100).toInt().coerceIn(0, 10000), HomeMenuBlurControl.centiDp(c.homeShortcutGlassBlurRadius),
-        if (c.homeLiquidGlassEnabled) 1 else 0, c.homeDockMarginPercent.toInt().coerceIn(0, 100), c.homeGlassRefractionPercent.roundToInt().coerceIn(0, GlassConfig.MAX_HOME_GLASS_REFRACTION_PERCENT.toInt()),
+        if (c.homeLiquidGlassEnabled) 1 else 0,
+        c.homeDockMarginPercent.toInt().coerceIn(0, 100), c.homeGlassRefractionPercent.roundToInt().coerceIn(0, GlassConfig.MAX_HOME_GLASS_REFRACTION_PERCENT.toInt()),
         c.homeMenuTintOpacity.toInt().coerceIn(0, 100) or (if (night) 128 else 0), c.homeMenuDimAmount.toInt().coerceIn(0, 100),
         1, // Legacy widget slot. Ownership now follows the material selector.
          c.homeDockRadiusPercent.toInt().coerceIn(0, 200), c.homeDockHeightPercent.toInt().coerceIn(75, 130),
-        c.homeDockCurvePercent.toInt().coerceIn(0, 200),
-        edgeAppearance(c.homeGlassHighlightStrength, c.outlineEnabled),
-        c.homeWidgetTintStrength.roundToInt(), (c.homeGlassBlurRadius * 100f).roundToInt(),
+        DESKTOP_GLASMIO_CURVE_PERCENT,
+        if (c.outlineEnabled) 0 else OUTLINE_DISABLED, // Slot 12 keeps zero delta for older renderers.
+        c.homeWidgetTintStrength.roundToInt().coerceIn(0, 40), (c.homeGlassBlurRadius * 100f).roundToInt(),
         c.homeGlassTintOpacity.roundToInt(),
-        c.homeLargeFolderRadiusPercent.roundToInt(), c.homeLargeFolderCurvePercent.roundToInt(),
+        c.homeLargeFolderRadiusPercent.roundToInt(), DESKTOP_GLASMIO_CURVE_PERCENT,
     )
 
     private fun material(c: GlassConfig) = intArrayOf(
         if (c.homeDockEnabled) 1 else 0, c.homeNativeDockBlur.roundToInt(),
         c.homeNativeFolderBlur.roundToInt(), c.homeNativeWidgetBlur.roundToInt(),
+        0, // Reserved desktop fog slot. Disable it even for a still-running older renderer.
     )
 
-    fun values(c: GlassConfig, night: Boolean) =
-        core(c, night) + IntArray(12) + 100 + material(c)
+    fun values(c: GlassConfig, night: Boolean) = core(c, night) + IntArray(12) + 100 + material(c)
 
     // Application and activity configurations may have per-app night overrides.
     fun isDark(context: Context): Boolean =

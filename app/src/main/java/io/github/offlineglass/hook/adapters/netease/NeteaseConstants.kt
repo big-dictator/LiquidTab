@@ -184,9 +184,8 @@ val NETEASE_PLAYER_CLICKABLE_KEYS = setOf(
 
 const val NETEASE_MARQUEE_SPEED_PX_PER_MS = 0.06f
 
-/** Disc shrunk to 82% of the player capsule's corner radius. */
-
-const val NETEASE_DISC_RADIUS_SCALE = 0.82f
+/** Leave 5% of the player height clear on each side of the record. */
+const val NETEASE_DISC_RADIUS_SCALE = 0.90f
 
 /** Minimum right margin between the marquee title and the play key. */
 

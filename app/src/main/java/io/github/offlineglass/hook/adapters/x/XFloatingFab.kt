@@ -12,7 +12,9 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
-import android.graphics.drawable.Drawable
+import io.github.offlineglass.config.GlassConfig
+import io.github.offlineglass.hook.GlassHostLayout
+import io.github.offlineglass.hook.glasmio.GlasmioControls
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -21,12 +23,7 @@ import java.lang.ref.WeakReference
 /**
  * X 自绘发布键：右下角悬浮于液态玻璃底栏上方。
  *
- * 视觉（与 X 原生 FAB 同位同构，符合液态玻璃规范）：
- *  - 背后内容实时模糊：RenderNode 采样全屏 ComposeView 在本键区域的
- *    内容，套 RenderEffect 高斯模糊（宿主玻璃条同款机制，真·backdrop
- *    blur，非模拟噪点）。
- *  - 半透明 X 主题蓝叠底 + 顶部径向高光 + 1px 边缘光 + 白色加号。
- *  - 按压时 0.94 缩放 + 高光增强，松开恢复。
+ * 与底栏共用材质配置，独立采样背后的 ComposeView。点击和图标由 X 保持所有权。
  *
  * 交互：点击回调由 [XBottomBarHooks] 按参数结构识别并保存的原生发推
  * Function0 原样触发，Decompose 导航/analytics 与原生完全一致。
@@ -46,8 +43,6 @@ internal class XFloatingFab(
         const val GAP_DP = 24f
         /** 半透明 X 主题蓝底色（35% alpha：液态玻璃以透为主，蓝只做色相）。 */
         const val BLUE_ALPHA = 0x59
-        /** 配置轮询节流；对齐宿主 GlassHostLayout.CONFIG_POLL_INTERVAL_MS。 */
-        private const val CONFIG_POLL_INTERVAL_MS = 1_000L
 
         /** View.mRenderNode：Android 正常遍历记录的 display list 持有者。 */
         private val renderNodeField by lazy(LazyThreadSafetyMode.NONE) {
@@ -64,7 +59,11 @@ internal class XFloatingFab(
     private val sourceLocation = IntArray(2)
     private val actionLocation = IntArray(2)
     private var behindRef = WeakReference(behind)
-    private val blurNode = RenderNode("XFloatingFabBlur")
+    private val backdrop = RenderNode("XFloatingFabBackdrop")
+    private val glasmio = GlasmioControls()
+    private var sceneRevision = 0L
+    private var recordedScale = 0f
+    private var dark = false
     private var recordedSource: RenderNode? = null
     private var recordedX = 0
     private var recordedY = 0
@@ -73,15 +72,14 @@ internal class XFloatingFab(
         if (behindRef.get() === source) return
         behindRef = WeakReference(source)
         recordedSource = null
-        blurNode.discardDisplayList()
+        backdrop.discardDisplayList()
         invalidate()
     }
     /** 液态透镜 shader（宿主 ROUNDED_RECT_REFRACTION_SHADER 同源圆形配置）。 */
     private var lensShader: RuntimeShader? = null
     private var lensEffectApplied = false
     /** 当前生效的模块配置（设置页滑块）；变化时重建模糊/透镜效果。 */
-    private var liveConfig: io.github.offlineglass.config.GlassConfig? = null
-    private var lastConfigPoll = 0L
+    private var liveConfig: GlassConfig? = null
     private var collapseHost = WeakReference<View>(null)
     private var collapseProgress = 0f
     private var expandedPanelWidth = 0
@@ -95,7 +93,6 @@ internal class XFloatingFab(
         alignAboveGlassBar()
     }
     private val circlePath = Path()
-    private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassEdge = io.github.offlineglass.rendering.NativeGlassEdge()
@@ -126,23 +123,16 @@ internal class XFloatingFab(
         // 不重入）。借 preDraw 在 host 完成首次布局的当帧锚定一次，
         // 成功后自移除，无轮询。
         viewTreeObserver.addOnPreDrawListener(anchorOnPreDraw)
-        // 切回 X 即读配置：本键隐藏态（INVISIBLE）不走 draw，window
-        // focus 回调不依赖可见性，保证设置页开关/滑块变更切回即生效。
-        viewTreeObserver.addOnWindowFocusChangeListener(windowFocusPoll)
     }
 
     override fun onDetachedFromWindow() {
         runCatching { viewTreeObserver.removeOnPreDrawListener(anchorOnPreDraw) }
-        runCatching { viewTreeObserver.removeOnWindowFocusChangeListener(windowFocusPoll) }
+        glasmio.release()
         recordedSource = null
-        blurNode.discardDisplayList()
+        backdrop.discardDisplayList()
+        collapseHost.clear()
         super.onDetachedFromWindow()
     }
-
-    private val windowFocusPoll =
-        android.view.ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
-            if (hasFocus) pollGlassConfig()
-        }
 
     private val anchorOnPreDraw = object : android.view.ViewTreeObserver.OnPreDrawListener {
         override fun onPreDraw(): Boolean {
@@ -175,29 +165,29 @@ internal class XFloatingFab(
         lensEffectApplied = false
     }
 
-    /**
-     * 节流读取模块设置页配置（模糊半径滑块、液态玻璃开关）。对齐宿主
-     * maybeReloadConfig 的轮询节奏：draw 路径 1s 读一次 HookConfigReader；
-     * 配置变化时重建效果并 invalidate 下一帧生效（切回 X 必然重绘，
-     * 与宿主 cfgApply 同一驱动时机）。
-     */
-    private fun pollGlassConfig() {
-        val now = android.os.SystemClock.uptimeMillis()
-        val cached = liveConfig
-        if (cached != null && now - lastConfigPoll < CONFIG_POLL_INTERVAL_MS) return
-        lastConfigPoll = now
-        val updated = runCatching {
-            io.github.offlineglass.hook.HookConfigReader.readFresh(context, XAdapter.PACKAGE_NAME)
-        }.getOrNull() ?: return
-        if (updated != cached) {
-            liveConfig = updated
+    /** Host pre-draw already observes config changes, including when the FAB is hidden. */
+    internal fun syncMaterial(host: GlassHostLayout, source: View) {
+        if (source !== behindRef.get() || host.parent !== parent) return
+        val config = host.config
+        val nextDark = host.isDarkGlass()
+        if (liveConfig !== config || dark != nextDark) {
+            liveConfig = config
+            dark = nextDark
             lensEffectApplied = false
-            // 设置页“自动隐藏底栏”等 X 开关变化即时转发（本键隐藏态不
-            // draw，靠 window focus 回调兜底触发本方法）。
-            XAdapter.onConfigRefreshed(updated)
+            // Glasmio consumes the unfiltered source, even on a live renderer change.
+            if (config.useGlasmioFab) backdrop.setRenderEffect(null) else glasmio.release()
+            XAdapter.onConfigRefreshed(config)
+            invalidate()
+        }
+        if (config.useGlasmioFab && isShown && alpha > 0f &&
+            (source.isDirty || (source as? android.view.ViewGroup)?.getChildAt(0)?.isDirty == true)) {
+            sceneRevision++
             invalidate()
         }
     }
+
+    private val GlassConfig.useGlasmioFab: Boolean
+        get() = glassmioEnabled && liquidGlassEnabled && !solidBarEnabled
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
@@ -245,7 +235,10 @@ internal class XFloatingFab(
         val fixedBottom = panelBottom
         pivotX = size.toFloat()
         pivotY = size.toFloat()
-        scaleX = extent.toFloat() / size
+        // Property transforms alone do not re-record this View's display list.
+        val scale = extent.toFloat() / size
+        if (scaleX != scale || translationY != (fixedBottom - targetBottom).toFloat()) invalidate()
+        scaleX = scale
         scaleY = scaleX
         translationY = (fixedBottom - targetBottom).toFloat()
         if (lp.bottomMargin != fixedBottom || lp.rightMargin != targetEnd || lp.width != size || lp.height != size) {
@@ -263,18 +256,33 @@ internal class XFloatingFab(
     override fun draw(canvas: Canvas) {
         val actionLabel = if (XBottomBarHooks.selectedIndex == 4) "新建聊天" else "发布"
         if (contentDescription != actionLabel) contentDescription = actionLabel
-        pollGlassConfig()
         super.draw(canvas)
         val r = width / 2f
         if (r <= 0f) return
         val cx = r
         val cy = r
-        val edgeConfig = liveConfig
+        val cfg = liveConfig
+        val useGlasmio = cfg?.useGlasmioFab == true
+        val ready = cfg?.solidBarEnabled != true && canvas.isHardwareAccelerated && recordBackdrop()
+        if (cfg != null && useGlasmio) {
+            val drawn = glasmio.draw(this, canvas, cfg, dark, backdrop.takeIf { ready },
+                -backdropPad, -backdropPad, width, height,
+                tint = XAdapter.ACCENT_COLOR, signature = sceneRevision)
+            if (!drawn || pressed) {
+                tintPaint.color = if (drawn) 0x24FFFFFF else
+                    (BLUE_ALPHA shl 24) or (XAdapter.ACCENT_COLOR and 0xFFFFFF)
+                canvas.drawCircle(cx, cy, r, tintPaint)
+            }
+        } else {
+            if (ready) drawLegacyBackdrop(canvas)
+            drawLegacyFace(canvas, cx, cy, r, cfg)
+        }
+        drawAction(canvas, cx, cy)
+    }
+
+    private fun drawLegacyFace(canvas: Canvas, cx: Float, cy: Float, r: Float, edgeConfig: GlassConfig?) {
         val solid = edgeConfig?.solidBarEnabled == true
         val liquid = edgeConfig?.liquidGlassEnabled == true && !solid
-
-        // 1) backdrop：采样背后内容并实时模糊（宿主玻璃条同款机制）。
-        if (!solid) drawBlurredBackdrop(canvas)
 
         // 2) 半透明 X 主题蓝底（径向渐变增强液态感：上亮下暗）。
         val base = (BLUE_ALPHA shl 24) or (XAdapter.ACCENT_COLOR and 0xFFFFFF)
@@ -314,6 +322,9 @@ internal class XFloatingFab(
             canvas.drawCircle(cx, cy, r - rimPaint.strokeWidth / 2f, rimPaint)
         }
 
+    }
+
+    private fun drawAction(canvas: Canvas, cx: Float, cy: Float) {
         // Same glass component, separate native actions: envelope in Chat, plus elsewhere.
         plusPaint.color = Color.WHITE
         val iconScale = width / (SIZE_DP * density)
@@ -331,93 +342,54 @@ internal class XFloatingFab(
         }
     }
 
-    /**
-     * 液态玻璃 backdrop：采样源（全屏 ComposeView）在本键背后的内容，
-     * 走宿主玻璃条同款渲染管线——高斯模糊先行、再过
-     * ROUNDED_RECT_REFRACTION_SHADER 液态透镜（Snell 折射、边缘光带、
-     * 内部放大），圆形 cornerRadii 配置复刻宿主 drawLocalActionGlass。
-     *
-     * 采样机制与宿主 viewRenderNode 相同：反射取源 View 的
-     * mRenderNode，复用 Android 正常绘制遍历记录的 display list（对
-     * ComposeView 重画会得到空内容——微信同款坑），像素随 app 滚动
-     * 自动更新。
-     */
-    private fun drawBlurredBackdrop(canvas: Canvas) {
-        val src = behindRef.get() ?: return
-        if (src.width <= 0 || src.height <= 0 || width <= 0) return
-        // TODO(probe) 三态角标：红=采样链异常，洋红=透镜构建失败（回退
-        // 纯模糊），无角标=液态透镜已应用。验证后移除。
-        var probeColor = 0
-        runCatching {
-            val srcNode = renderNodeField?.get(src) as? RenderNode
-            if (srcNode != null && srcNode.hasDisplayList()) {
-                val pad = backdropPad
-                val nodeW = width + pad.toInt() * 2
-                val nodeH = height + pad.toInt() * 2
-                src.getLocationInWindow(sourceLocation)
-                getLocationInWindow(actionLocation)
-                val x = sourceLocation[0] - actionLocation[0] - src.left
-                val y = sourceLocation[1] - actionLocation[1] - src.top
-                // The retained display list reads the current native child. Only
-                // source replacement, geometry or movement needs a new wrapper.
-                if (!blurNode.hasDisplayList() || recordedSource !== srcNode ||
-                    recordedX != x || recordedY != y || blurNode.width != nodeW || blurNode.height != nodeH) {
-                    blurNode.setPosition(0, 0, nodeW, nodeH)
-                    val recording = blurNode.beginRecording()
-                    try {
-                        recording.clipRect(0, 0, nodeW, nodeH)
-                        recording.translate(x + pad, y + pad)
-                        recording.drawRenderNode(srcNode)
-                    } finally {
-                        blurNode.endRecording()
-                    }
-                    recordedSource = srcNode
-                    recordedX = x
-                    recordedY = y
-                }
-                if (!lensEffectApplied) {
-                    // 宿主同款分支（applyEffectsForConfig）：模糊半径取设置页
-                    // 滑块 config.blurRadius（dp → px，X 无 secondaryBlurScale
-                    // 折减）；液态玻璃开关开着则在模糊上叠加透镜链，关着只做
-                    // 模糊，两者皆关（radius=0 且无透镜）时纯采样不加效果。
-                    val cfg = liveConfig
-                    val radiusPx = (cfg?.blurRadius ?: 0f) * density
-                    val liquidEnabled = cfg?.liquidGlassEnabled == true
-                    val blur = if (radiusPx > 0f || liquidEnabled) runCatching {
-                        RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
-                    }.getOrNull() else null
-                    val effect = if (liquidEnabled) {
-                        val chain = runCatching {
-                            buildLiquidGlassEffect(width, height, pad, radiusPx)
-                        }.getOrNull()
-                        if (chain == null) probeColor = 0xFFFF00FF.toInt()
-                        chain ?: blur
-                    } else blur
-                    blurNode.setRenderEffect(effect)
-                    lensEffectApplied = true
-                }
-                canvas.save()
-                // 先在 view 自身坐标系裁圆（与蓝圆同圆心同半径），再平移。
-                // 顺序不能反：clipPath 在 translate 之后会随坐标系偏移 pad，
-                // 把模糊区域裁进左上偏移的圆里，与蓝色控件错位。
-                canvas.clipPath(circlePath)
-                canvas.translate(-pad, -pad)
-                canvas.drawRenderNode(blurNode)
-                canvas.restore()
-            }
-        }.onFailure {
-            probeColor = 0xFFFF0000.toInt()
-            // 采样失败时保留纯半透明蓝底，不至于空白。
+    /** Map window pixels into the scaled button's local coordinates exactly once. */
+    private fun recordBackdrop(): Boolean {
+        val source = behindRef.get()?.takeIf { it.parent === parent && it.isAttachedToWindow } ?: return false
+        val node = runCatching { renderNodeField?.get(source) as? RenderNode }.getOrNull() ?: return false
+        if (!node.hasDisplayList() || scaleX <= 0f) return false
+        source.getLocationInWindow(sourceLocation)
+        getLocationInWindow(actionLocation)
+        val x = sourceLocation[0] - actionLocation[0] - node.left
+        val y = sourceLocation[1] - actionLocation[1] - node.top
+        val pad = backdropPad
+        val w = width + pad.toInt() * 2
+        val h = height + pad.toInt() * 2
+        if (backdrop.hasDisplayList() && recordedSource === node && recordedScale == scaleX &&
+            recordedX == x && recordedY == y && backdrop.width == w && backdrop.height == h) return true
+        backdrop.setPosition(0, 0, w, h)
+        val recording = backdrop.beginRecording()
+        try {
+            recording.translate(pad, pad)
+            recording.scale(1f / scaleX, 1f / scaleY)
+            recording.translate(x.toFloat(), y.toFloat())
+            recording.drawRenderNode(node)
+        } finally {
+            backdrop.endRecording()
         }
-        if (probeColor != 0) {
-            val s = 8f * density
-            plusPaint.style = Paint.Style.FILL
-            plusPaint.color = probeColor
-            plusPaint.strokeWidth = 0f
-            canvas.drawRect(width - s, height - s, width.toFloat(), height.toFloat(), plusPaint)
-            plusPaint.style = Paint.Style.STROKE
-            plusPaint.strokeWidth = plusStrokeDp * density
+        recordedSource = node
+        recordedScale = scaleX
+        recordedX = x
+        recordedY = y
+        sceneRevision++
+        return true
+    }
+
+    private fun drawLegacyBackdrop(canvas: Canvas) {
+        if (!lensEffectApplied) {
+            val cfg = liveConfig
+            val radius = (cfg?.blurRadius ?: 0f) * density
+            val lens = if (cfg?.liquidGlassEnabled == true) runCatching {
+                buildLiquidGlassEffect(width, height, backdropPad, radius)
+            }.getOrNull() else null
+            backdrop.setRenderEffect(lens ?: if (radius > 0f)
+                RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) else null)
+            lensEffectApplied = true
         }
+        val save = canvas.save()
+        canvas.clipPath(circlePath)
+        canvas.translate(-backdropPad, -backdropPad)
+        canvas.drawRenderNode(backdrop)
+        canvas.restoreToCount(save)
     }
 
     /**

@@ -14,6 +14,7 @@ import kotlin.math.roundToInt
 internal object ControlCenterBlueprint {
     private const val PLUGIN = "miui.systemui.plugin"
     const val TILES = "sysui_qs_tiles"
+    const val DEVICE_CONTROL = "smart_device_control"
     const val WORDLESS = "wordless_mode"
     const val REPORT = "control_center_order_report"
     const val CARD_LABEL_REPORT = "control_center_card_label_report"
@@ -24,7 +25,7 @@ internal object ControlCenterBlueprint {
     val orderUri get() = ConfigContract.URI.buildUpon().appendPath("control-center-order").build()
     val cardLabelUri get() = ConfigContract.URI.buildUpon().appendPath("control-center-card-label").build()
 
-    data class Preview(val snapshot: ControlCenterLayout.Snapshot, val currentTileOrder: Boolean, val stockTiles: List<String>)
+    data class Preview(val snapshot: ControlCenterLayout.Snapshot, val currentTileOrder: Boolean, val stockTiles: List<String>, val fusionEnabled: Boolean)
     data class CardLabel(val title: String, val subtitle: String, val active: Boolean)
     data class TileIcon(
         val label: String,
@@ -148,7 +149,10 @@ internal object ControlCenterBlueprint {
         y += span + margin * 2
         val fusionHeight = dimension("device_center_empty_item_height")
         add("fusion", start, y, wide, fusionHeight)
-        y += fusionHeight + margin * 2
+        // Keep the full-width template for grid geometry and later reactivation.
+        val enabled = runCatching { Settings.Secure.getInt(context.contentResolver, DEVICE_CONTROL, -1) }
+            .getOrNull() != 0
+        if (enabled) y += fusionHeight + margin * 2
         val grid = tiles.filterNot(network::contains)
         val gridPitch = if (wordless == 1) pitch else pitch + dimension("qs_tile_item_label_height")
         grid.forEachIndexed { index, spec ->
@@ -172,7 +176,13 @@ internal object ControlCenterBlueprint {
         val stock = res.getIdentifier("quick_settings_tiles_stock", "string", PLUGIN)
             .takeIf { it != 0 }?.let(res::getString).orEmpty()
             .split(',').map(String::trim).filter(ControlCenterArrangement::stockSpec).distinct()
-        Preview(measured?.let { reconcile(planned, it) } ?: planned, current != null, stock)
+        val compatible = measured?.takeIf { snapshot ->
+            snapshot.controls.any { it.key == "fusion" } == enabled
+        }
+        val live = compatible?.let { reconcile(planned, it) } ?: planned
+        val board = if (live.controls.none { it.key == "fusion" })
+            live.copy(controls = live.controls + controls.single { it.key == "fusion" }) else live
+        Preview(board, current != null, stock, enabled)
     }.getOrNull()
 
     private fun reconcile(planned: ControlCenterLayout.Snapshot, measured: ControlCenterLayout.Snapshot): ControlCenterLayout.Snapshot {

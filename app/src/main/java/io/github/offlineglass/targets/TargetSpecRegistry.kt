@@ -42,6 +42,8 @@ internal object TargetSpecRegistry {
         io.github.offlineglass.hook.adapters.mi_theme.targetSpec,
         io.github.offlineglass.hook.adapters.mi_notes.targetSpec,
         io.github.offlineglass.hook.adapters.wechat.targetSpec,
+        io.github.offlineglass.hook.adapters.weread.targetSpec,
+        io.github.offlineglass.hook.adapters.fanqie.targetSpec,
         io.github.offlineglass.hook.adapters.system_picker.targetSpec,
         io.github.offlineglass.hook.adapters.xjtu.targetSpec,
         io.github.offlineglass.hook.adapters.zhihu.targetSpec,

@@ -78,10 +78,10 @@ internal class GlasmioTabGesture(
                     if (isDragging) {
                         isDragging = false
                         motion.onDragCancelled()
-                        motion.cancelPress()
-                    } else {
-                        motion.release()
                     }
+                    // A fold can detach the gesture surface mid-press. Release
+                    // through the same spring without committing a cancelled tap.
+                    motion.release()
                 }
             }
         }

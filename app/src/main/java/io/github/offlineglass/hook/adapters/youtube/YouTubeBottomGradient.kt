@@ -17,7 +17,7 @@ internal class YouTubeBottomGradient(private val host: GlassHostLayout) {
 
     fun update(pageAllowed: Boolean) {
         val parent = host.parent as? FrameLayout ?: return
-        val visible = pageAllowed && host.config.enabled && !host.config.classicNavigation &&
+        val visible = pageAllowed && !host.config.bottomGradientBlurEnabled && host.config.enabled && !host.config.classicNavigation &&
             host.visibility == View.VISIBLE && host.width > 0 && host.height > 0
         var view = veil
         if (view == null && !visible) return

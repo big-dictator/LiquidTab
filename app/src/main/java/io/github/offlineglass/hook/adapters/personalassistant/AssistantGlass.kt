@@ -22,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import io.github.offlineglass.config.ConfigContract
+import io.github.offlineglass.config.DESKTOP_GLASMIO_CURVE_PERCENT
 import io.github.offlineglass.config.GlassConfig
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.adapters.personalassistant.AssistantLiveGlass.BACKDROP_MODE
@@ -53,9 +54,9 @@ internal object AssistantGlass {
     internal fun widgetAppearance(config: GlassConfig) =
         Appearance(config.enabled, config.homeLiquidGlassEnabled,
             config.assistantWidgetTintPercent, config.homeLargeFolderRadiusPercent.roundToInt().toFloat(),
-            config.homeLargeFolderCurvePercent.roundToInt().toFloat(), config.homeGlassRefractionPercent.roundToInt() / 100f,
+            DESKTOP_GLASMIO_CURVE_PERCENT.toFloat(), config.homeGlassRefractionPercent.roundToInt() / 100f,
             (config.homeGlassBlurRadius * 100f).roundToInt() / 100f,
-            (config.homeGlassHighlightStrength * 10f).roundToInt() / 1000f, config.outlineEnabled)
+            (config.sidebarLegacyHighlightPercent * 10f).roundToInt() / 1000f, config.outlineEnabled)
 
     internal data class Appearance(
         val enabled: Boolean,

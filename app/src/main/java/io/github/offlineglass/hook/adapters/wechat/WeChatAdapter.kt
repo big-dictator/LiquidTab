@@ -10,7 +10,7 @@ import io.github.offlineglass.hook.HookCoordinator
 import io.github.offlineglass.hook.adapters.TargetAdapter
 import io.github.offlineglass.targets.TargetSpec
 
-/** WeChat LauncherUI native frost only; chat surfaces remain native. */
+/** The navigation scanner and the page hooks share the live WeChat UI process. */
 internal object WeChatAdapter : TargetAdapter {
     override val key = "wechat"
     override val glasmioTabLabels get() = targetSpec.entryLabels
@@ -55,10 +55,10 @@ internal object WeChatAdapter : TargetAdapter {
         val rootBottom = rootLocation[1] + root.height
         return defaultGap - (rootBottom - parentBottom).coerceAtLeast(0)
     }
-    private const val bottomTabClass = "com.tencent.mm.ui.LauncherUIBottomTabView"
+    private const val bottomTabClass = WeChatLauncherPages.TAB
     override val ownsNavigationFinding = true
     override fun findNavigation(root: View, spec: TargetSpec): io.github.offlineglass.hook.NavigationCandidate? {
-        WeChatChatToolbarGradient.bindWindow(root)
+        WeChatUiStartup.onNavigationScan(root)
         val queue = ArrayDeque<View>()
         queue.add(root)
         var visited = 0
@@ -90,42 +90,54 @@ internal object WeChatAdapter : TargetAdapter {
     override fun navigationSurfaceColor(activity: android.app.Activity?, source: View?, dark: Boolean): Int =
         WeChatSurfaceColor.resolve(activity, source, dark)
 
+    override fun onConfigurationReady(context: android.content.Context, param: XC_LoadPackage.LoadPackageParam) {
+        WeChatUiStartup.foreground = java.lang.ref.WeakReference(context as? android.app.Activity)
+    }
+
     override fun installHooks(lpparam: XC_LoadPackage.LoadPackageParam, spec: TargetSpec) {
+        WeChatUiStartup.start(lpparam.classLoader) { loader -> installPages(loader, spec) }
+    }
+
+    private fun installPages(loader: ClassLoader, spec: TargetSpec) {
         // Auxiliary native repairs must never prevent the navigation host from loading.
+        var failed = 0
+        var changed = 0
         listOf<Pair<String, () -> Unit>>(
-            "chat insets" to { WeChatChatInsets.install(lpparam.classLoader) },
-            "chat exit trace" to { WeChatChatExitTrace.install() },
-            "chat composer glass" to { WeChatChatComposerGlass.install(lpparam.classLoader) },
-            "chat attachment card" to { WeChatChatAttachmentCard.install(lpparam.classLoader) },
+            "chat insets" to { WeChatChatInsets.install(loader) },
+            "chat composer glass" to { WeChatChatComposerGlass.install(loader) },
+            "chat attachment card" to { WeChatChatAttachmentCard.install(loader) },
             "chat header touch feedback" to { WeChatChatConversationHeader.installTouchObserver() },
             "chat message menu glass" to { WeChatMessageMenuGlass.install() },
-            "chat text bubble corners" to { WeChatMessageBubbleCorners.install(lpparam.classLoader) },
-            "chat voice bubble corners" to { WeChatMessageBubbleCorners.installVoice(lpparam.classLoader) },
-            "chat file bubble corners" to { WeChatMessageBubbleCorners.installFile(lpparam.classLoader, preview = false) },
-            "chat file preview bubble corners" to { WeChatMessageBubbleCorners.installFile(lpparam.classLoader, preview = true) },
-            "chat record bubble corners" to { WeChatMessageBubbleCorners.installRecord(lpparam.classLoader) },
+            "chat text bubble corners" to { WeChatMessageBubbleCorners.install(loader) },
+            "chat voice bubble corners" to { WeChatMessageBubbleCorners.installVoice(loader) },
+            "chat file bubble corners" to { WeChatMessageBubbleCorners.installFile(loader, preview = false) },
+            "chat file preview bubble corners" to { WeChatMessageBubbleCorners.installFile(loader, preview = true) },
+            "chat record bubble corners" to { WeChatMessageBubbleCorners.installRecord(loader) },
             "chat mini program bubble corners" to { WeChatMessageBubbleCorners.installMiniProgram() },
-            "chat payment bubble corners" to { WeChatMessageBubbleCorners.installPayments(lpparam.classLoader) },
-            "chat tailed bubble corners" to { WeChatMessageBubbleCorners.installTailed(lpparam.classLoader) },
-            "chat toolbar gradient" to { WeChatChatToolbarGradient.install(lpparam.classLoader) },
-            "moments top gradient" to { WeChatMomentsTopGradient.install(lpparam.classLoader) },
-            "header divider" to { WeChatHeaderDivider.install(lpparam.classLoader) },
-            "status masks" to { WeChatStatusMaskBinding.install(lpparam.classLoader) },
-            "main page top content" to { WeChatMainPageTopContent.install(lpparam.classLoader) },
-            "preference cards" to { WeChatPreferenceCards.install(lpparam.classLoader) },
-            "friend profile" to { WeChatFriendProfile.install(lpparam.classLoader) },
-            "group details" to { WeChatFriendProfile.installGroup(lpparam.classLoader) },
-            "contacts cards" to { WeChatContactsCards.install(lpparam.classLoader) },
-            "contacts layout" to { WeChatContactsLayoutRepair.install(lpparam.classLoader) },
-            "launcher pager transition" to { WeChatLauncherPages.installPagerTransition(lpparam.classLoader) },
-            "fold banner" to { WeChatFoldPresentation.install(lpparam.classLoader) },
-            "native frost" to { installWeChatNativeFrostSuppression(lpparam, spec) },
+            "chat payment bubble corners" to { WeChatMessageBubbleCorners.installPayments(loader) },
+            "chat tailed bubble corners" to { WeChatMessageBubbleCorners.installTailed(loader) },
+            "status gradient" to { WeChatStatusGradientSurface.install(loader) },
+            "chat toolbar gradient" to { WeChatChatToolbarGradient.install(loader) },
+            "taskbar title" to { WeChatTaskbarTitleGuard.install(loader) },
+            "moments top gradient" to { WeChatMomentsTopGradient.install(loader) },
+            "header divider" to { WeChatHeaderDivider.install(loader) },
+            "status masks" to { WeChatStatusMaskBinding.install(loader) },
+            "main page top content" to { WeChatMainPageTopContent.install(loader) },
+            "preference cards" to { WeChatPreferenceCards.install(loader) },
+            "friend profile" to { WeChatFriendProfile.install(loader) },
+            "group details" to { WeChatFriendProfile.installGroup(loader) },
+            "contacts cards" to { WeChatContactsCards.install(loader) },
+            "launcher pager transition" to { WeChatLauncherPages.installPagerTransition(loader) },
+            "fold banner" to { WeChatFoldPresentation.install(loader) },
+            "native frost" to { installWeChatNativeFrostSuppression(loader, spec) },
         ).forEach { (name, install) ->
-            runCatching(install).onFailure {
+            runCatching { if (WeChatUiHooks.bind(name, loader, install)) changed++ }.onFailure {
+                failed++
                 android.util.Log.e("LiquidTabWeChatTop", "WeChat $name contract installation failed", it)
                 XposedBridge.log("[OfflineGlass][WeChat] optional $name hook failed: $it")
             }
         }
+        XposedBridge.log("[LiquidTab][WeChat] UI registration changed=$changed exceptions=$failed")
     }
 
     private val frostProperties = listOf(
@@ -137,11 +149,11 @@ internal object WeChatAdapter : TargetAdapter {
 
     // Suppress only LauncherUI's native tab frost. ChatFooter remains untouched.
     private fun installWeChatNativeFrostSuppression(
-        lpparam: XC_LoadPackage.LoadPackageParam,
+        loader: ClassLoader,
         spec: TargetSpec,
     ) {
         val frostedClass = runCatching {
-            XposedHelpers.findClass("com.tencent.mm.ui.FrostedContentView", lpparam.classLoader)
+            WeChatUiHooks.findClass("com.tencent.mm.ui.FrostedContentView", loader)
         }.getOrNull() ?: return
         val clearBottomArea: (Any) -> Unit = clear@ { view ->
             // FrostedContentView is also used by WeChat's chatting/detail
@@ -163,7 +175,7 @@ internal object WeChatAdapter : TargetAdapter {
             if (changed) (view as View).invalidate()
         }
         for ((_, setter, value) in frostProperties) {
-            XposedBridge.hookAllMethods(frostedClass, setter, object : XC_MethodHook() {
+            WeChatUiHooks.hookAllMethods(frostedClass, setter, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (isWeChatLauncherPageFrost(param.thisObject) && param.args.isNotEmpty()) {
                         param.args[0] = value
@@ -178,7 +190,7 @@ internal object WeChatAdapter : TargetAdapter {
         // decompiled; clear only its resulting native frost after it returns.
         // Mutating translationY here corrupts WeChat's computed clip and can
         // leave a stale RenderNode until a theme-triggered relayout.
-        XposedBridge.hookAllMethods(frostedClass, "dispatchDraw", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(frostedClass, "dispatchDraw", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 clearBottomArea(param.thisObject)
             }
@@ -193,13 +205,13 @@ internal object WeChatAdapter : TargetAdapter {
         // into that stale bottom clip. Repair the page immediately after the
         // native callback using the verified public setter.
         val tabViewClass = runCatching {
-            XposedHelpers.findClass(
-                "com.tencent.mm.ui.LauncherUIBottomTabView",
-                lpparam.classLoader,
+            WeChatUiHooks.findClass(
+                bottomTabClass,
+                loader,
             )
         }.getOrNull()
         if (tabViewClass != null) {
-            XposedBridge.hookAllMethods(tabViewClass, "onLayout", object : XC_MethodHook() {
+            WeChatUiHooks.hookAllMethods(tabViewClass, "onLayout", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     val view = param.thisObject as? ViewGroup ?: return
                     // LauncherUI replaces this view in-place after returning

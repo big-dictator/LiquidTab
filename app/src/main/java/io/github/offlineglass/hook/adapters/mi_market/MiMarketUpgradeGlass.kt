@@ -138,7 +138,11 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
     private var motionUntil = 0L
     private val views = HashMap<String, java.lang.ref.WeakReference<View>>()
     private var listRoot: View? = null
-    private val scrollers = ArrayList<java.lang.ref.WeakReference<ViewGroup>>()
+    private var feed: ViewGroup? = null
+    private var safeFeed: View? = null
+    private val header = MiMarketUpgradeHeader(activity) { safeFeed }
+    private val noticeDepths = WeakHashMap<View, Float>()
+    private var reportedListMismatch = false
     private var signature = ""
     private var ready = false
     private var dirty = true
@@ -161,10 +165,9 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
     }
     override fun onScrollChanged() {
         motionUntil = android.os.SystemClock.uptimeMillis() + 250L
-        panel?.let { glass ->
-            if (!disposing && glass.isShown) {
-                glass.enableOpticalSurfaceRendererForAdapter()
-            }
+        if (!disposing) {
+            header.invalidate()
+            panel?.takeIf { it.isShown }?.postInvalidateOnAnimation()
         }
     }
     private fun clearBackground(view: View?) {
@@ -186,6 +189,7 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         if (disposing) return true
         val config = panel?.config ?: HookConfigReader.read(activity, "com.xiaomi.market")
         if (!config.enabled) { footerVisible = false; restore(); panel?.visibility = View.GONE; return true }
+        if (root.width <= 0 || root.height <= 0) return true
         val progress = find("update_all_progress")
         val button = find("update_all_button")
         // The controller owns update_all_panel (mNoUpdateHideView). Its outer
@@ -198,7 +202,16 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         // visibility, not either replaceable source control.
         val next = progress?.takeIf { it.isShown } ?: button?.takeIf { it.isShown }
             ?: target?.takeIf { footerVisible && it.isAttachedToWindow }
-        if (next == null || !footerVisible || root.width <= 0 || root.height <= 0) {
+        val density = activity.resources.displayMetrics.density
+        val gap = (30f * density).toInt()
+        val buttonHeight = (50f * density).toInt()
+        root.getLocationInWindow(rootPosition)
+        val top = header.update(root, config)
+        val bottom = if (footerVisible && next != null) gap + buttonHeight + (8f * density).toInt()
+            else root.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+        updateViewport(top, bottom)
+        header.updateBlur(config)
+        if (next == null || !footerVisible) {
             panel?.let { it.alpha = 0f; it.visibility = View.GONE; it.syncOpticalVisibilityCompanions() }
             if (!footerVisible) { target = null; signature = "" }
             return true
@@ -210,9 +223,6 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         if (rebound) { ready = false; dirty = true }
         // One physical-screen inset on all three exposed sides. Translate the
         // native hit target as well, rather than leaving an invisible old button.
-        val gap = (30f * activity.resources.displayMetrics.density).toInt()
-        val buttonHeight = (50f * activity.resources.displayMetrics.density).toInt()
-        root.getLocationInWindow(rootPosition)
         for (view in listOfNotNull(button, progress)) {
             val params = view.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
             if (!oldParams.containsKey(view)) oldParams[view] = copyParams(params)
@@ -259,35 +269,6 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
             if (!progressDrawables.containsKey(it)) progressDrawables[it] = it.progressDrawable
             if (it.progressDrawable !== transparentProgress) it.progressDrawable = transparentProgress
         }
-        // The native list frame reserves the footer height. Remove that reservation;
-        // preserve the list's native padding.
-        find("list_view_marge_bottom_frame")?.let { list ->
-            layoutOwners[list] = java.lang.ref.WeakReference(this)
-            val p = list.layoutParams
-            if (p is ViewGroup.MarginLayoutParams && p.bottomMargin != 0) {
-                if (!oldParams.containsKey(list)) oldParams[list] = copyParams(p)
-                p.bottomMargin = 0; list.layoutParams = p
-            }
-            if (p is android.widget.RelativeLayout.LayoutParams && p.getRule(android.widget.RelativeLayout.ABOVE) != 0) {
-                if (!oldParams.containsKey(list)) oldParams[list] = copyParams(p)
-                p.removeRule(android.widget.RelativeLayout.ABOVE); list.layoutParams = p
-            }
-            fun collect(view: View) {
-                if (view is ViewGroup && (view.javaClass.name.contains("RecyclerView") || view is android.widget.ListView)) {
-                    scrollers.add(java.lang.ref.WeakReference(view))
-                } else if (view is ViewGroup) for (i in 0 until view.childCount) collect(view.getChildAt(i))
-            }
-            if (listRoot !== list || scrollers.none { it.get()?.isAttachedToWindow == true }) {
-                listRoot = list; scrollers.clear(); collect(list)
-            }
-            for (reference in scrollers) reference.get()?.let { view ->
-                    val old = padding.getOrPut(view) { intArrayOf(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom, if(view.clipToPadding) 1 else 0) }
-                    // Avoid adding an empty footer-sized band to the viewport.
-                    val bottom = old[3]
-                    if (view.paddingBottom != bottom) view.setPadding(old[0], old[1], old[2], bottom)
-                    view.clipToPadding = false
-            }
-        }
         val glass = panel ?: GlassHostLayout(activity, config, 1, nativeSelectionReliable = true,
             navigationSource = null, sliderEnabled = false, adapterOverride = MaterialAdapter()).also {
             panel = it
@@ -317,7 +298,6 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         glass.syncOpticalVisibilityCompanions()
         if (rebound) {
             backdrop.invalidateBackdropHost(glass)
-            glass.enableOpticalSurfaceRendererForAdapter()
             glass.postInvalidateOnAnimation()
         }
         val state = (next as? ProgressBar)?.let { "${it.progress}:${it.max}:${field(it,"progressText")}:${field(it,"defaultColor")}" }
@@ -327,6 +307,100 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         if (key != signature) { signature = key; dirty = true; glass.postInvalidateOnAnimation() }
         return true
     }
+    private fun updateViewport(safeTop: Int?, bottomInset: Int) {
+        safeFeed = null
+        val frame = find("list_view_marge_bottom_frame") as? android.widget.LinearLayout ?: return
+        if (listRoot !== frame || feed?.parent !== frame) {
+            listRoot = frame
+            val recyclerId = id("recycler_view")
+            feed = (0 until frame.childCount).mapNotNull { frame.getChildAt(it) as? ViewGroup }
+                .singleOrNull { view ->
+                    (view.id == android.R.id.list || (recyclerId != 0 && view.id == recyclerId)) &&
+                        generateSequence(view.javaClass as Class<*>?) { it.superclass }
+                            .any { it.name == "androidx.recyclerview.widget.RecyclerView" }
+                }
+            if (feed == null && !reportedListMismatch) {
+                android.util.Log.w("LiquidTabMarketBinding", "Missing or ambiguous upgrade list child")
+                reportedListMismatch = true
+            }
+            layoutOwners[frame] = java.lang.ref.WeakReference(this)
+        }
+        val list = feed ?: return
+        if (!frame.isShown) return
+        val frameParams = frame.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+        if (frameParams.bottomMargin != 0) {
+            oldParams.getOrPut(frame) { copyParams(frameParams) }
+            frameParams.bottomMargin = 0
+            frame.layoutParams = frameParams
+        }
+        val original = padding.getOrPut(list) {
+            intArrayOf(list.paddingLeft, list.paddingTop, list.paddingRight, list.paddingBottom,
+                if (list.clipToPadding) 1 else 0)
+        }
+        var topInset = original[1]
+        if (safeTop != null) {
+            // The native notices are siblings above the list. Keep their own
+            // close actions, and let rows travel underneath them and the bar.
+            frame.getLocationInWindow(position)
+            val frameY = position[1]
+            val params = list.layoutParams as? android.widget.LinearLayout.LayoutParams ?: return
+            var noticeHeight = frame.paddingTop
+            val offset = safeTop - frameY
+            for (index in 0 until frame.indexOfChild(list)) {
+                val notice = frame.getChildAt(index)
+                if (notice.visibility == View.GONE) continue
+                val margins = notice.layoutParams as? ViewGroup.MarginLayoutParams ?: continue
+                noticeHeight += margins.topMargin + notice.measuredHeight + margins.bottomMargin
+                val initial = translations.getOrPut(notice) { notice.translationX to notice.translationY }
+                val originalZ = noticeDepths.getOrPut(notice) { notice.translationZ }
+                notice.translationY = initial.second + offset
+                notice.translationZ = originalZ + activity.resources.displayMetrics.density
+                if (!backgrounds.containsKey(notice)) clearBackground(notice)
+            }
+            val margin = -frameY - noticeHeight
+            val viewportHeight = frameY + frame.height
+            if (params.topMargin != margin || params.height != viewportHeight) {
+                oldParams.getOrPut(list) { copyParams(params) }
+                params.topMargin = margin
+                params.height = viewportHeight
+                list.layoutParams = params
+            }
+            // MIUI's action bar can re-enable clipping on its parent in setOverlayMode.
+            // That parent clips android.R.id.content at the native bar's bottom, even
+            // when every group inside content already allows the list to draw above it.
+            val content = root
+            val boundary = header.clipOwner(content) ?: content
+            var ancestor: ViewGroup? = frame
+            while (ancestor != null) {
+                val current = ancestor
+                clipping.getOrPut(current) { current.clipChildren }
+                if (current.clipChildren) current.clipChildren = false
+                if (current === boundary) break
+                ancestor = current.parent as? ViewGroup
+            }
+            topInset = safeTop + noticeHeight
+        }
+        val bottom = maxOf(original[3], bottomInset)
+        if (list.paddingTop != topInset || list.paddingBottom != bottom) {
+            val atStart = list.paddingTop != topInset && !list.canScrollVertically(-1)
+            list.setPadding(original[0], topInset, original[2], bottom)
+            if (atStart) list.scrollToPositionAtStart()
+        }
+        if (list.clipToPadding) list.clipToPadding = false
+        safeFeed = list.takeIf(::isSafeMarketBackdrop)
+    }
+
+    private fun ViewGroup.scrollToPositionAtStart() {
+        // Keep the first item anchored when a notice appears or is dismissed.
+        runCatching {
+            val manager = javaClass.getMethod("getLayoutManager").invoke(this) ?: return
+            manager.javaClass.getMethod("scrollToPositionWithOffset",
+                Int::class.javaPrimitiveType, Int::class.javaPrimitiveType).invoke(manager, 0, 0)
+        }.onFailure {
+            android.util.Log.w("LiquidTabMarketBinding", "Upgrade first-row positioning unavailable", it)
+        }
+    }
+
     private fun copyParams(p: ViewGroup.MarginLayoutParams): ViewGroup.LayoutParams = when(p) {
         is android.widget.RelativeLayout.LayoutParams -> android.widget.RelativeLayout.LayoutParams(p)
         is FrameLayout.LayoutParams -> FrameLayout.LayoutParams(p)
@@ -357,10 +431,10 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         override fun retainNavigationWhenNativeRowHidden(selectedIndex: Int) = true
         override fun allowsOpticalSurfacePipeline() = false
         override fun maintainsCompositorSamplingWithoutSurface() = false
-        override fun resolveBackdropScene(host: View): View? = listRoot?.takeIf(::isSafeMarketBackdrop)
+        override fun resolveBackdropScene(host: View): View? = safeFeed
         override fun backdropSceneViews(content: ViewGroup, hostIndex: Int): List<View> =
-            listOfNotNull(listRoot?.takeIf(::isSafeMarketBackdrop))
-        override fun skipLiveBackdrop(selectedIndex: Int) = listRoot?.let(::isSafeMarketBackdrop) != true
+            listOfNotNull(safeFeed)
+        override fun skipLiveBackdrop(selectedIndex: Int) = safeFeed == null
         override fun contentMotionHoldUntil() = motionUntil
         // PixelCopy callbacks already run on UI: publish and render in that same
         // callback instead of waiting for another traversal of a busy update list.
@@ -505,6 +579,12 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         }
     }
     private fun restore() {
+        header.restore()
+        noticeDepths.forEach { (notice, depth) -> notice.translationZ = depth }
+        noticeDepths.clear()
+        feed = null
+        safeFeed = null
+        listRoot = null
         // Unregister before restoring, so our own guard cannot swallow restoration.
         backgrounds.keys.forEach { materialOwners.remove(it) }
         alphas.keys.forEach { sourceOwners.remove(it) }
@@ -527,6 +607,6 @@ internal class MiMarketUpgradeGlass private constructor(private val activity: Ac
         copyBarrier.reset()
         owners.remove(activity)
         handler.post { restore(); panel?.let { (it.parent as? ViewGroup)?.removeView(it) }; panel = null
-            views.clear(); scrollers.clear(); listRoot = null; backdrop.dispose() }
+            views.clear(); backdrop.dispose() }
     }
 }

@@ -1,12 +1,14 @@
 package io.github.offlineglass.hook.adapters.wechat
 
-import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.unit.Density
 import androidx.compose.animation.core.FloatSpringSpec
 import android.view.Choreographer
-import io.github.neoruaa.glasmio.glass.NavigationGlassOutlineShape
+import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.offlineglass.hook.GlassHostLayout
 import io.github.offlineglass.hook.glasmio.GlasmioContactRow
-import io.github.offlineglass.ui.BottomBarSquircleShape
+
 
 internal class WeChatComposerShape(private val host: GlassHostLayout) : Choreographer.FrameCallback {
     private var width = 0
@@ -23,7 +25,7 @@ internal class WeChatComposerShape(private val host: GlassHostLayout) : Choreogr
     private var animating = false
     private var target = -1f
     private var fixedRadius = -1f
-    private var fixedSmooth = -1f
+    private var pathActive = false
     private var openingFrom = -1f
     val separation get() = 1f - progress
 
@@ -33,21 +35,38 @@ internal class WeChatComposerShape(private val host: GlassHostLayout) : Choreogr
         start = -1L
     }
 
-    fun update(w: Int, h: Int, r: Float, smooth: Float, joined: Boolean, hold: Boolean, opening: Float) {
+    fun update(w: Int, h: Int, r: Float, fusion: Boolean, joined: Boolean, hold: Boolean, opening: Float) {
         if (opening < 0f) openingFrom = -1f
         if (hold) stop()
-        if (hold && opening < 0f && target >= 0f && w == width && h == height && fixedRadius < 0f) return
+        if (fusion && hold && opening < 0f && target >= 0f && w == width && h == height && fixedRadius < 0f) return
         if (w <= 0 || h <= 0) return
-        if (h > 2f * r + 1f || w < 3.5f * h) {
-            if (fixedRadius == r && fixedSmooth == smooth) return
+        if (!fusion || h > 2f * r + 1f || w < 3.5f * h) {
+            if (fixedRadius == r && width == w && height == h && pathActive == !fusion) return
             stop()
+            width = w
+            height = h
             fixedRadius = r
-            fixedSmooth = smooth
             target = 1f
             progress = 1f
-            host.setAccessoryShape(NavigationGlassOutlineShape(
-                BottomBarSquircleShape(CornerSize(r), smooth)))
+            val density = Density(host.resources.displayMetrics.density)
+            val curve = ContinuousRoundedRectangle(with(density) { r.toDp() })
+            if (fusion) {
+                contact.fixed(curve)
+                host.setAccessoryShape(contact)
+                if (pathActive) host.setPanelContour(null, null, 1f)
+                host.invalidate()
+            } else {
+                val outline = curve.createOutline(androidx.compose.ui.geometry.Size(w.toFloat(), h.toFloat()),
+                    androidx.compose.ui.unit.LayoutDirection.Ltr, density)
+                val path = androidx.compose.ui.graphics.Path().apply { addOutline(outline) }
+                host.setPanelContour(path.asAndroidPath(), null, 1f)
+            }
+            pathActive = !fusion
             return
+        }
+        if (pathActive) {
+            host.setPanelContour(null, null, 1f)
+            pathActive = false
         }
         val changed = fixedRadius >= 0f || width != w || height != h
         width = w

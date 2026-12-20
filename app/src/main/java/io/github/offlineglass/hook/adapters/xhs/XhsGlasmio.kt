@@ -1,8 +1,8 @@
 package io.github.offlineglass.hook.adapters.xhs
 
 import android.content.Context
-import android.content.ContextWrapper
-import android.content.res.Resources
+import io.github.offlineglass.hook.glasmio.GlasmioContext
+import io.github.offlineglass.hook.glasmio.GlasmioWindow
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -28,7 +28,6 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidateDraw
-import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
@@ -54,12 +53,10 @@ import io.github.offlineglass.hook.adapters.xhs.glasmio.LocalXhsBarHeight
 import androidx.compose.ui.unit.dp
 import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import io.github.offlineglass.hook.compat.XposedBridge
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val SampleMargin = 20.dp
+internal fun xhsDefaultSidePx(density: Float) = (SampleMargin.value * density).roundToInt()
 
 // AndroidX in the hooked process may belong to a different class loader. Scope both
 // the owners and composition to this one view, never replace the Activity's owners.
@@ -156,9 +153,13 @@ internal class XhsGlasmio(
     private val scroll = ViewTreeObserver.OnScrollChangedListener {
         if (active && host.isShown && host.windowVisibility == android.view.View.VISIBLE) {
             nativeScene.onScroll()
-            source.refresh(retained = shared != null && wasLive)
+            if (shared != null) nativeScene.invalidateInput()
+            // Scroll can precede the first dirty child, including after returning
+            // from a detail page. Coalesce with pre-draw, but record the live source.
+            source.refresh()
         }
     }
+    private var entryOrder by mutableStateOf("")
     private var hiddenPages by mutableIntStateOf(0)
     private var detachedPublish by mutableStateOf(false)
     private var detachedSearch by mutableStateOf(false)
@@ -180,14 +181,19 @@ internal class XhsGlasmio(
         nativeScene.windowReady()
         val plate = host as? io.github.offlineglass.hook.GlassHostLayout ?: return
         plate.invalidateLiveSceneOnReturn()
-        // Activity transitions can retain a visible bar without a visibility edge.
-        if (plate.sharedNavigation && wasLive) shared?.restoreNavigation()
+        // Focus return already rebinds the live source. Retain the mounted
+        // material and gesture state when the bar itself was never hidden.
+        if (plate.sharedNavigation && wasLive) shared?.invalidateArtwork()
     }
 
     fun drawMaterial(canvas: Canvas) {
         if (!disposed && canvas.isHardwareAccelerated) {
             nativeScene.beforePaint()
-            canvasLayer?.paintInto(canvas)
+            try {
+                canvasLayer?.paintInto(canvas)
+            } finally {
+                nativeScene.afterPaint()
+            }
         }
     }
 
@@ -262,7 +268,7 @@ internal class XhsGlasmio(
             }
             // Invalidate Glasmio's backdrop-keyed material recipes without replacing
             // the recorded layer, press/selection state or navigation composition.
-            val scene = remember(capture, XhsGlassFace.transparency) {
+            val scene = remember(capture, XhsGlassFace.transparency, XhsGlassFace.face) {
                 object : Backdrop by capture {
                     override fun observeSourceChanges(observer: () -> Unit): () -> Unit {
                         val stop = capture.observeSourceChanges(observer)
@@ -313,8 +319,9 @@ internal class XhsGlasmio(
                             val child = measurable.measure(constraints.offset(horizontal = -margin * 2))
                             layout(child.width + margin * 2, child.height) { child.placeRelative(margin, 0) }
                         }
-                    val visible = remember(hiddenPages) {
-                        pages.filter { hiddenPages and (1 shl it.key) == 0 }
+                    val visible = remember(hiddenPages, entryOrder) {
+                        val ids = pages.indices.filter { hiddenPages and (1 shl pages[it].key) == 0 }
+                        io.github.offlineglass.config.orderedEntries(ids, entryOrder).map(pages::get)
                     }
                     val shortcut = when {
                         detachedSearch -> searchItem
@@ -351,6 +358,7 @@ internal class XhsGlasmio(
 
     fun update(page: Int, artwork: Map<Int, ImageBitmap>, config: GlassConfig) {
         iconOnly = config.bottomBarIconOnly
+        entryOrder = config.entryOrder
         hiddenPages = config.hiddenMask
         detachedPublish = config.detachedPublish
         detachedSearch = config.xhsDetachedSearch && XhsSearch.available
@@ -372,15 +380,19 @@ internal class XhsGlasmio(
 
     fun sceneReady(live: Boolean, signature: Long, changed: Boolean, retained: Boolean = false) {
         if (!active || disposed) return
-        if (live != wasLive) source.refresh()
-        else if (changed || signature != lastScene) source.refresh(retained)
+        val rebound = live != wasLive || signature != lastScene
+        if (rebound || changed) {
+            val reuse = retained && !rebound
+            if (!reuse && shared != null) nativeScene.invalidateInput()
+            source.refresh(reuse)
+        }
         wasLive = live
         lastScene = signature
     }
 
     private fun measureGeometry(config: GlassConfig): XhsGlasmioGeometry {
         val density = host.resources.displayMetrics.density
-        val side = (SampleMargin.value * density).roundToInt()
+        val side = xhsDefaultSidePx(density)
         val bottomInset = host.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars() or
             WindowInsets.Type.displayCutout())?.bottom ?: 0
         val bottom = maxOf(bottomInset, side)
@@ -424,43 +436,6 @@ internal class XhsGlasmio(
         if (canvasLayer != null) canvasLayer.unmount(view) else host.removeView(view)
         lifecycle.currentState = Lifecycle.State.DESTROYED
         window.release(host.context, active)
-    }
-}
-
-// One scheduler for the controls sharing an Android UI context. Each view still
-// owns its saved state, gesture state and composition. Do not install any owner
-// on the application's decor, or keep an Activity alive through the registry.
-private class GlasmioWindow {
-    private val scope = CoroutineScope(AndroidUiDispatcher.Main)
-    val recomposer = Recomposer(scope.coroutineContext)
-    private var users = 0
-    private var focusedUsers = 0
-    init { scope.launch { recomposer.runRecomposeAndApplyChanges() } }
-
-    fun focusChanged(focused: Boolean) {
-        if (focused) {
-            if (++focusedUsers == 1) recomposer.resumeCompositionFrameClock()
-        } else if (--focusedUsers == 0) recomposer.pauseCompositionFrameClock()
-    }
-
-    fun release(context: Context, active: Boolean) {
-        if (active) focusChanged(false)
-        if (--users != 0) return
-        windows.remove(context)
-        recomposer.cancel()
-        scope.cancel()
-    }
-
-    companion object {
-        private val windows = java.util.WeakHashMap<Context, java.lang.ref.WeakReference<GlasmioWindow>>()
-        fun acquire(context: Context): GlasmioWindow {
-            val scheduler = windows[context]?.get() ?: GlasmioWindow().also {
-                windows[context] = java.lang.ref.WeakReference(it)
-            }
-            scheduler.users++
-            scheduler.focusChanged(true)
-            return scheduler
-        }
     }
 }
 
@@ -577,25 +552,3 @@ private object XhsGlasmioOptics {
         }
     }
 }
-
-private class GlasmioContext(base: Context) : ContextWrapper(base) {
-    private companion object {
-        var cached: java.lang.ref.WeakReference<Resources>? = null
-    }
-    private val moduleResources = cached?.get() ?: runCatching {
-        base.packageManager.getResourcesForApplication(XposedBridge.framework().moduleApplicationInfo)
-    }.recoverCatching {
-        base.createPackageContext("io.github.offlineglass", 0).resources
-    }.getOrNull()?.also { cached = java.lang.ref.WeakReference(it) } ?: base.resources
-    // The library reads packed symbols from applicationContext.assets.
-    // Never retain the Activity through this process-wide resource context.
-    private val assetContext = object : ContextWrapper(base.applicationContext) {
-        override fun getAssets() = moduleResources.assets
-        override fun getResources() = moduleResources
-    }
-    override fun getApplicationContext(): Context = assetContext
-    override fun getResources(): Resources = moduleResources
-    override fun getAssets() = moduleResources.assets
-    override fun getClassLoader() = XhsGlasmio::class.java.classLoader!!
-}
-

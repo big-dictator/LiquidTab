@@ -5,6 +5,9 @@
 
 package io.github.offlineglass.hook.adapters.xhs.glasmio
 
+import io.github.offlineglass.hook.glasmio.FoldTabGeometry
+import io.github.offlineglass.hook.glasmio.trailingContactProgress
+import io.github.offlineglass.hook.glasmio.trailingContactReach
 import io.github.neoruaa.glasmio.ui.*
 
 
@@ -12,7 +15,7 @@ import io.github.neoruaa.glasmio.core.*
 import io.github.neoruaa.glasmio.glass.*
 import io.github.neoruaa.glasmio.icons.*
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -34,18 +37,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,16 +61,24 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -80,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -89,7 +103,6 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
@@ -102,8 +115,10 @@ import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.drawPlainBackdrop
 import io.github.neoruaa.glasmio.glass.render.isRuntimeShaderSupported
-import io.github.neoruaa.glasmio.glass.render.sampleBackdropLuminance
-import com.kyant.capsule.ContinuousRoundedRectangle
+import io.github.offlineglass.hook.glasmio.ExternalGlassMotion
+import io.github.offlineglass.hook.glasmio.ExternalGlassScene
+import io.github.offlineglass.hook.glasmio.glasmioLensWeight
+import io.github.offlineglass.hook.glasmio.liftedGlasmioLayer
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import kotlinx.coroutines.launch
@@ -127,6 +142,18 @@ private data class NavigationSurfaceGeometry(
     val compactInset: Float,
 )
 
+private fun interface IndicatorPosition {
+    fun offset(): Offset
+}
+
+private inline fun <R> NavigationTabMotion.withIndicatorTransform(
+    panelScale: Float, flex: Float, isLtr: Boolean,
+    result: (Float, Float, Float) -> R,
+): R = result(
+    panelScale * lerp(1f, scaleX, flex),
+    panelScale * lerp(1f, scaleY, flex),
+    flexOffsetPx * (if (isLtr) flex else -flex),
+)
 
 
 /** Shared compact icon endpoint for the bottom navigation and its adjacent search control. */
@@ -300,6 +327,23 @@ internal fun <T> XhsNavigationBar(
     modifier, backdrop, onItemBoundsChanged, compactItem, onItemIconBoundsChanged,
 )
 
+// Injected bars already know their measured size. Do not subcompose the
+// whole navigation tree during host drawing just to read the same constraints.
+@Composable
+private fun NavigationFrame(
+    modifier: Modifier,
+    frameSize: IntSize?,
+    content: @Composable BoxScope.(IntSize) -> Unit,
+) {
+    if (frameSize != null) {
+        Box(modifier, contentAlignment = Alignment.CenterStart) { content(frameSize) }
+    } else {
+        BoxWithConstraints(modifier, contentAlignment = Alignment.CenterStart) {
+            content(IntSize(constraints.maxWidth, constraints.maxHeight))
+        }
+    }
+}
+
 /** [onReselect] handles taps and accessibility clicks on the already selected item. */
 @Composable
 internal fun <T> XhsNavigationBar(
@@ -315,15 +359,16 @@ internal fun <T> XhsNavigationBar(
     onItemBoundsChanged: ((T, Rect) -> Unit)? = null,
     compactItem: GlasmioTabItem<T>? = null,
     onItemIconBoundsChanged: ((T, Rect) -> Unit)? = null,
+    trailingPress: androidx.compose.runtime.MutableState<State<Float>?>? = null,
+    trailingGapPx: Float = 0f,
+    frameSize: IntSize? = null,
+    verticalShift: State<Float>? = null,
 ) {
     require(items.isNotEmpty())
     val surfaceHeight = LocalXhsBarHeight.current
     val expandedItemHeight = surfaceHeight - 8.dp
     val compactState = remember(compactProgress) {
         derivedStateOf { compactProgress.value.coerceIn(0f, 1f) }
-    }
-    val morphing by remember(compactProgress) {
-        derivedStateOf { compactProgress.value != 0f && compactProgress.value != 1f }
     }
     val compactMode by remember(compactState) {
         derivedStateOf { compactState.value > 0f }
@@ -378,12 +423,12 @@ internal fun <T> XhsNavigationBar(
 
     val dragCoordinateSpace = remember { mutableStateOf<LayoutCoordinates?>(null) }
     ProvideGlassMaterialContext(materialContext) {
-    BoxWithConstraints(
+    NavigationFrame(
         modifier.height(surfaceHeight).onGloballyPositioned { dragCoordinateSpace.value = it },
-        contentAlignment = Alignment.CenterStart,
-    ) {
+        frameSize,
+    ) { expandedSize ->
         val density = LocalDensity.current
-        val fullWidthPx = constraints.maxWidth.toFloat()
+        val fullWidthPx = expandedSize.width.toFloat()
         val compactWidthPx = with(density) { compactSize.toPx() }
         val compactInsetPx = with(density) { (surfaceHeight - compactSize).toPx() / 2f }
         val expandedHeightPx = with(density) { surfaceHeight.toPx() }
@@ -420,15 +465,17 @@ internal fun <T> XhsNavigationBar(
         }
         // Geometry changes belong to measurement. Do not rebuild the tab/source/effect
         // compositions on every spring frame just to update their width and height.
-        val surfaceSizeModifier = remember(surfaceGeometry) {
-            Modifier.layout { measurable, constraints ->
+        val pixels = remember(surfaceGeometry) {
+            derivedStateOf(structuralEqualityPolicy()) {
                 val size = surfaceGeometry.value.layoutSize
-                val width = constraints.constrainWidth(
-                    size.width.roundToInt(),
-                )
-                val height = constraints.constrainHeight(
-                    size.height.roundToInt(),
-                )
+                IntSize(size.width.roundToInt(), size.height.roundToInt())
+            }
+        }
+        val surfaceSizeModifier = remember(pixels) {
+            Modifier.layout { measurable, constraints ->
+                val size = pixels.value
+                val width = constraints.constrainWidth(size.width)
+                val height = constraints.constrainHeight(size.height)
                 val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, height))
                 layout(width, height) { placeable.placeRelative(0, 0) }
             }
@@ -450,12 +497,45 @@ internal fun <T> XhsNavigationBar(
         val expandedTabWidthPx = expandedTabs.widthPx
         val labelMaxWidth = expandedTabs.labelMaxWidth(tabItems.size, density)
         val compactInnerWidthPx = (compactWidthPx - paddingPx * 2f).coerceAtLeast(1f)
+        // Only the optical surface is remeasured while folding. Its label and
+        // icon planes keep expanded constraints, even when the press lens is live.
+        val inset = with(density) { 4.dp.roundToPx() } * 2
+        val tabCount = tabItems.size
+        val compactTabWidth = compactInnerWidthPx / tabCount
+        val expandedRow = remember(expandedSize, inset, expandedTabWidthPx, tabCount) {
+            FoldTabGeometry((expandedSize.width - inset).coerceAtLeast(0),
+                (expandedSize.height - inset).coerceAtLeast(0),
+                expandedTabWidthPx.roundToInt().coerceAtLeast(1), tabCount)
+        }
+        val movingRow = remember(expandedRow, pixels, compactState, compactTabWidth, expandedTabWidthPx) {
+            derivedStateOf {
+                val size = pixels.value
+                val progress = compactState.value
+                if (progress == 0f && size == expandedSize) expandedRow
+                else FoldTabGeometry(
+                    (minOf(size.width, expandedSize.width) - inset).coerceAtLeast(0),
+                    (minOf(size.height, expandedSize.height) - inset).coerceAtLeast(0),
+                    lerp(expandedTabWidthPx, compactTabWidth, progress).roundToInt().coerceAtLeast(1), tabCount,
+                )
+            }
+        }
+        // Keep the entire foreground subtree, including the selected label, at
+        // its expanded size. Only the viewport outside it follows the spring.
+        val fixedArtwork = remember(expandedRow) {
+            val fixed = androidx.compose.ui.unit.Constraints.fixed(expandedRow.width, expandedRow.height)
+            Modifier.layout { measurable, constraints ->
+                val child = measurable.measure(fixed)
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    child.place((constraints.maxWidth - child.width) / 2, (constraints.maxHeight - child.height) / 2)
+                }
+            }
+        }
         val indicatorHeightPx = with(density) { expandedItemHeight.toPx() }
         val currentExpandedTabs = rememberUpdatedState(expandedTabs)
         val currentFullWidthPx = rememberUpdatedState(fullWidthPx)
         val currentPaddingPx = rememberUpdatedState(paddingPx)
-        val offsetAnimation = remember { Animatable(0f) }
-        val offsetDrag = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        val platterOffset = remember { mutableFloatStateOf(0f) }
+        val offsetReturn = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
         val selectionPressOrigin = remember { mutableStateOf(true) }
 
         fun logicalTouchX(position: Offset): Float =
@@ -476,9 +556,12 @@ internal fun <T> XhsNavigationBar(
             var touchAnchor = 0f
             var pressedIndex = -1
             fun settlePlatter() {
-                offsetDrag.value?.cancel()
-                offsetDrag.value = animationScope.launch {
-                    offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
+                val from = platterOffset.floatValue
+                if (from == 0f || offsetReturn.value?.isActive == true) return
+                offsetReturn.value = animationScope.launch {
+                    animate(from, 0f, animationSpec = spring(1f, 300f, 0.5f)) { value, _ ->
+                        platterOffset.floatValue = value
+                    }
                 }
             }
             GlasmioTabGesture(
@@ -528,8 +611,9 @@ internal fun <T> XhsNavigationBar(
                         val center = (logicalTouchX(position) - touchAnchor * geometry.widthPx)
                             .coerceIn(geometry.center(0f), geometry.center(tabItemsState.value.lastIndex.toFloat()))
                         moveTo(center, geometry.widthPx, tracking = true)
-                        offsetDrag.value?.cancel()
-                        offsetDrag.value = animationScope.launch { offsetAnimation.snapTo(displacement.x) }
+                        // Input runs on the UI thread. Only the release needs an animation job.
+                        offsetReturn.value?.let { it.cancel(); offsetReturn.value = null }
+                        platterOffset.floatValue = displacement.x
                     }
                 },
             )
@@ -557,38 +641,58 @@ internal fun <T> XhsNavigationBar(
             if (geometryChanged && !tabGesture.isDragging) {
                 // A resized row must not retain lift, flex or translation from
                 // the selection animation in the previous coordinate space.
-                offsetDrag.value?.cancel()
-                offsetAnimation.snapTo(0f)
+                offsetReturn.value?.cancel()
+                offsetReturn.value = null
+                platterOffset.floatValue = 0f
                 selectionMotion.cancelPress()
                 selectionMotion.snapTo(center, expandedTabWidthPx)
             } else if (!tabGesture.isDragging) {
-                selectionPressOrigin.value = compactState.value < 0.05f
                 selectionMotion.moveTo(center, expandedTabWidthPx)
             }
         }
         val innerGlassVisibilityState = remember(compactState) {
             derivedStateOf { compactIndicatorVisibility(compactState.value) }
         }
-        val indicatorSizeModifier = remember(
-            compactState, selectionMotion, compactInnerWidthPx, compactWidthPx, compactSize,
-        ) {
-            Modifier.layout { measurable, constraints ->
+        val indicatorPixels = remember(compactState, selectionMotion, compactInnerWidthPx, compactWidthPx,
+            compactSize, expandedItemHeight, density, expandedSize) {
+            derivedStateOf(structuralEqualityPolicy()) {
                 val progress = compactState.value
-                val settled = progress >= 1f
-                val width = constraints.constrainWidth((if (settled) compactWidthPx else
-                    lerp(selectionMotion.widthPx, compactInnerWidthPx, progress)).roundToInt())
-                val height = constraints.constrainHeight((if (settled) compactSize else
-                    androidx.compose.ui.unit.lerp(expandedItemHeight, compactSize - 8.dp, progress)).roundToPx())
+                val width = if (progress >= 1f) compactWidthPx else
+                    lerp(selectionMotion.widthPx, compactInnerWidthPx, progress)
+                val height = if (progress >= 1f) compactSize else
+                    androidx.compose.ui.unit.lerp(expandedItemHeight, compactSize - 8.dp, progress)
+                IntSize(width.roundToInt().coerceIn(0, expandedSize.width),
+                    with(density) { height.roundToPx() }.coerceIn(0, expandedSize.height))
+            }
+        }
+        val indicatorSizeModifier = remember(indicatorPixels) {
+            Modifier.layout { measurable, constraints ->
+                val size = indicatorPixels.value
+                val width = constraints.constrainWidth(size.width)
+                val height = constraints.constrainHeight(size.height)
                 val placeable = measurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, height))
                 layout(width, height) { placeable.placeRelative(0, 0) }
             }
         }
-        // Compact input keeps panel feedback without pressing the emerging selection.
-        val selectionFeedbackEnabled = remember(compactState, selectionPressOrigin) {
-            derivedStateOf { selectionPressOrigin.value && compactState.value < 0.05f }
+        // An in-flight press can overlap a fold. Attenuate lift and flex with the
+        // visible selection instead of dropping both at the first compact frame.
+        val selectionFeedback = remember(innerGlassVisibilityState, selectionPressOrigin) {
+            derivedStateOf { if (selectionPressOrigin.value) innerGlassVisibilityState.value else 0f }
         }
-        val selectionPressProgressState = remember(selectionMotion, selectionFeedbackEnabled) {
-            derivedStateOf { if (selectionFeedbackEnabled.value) selectionMotion.pressProgress else 0f }
+        val selectionPressProgressState = remember(selectionMotion, selectionFeedback) {
+            derivedStateOf { selectionMotion.pressProgress * selectionFeedback.value }
+        }
+        if (trailingPress != null) {
+            // Track the live lens even before the drag commits a destination.
+            val end = expandedTabs.center(tabItems.lastIndex.toFloat())
+            DisposableEffect(trailingPress, selectionMotion, selectionPressProgressState, end, expandedTabWidthPx) {
+                val amount = derivedStateOf {
+                    trailingContactProgress(selectionPressProgressState.value, selectionMotion.centerPx,
+                        end, expandedTabWidthPx)
+                }
+                trailingPress.value = amount
+                onDispose { if (trailingPress.value === amount) trailingPress.value = null }
+            }
         }
         val currentCompactWidthPx = rememberUpdatedState(compactWidthPx)
         val interactiveHighlight = remember(animationScope, isLtr, selectionMotion) {
@@ -601,7 +705,7 @@ internal fun <T> XhsNavigationBar(
                     val inset = currentPaddingPx.value
                     val tabCenter = if (isLtr) inset + expandedTabCenter else width - inset - expandedTabCenter
                     val morphCenter = lerp(tabCenter, currentCompactWidthPx.value / 2f, progress)
-                    val fraction = (offsetAnimation.value / width).fastCoerceIn(-1f, 1f)
+                    val fraction = (platterOffset.floatValue / width).fastCoerceIn(-1f, 1f)
                     val currentPanelOffset = inset * fraction.sign * EaseOut.transform(abs(fraction))
                     Offset(
                         x = morphCenter + currentPanelOffset,
@@ -610,18 +714,39 @@ internal fun <T> XhsNavigationBar(
                 },
             )
         }
-        val commonTransform = remember(surfaceGeometry, fullWidthPx, isLtr) {
-            Modifier.graphicsLayer {
-                val geometry = surfaceGeometry.value
-                val fraction = (offsetAnimation.value / fullWidthPx).fastCoerceIn(-1f, 1f)
-                translationX = geometry.compactInset * if (isLtr) 1f else -1f
-                translationX += paddingPx * fraction.sign * EaseOut.transform(abs(fraction))
+        fun surfaceTransform(fixedContent: Boolean) = Modifier.graphicsLayer {
+            val geometry = surfaceGeometry.value
+            val fraction = (platterOffset.floatValue / fullWidthPx).fastCoerceIn(-1f, 1f)
+            translationY = verticalShift?.value ?: 0f
+            translationX = geometry.compactInset * if (isLtr) 1f else -1f
+            translationX += paddingPx * fraction.sign * EaseOut.transform(abs(fraction))
+            if (fixedContent) {
+                // Center the full-size foreground at the moving platter center.
+                // Scale only by subpixel rounding, never squash a glyph or badge.
+                val w = minOf(pixels.value.width.toFloat(), size.width).coerceAtLeast(1f)
+                val h = minOf(pixels.value.height.toFloat(), size.height).coerceAtLeast(1f)
+                scaleX = geometry.visualSize.width / w
+                scaleY = geometry.visualSize.height / h
+                translationX += (w - size.width) * scaleX * (if (isLtr) .5f else -.5f)
+            } else {
                 scaleX = geometry.visualSize.width / size.width.coerceAtLeast(1f)
                 scaleY = geometry.visualSize.height / size.height.coerceAtLeast(1f)
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
-                    if (isLtr) 0f else 1f,
-                    0.5f,
-                )
+            }
+            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(
+                if (isLtr) 0f else 1f,
+                0.5f,
+            )
+        }
+        val commonTransform = remember(surfaceGeometry, fullWidthPx, isLtr, verticalShift) { surfaceTransform(false) }
+        val artworkTransform = remember(surfaceGeometry, fullWidthPx, isLtr, verticalShift) { surfaceTransform(true) }
+        val viewport = remember(movingRow, expandedRow, isLtr, density) {
+            val full = Capsule()
+            Modifier.graphicsLayer {
+                val current = movingRow.value
+                shape = if (current.width == expandedRow.width && current.height == expandedRow.height) full
+                    else CenteredTabMask(size.width, size.height, current.width, current.height,
+                        if (isLtr) LayoutDirection.Ltr else LayoutDirection.Rtl, density)
+                clip = true
             }
         }
         val tabContentAlpha = remember {
@@ -695,25 +820,29 @@ internal fun <T> XhsNavigationBar(
                 scaleY = panelPressScale.value
             }
         }
-        val navigationSurfaceSize = remember { mutableStateOf(Size.Zero) }
         val navigationVisualBounds: (Size) -> Rect = remember(
-            panelPressScale, surfaceGeometry, fullWidthPx, isLtr, offsetAnimation, paddingPx,
+            panelPressScale, surfaceGeometry, fullWidthPx, isLtr, platterOffset, paddingPx,
+            trailingPress, trailingGapPx, density, verticalShift,
         ) {
             { size ->
                 val scale = panelPressScale.value
                 val geometry = surfaceGeometry.value
                 val physicalWidth = geometry.visualSize.width
                 val physicalHeight = geometry.visualSize.height
-                val fraction = (offsetAnimation.value / fullWidthPx).fastCoerceIn(-1f, 1f)
+                val fraction = (platterOffset.floatValue / fullWidthPx).fastCoerceIn(-1f, 1f)
                 val inset = geometry.compactInset
                 val left = if (isLtr) inset else size.width - physicalWidth - inset
                 val offset = paddingPx * fraction.sign * EaseOut.transform(abs(fraction))
                 val centerX = left + physicalWidth / 2f + offset
+                val shiftY = verticalShift?.value ?: 0f
+                val reach = if (trailingGapPx > 0f) trailingContactReach(
+                    trailingGapPx, density.density, trailingPress?.value?.value ?: 0f,
+                ) else 0f
                 Rect(
-                    centerX - physicalWidth * scale / 2f,
-                    (size.height - physicalHeight * scale) / 2f,
-                    centerX + physicalWidth * scale / 2f,
-                    (size.height + physicalHeight * scale) / 2f,
+                    centerX - physicalWidth * scale / 2f - if (isLtr) 0f else reach,
+                    (size.height - physicalHeight * scale) / 2f + shiftY,
+                    centerX + physicalWidth * scale / 2f + if (isLtr) reach else 0f,
+                    (size.height + physicalHeight * scale) / 2f + shiftY,
                 )
             }
         }
@@ -721,7 +850,8 @@ internal fun <T> XhsNavigationBar(
             materialPressProgress = { pressProgressState.value },
             visualBounds = navigationVisualBounds,
             sourceSize = { surfaceGeometry.value.visualSize },
-            highlight = { size ->
+            highlight = {
+                val size = surfaceGeometry.value.visualSize
                 val position = interactiveHighlight.highlightPosition(size)
                 GlassPressHighlight(
                     interactiveHighlight.pressProgress,
@@ -730,36 +860,14 @@ internal fun <T> XhsNavigationBar(
             },
         )
         val sharesContactSurface = contactMember?.sharesSurface == true
-        val morphLuminanceModifier = remember(
-            backdrop, materialContext.luminanceState, morphing, sharesContactSurface, navigationVisualBounds,
-            navigationSurfaceSize,
-        ) {
-            val luminance = materialContext.luminanceState
-            if (morphing && !sharesContactSurface && luminance != null) Modifier.sampleBackdropLuminance(
-                backdrop = backdrop, luminanceState = luminance,
-                sampleBounds = {
-                    val size = navigationSurfaceSize.value
-                    if (size.isEmpty()) Rect.Zero else navigationVisualBounds(size)
-                },
-            ) else Modifier
-        }
         val indicatorPanelScale = panelPressScale
         val selectedTabPanelScale: () -> Float = remember(panelPressScale) {
             { panelPressScale.value }
         }
-        val morphingNavigationGlass = rememberMorphingNavigationGlass(
-            backdrop = backdrop,
-            active = morphing && !sharesContactSurface,
-            shape = Capsule(),
-            tint = containerColor,
-            navigationMaterial = appearance.usesBackdrop,
-            isDark = materialContext.isDark,
-            darkFraction = materialContext.darkFraction,
-            pressProgress = { pressProgressState.value },
-            layerBlock = pressLayerBlock,
-        )
+        // Keep the live Glasmio surface and its source observer through both
+        // endpoints. A fold only changes the size and transform of this capsule.
         val navigationGlassModifier = if (sharesContactSurface) Modifier.graphicsLayer(pressLayerBlock)
-        else if (morphing) morphingNavigationGlass else remember(
+        else remember(
             backdrop,
             containerColor,
             isLight,
@@ -782,17 +890,40 @@ internal fun <T> XhsNavigationBar(
                 appearance = appearance,
             )
         }
-        val hiddenLayerBackdropModifier = remember(tabsBackdrop) {
-            Modifier.layerBackdrop(tabsBackdrop).drawWithContent {
+        val restingTint = (selectedKey as? io.github.offlineglass.hook.glasmio.GlasmioSlot)?.restingTint
+        val hasRestingTint = restingTint != null
+        val lensGate = remember(selectionPressProgressState, hasRestingTint) {
+            if (hasRestingTint) liftedGlasmioLayer(selectionPressProgressState) else Modifier
+        }
+        val hiddenLayerBackdropModifier = remember(tabsBackdrop, lensGate) {
+            lensGate.layerBackdrop(tabsBackdrop).drawWithContent {
                 // LayerBackdrop draws once normally and once into its recording. This
                 // hidden source only needs the latter, with the same content and optics.
                 if (drawContext.graphicsLayer === tabsBackdrop.graphicsLayer) drawContent()
             }
         }
-        val hiddenSourceSizeModifier = surfaceSizeModifier
-        val indicatorPositionLayerBlock: GraphicsLayerScope.() -> Unit = remember(
+        // drawWithContent alone still measures a second copy of every tab and
+        // label as the platter shrinks. Keep the optics composed, but leave the
+        // invisible source and lens unplaced until the first visible frame.
+        // The visible resting tint and its own hit surface remain independent.
+        val lensLayout = remember(compactState, hasRestingTint, selectionPressProgressState) {
+            if (!hasRestingTint) Modifier else {
+                val dormant = derivedStateOf(structuralEqualityPolicy()) {
+                    compactState.value > 0f && selectionPressProgressState.value <= 0f
+                }
+                Modifier.layout { measurable, constraints ->
+                    if (dormant.value) layout(constraints.minWidth, constraints.minHeight) {}
+                    else {
+                        val child = measurable.measure(constraints)
+                        layout(child.width, child.height) { child.place(0, 0) }
+                    }
+                }
+            }
+        }
+        val keepLens = hasSelection && (hasRestingTint || !indicatorSettled)
+        val indicatorPosition = remember(
             compactState,
-            offsetAnimation,
+            platterOffset,
             selectionMotion,
             indicatorPanelScale,
             isLtr,
@@ -800,9 +931,9 @@ internal fun <T> XhsNavigationBar(
             compactWidthPx,
             paddingPx,
             compactInnerWidthPx,
-            surfaceGeometry,
+            surfaceGeometry, verticalShift,
         ) {
-            {
+            IndicatorPosition {
                 // Follow the current tab center while the capsule shrinks, then converge to
                 // the compact center. This keeps the first, middle and last tabs symmetric.
                 val progress = compactState.value
@@ -819,10 +950,11 @@ internal fun <T> XhsNavigationBar(
                 } else {
                     lerp(selectionMotion.widthPx, compactInnerWidthPx, progress)
                 }
+                var x: Float
                 if (progress >= 1f) {
                     // The transparent compact interaction target follows the material center.
                     val compactOffset = (currentWidth - compactWidthPx).coerceAtLeast(0f) / 2f
-                    translationX = compactOffset * if (isLtr) 1f else -1f
+                    x = compactOffset * if (isLtr) 1f else -1f
                 } else {
                     val targetIndicatorLeft = lerp(
                         tabCenter - indicatorWidth / 2f,
@@ -839,42 +971,43 @@ internal fun <T> XhsNavigationBar(
                     }
                     val surfaceBaseLeft = if (isLtr) 0f else fullWidthPx - currentWidth
                     val directionalBase = if (isLtr) 0f else fullWidthPx - indicatorWidth
-                    val fraction = (offsetAnimation.value / fullWidthPx).fastCoerceIn(-1f, 1f)
-                    translationX = surfaceBaseLeft + indicatorLeft - directionalBase +
+                    val fraction = (platterOffset.floatValue / fullWidthPx).fastCoerceIn(-1f, 1f)
+                    x = surfaceBaseLeft + indicatorLeft - directionalBase +
                         paddingPx * fraction.sign * EaseOut.transform(abs(fraction))
-                    translationX += navigationPanelCenterOffset(
+                    x += navigationPanelCenterOffset(
                         indicatorLeft + indicatorWidth / 2f, currentWidth / 2f, indicatorPanelScale.value,
                     )
                 }
-                translationX += geometry.compactInset * if (isLtr) 1f else -1f
+                x += geometry.compactInset * if (isLtr) 1f else -1f
+                Offset(x, verticalShift?.value ?: 0f)
             }
         }
-        val indicatorBackdropLayerBlock: GraphicsLayerScope.() -> Unit = remember(
+        val indicatorPositionLayerBlock: GraphicsLayerScope.() -> Unit = remember(indicatorPosition) {
+            {
+                val offset = indicatorPosition.offset()
+                translationX = offset.x
+                translationY = offset.y
+            }
+        }
+        val indicatorTransform: GraphicsLayerScope.() -> Unit = remember(
             selectionMotion,
             innerGlassVisibilityState,
-            selectionFeedbackEnabled,
+            selectionFeedback,
             panelPressScale,
             isLtr,
         ) {
             {
-                val flex = selectionFeedbackEnabled.value
-                scaleX = panelPressScale.value * if (flex) selectionMotion.scaleX else 1f
-                scaleY = panelPressScale.value * if (flex) selectionMotion.scaleY else 1f
-                translationX = if (flex && isLtr) selectionMotion.flexOffsetPx
-                    else if (flex) -selectionMotion.flexOffsetPx else 0f
-                // drawBackdrop installs this block on the backdrop layer itself. Keep the
-                // complete refractive surface, highlight and shadows on the same alpha curve.
+                selectionMotion.withIndicatorTransform(panelPressScale.value, selectionFeedback.value, isLtr) { sx, sy, dx ->
+                    scaleX = sx
+                    scaleY = sy
+                    translationX = dx
+                }
                 alpha = innerGlassVisibilityState.value
+                compositingStrategy = CompositingStrategy.ModulateAlpha
             }
         }
-        // At zero lift the visible row already contains the selected artwork.
-        // Keep its live material underneath, including on SurfaceView feeds.
-        val directRest by remember(selectionPressProgressState) {
-            derivedStateOf { selectionPressProgressState.value <= 0f }
-        }
-        val restingTint = (selectedKey as? io.github.offlineglass.hook.glasmio.GlasmioSlot)?.restingTint
-        val directIndicator = restingTint != null && directRest
-        val indicatorBackdropModifier = if (hasSelection && !indicatorSettled && !directIndicator) {
+        val indicatorBackdropModifier = if (keepLens &&
+            (!hasRestingTint || appearance.usesRefraction)) {
             remember(
                 sourceBackdrop,
                 tabsBackdrop,
@@ -882,13 +1015,28 @@ internal fun <T> XhsNavigationBar(
                 palette,
                 containerColor,
                 isLight,
-                indicatorBackdropLayerBlock,
+                indicatorTransform,
+                lensGate,
+                hasRestingTint,
                 selectionPressProgressState,
                 appearance,
                 isLtr,
                 tabItems.size,
             ) {
-                Modifier
+                // Both sources read the real layer coordinates. Keeping the transform
+                // outside drawPlainBackdrop also lets Glasmio stage the lens planes
+                // and skip the unused resting blur while the tab is fully lifted.
+                Modifier.graphicsLayer {
+                    indicatorTransform()
+                    // The external shader outputs only the displaced glyph
+                    // and its optical finish. Its uniforms already fade the
+                    // effects. Fading the entire layer would cross-fade two
+                    // different glyph sizes over a transparent background.
+                    if (hasRestingTint && !ExternalGlassScene.external) {
+                        alpha *= glasmioLensWeight(selectionPressProgressState.value)
+                    }
+                }
+                    .then(lensGate)
                     .drawPlainBackdrop(
                         backdrop = if (appearance.usesRefraction) sourceBackdrop else emptyBackdrop(),
                         shape = { Capsule() },
@@ -902,7 +1050,6 @@ internal fun <T> XhsNavigationBar(
                                 )
                             }
                         },
-                        layerBlock = indicatorBackdropLayerBlock,
                         onDrawSurface = {
                             if (palette == null && !appearance.usesRefraction) {
                                 val indicatorBaseColor = if (isLight) {
@@ -939,21 +1086,22 @@ internal fun <T> XhsNavigationBar(
             LocalLiquidTabScale provides visibleTabContentScale,
             LocalViewConfiguration provides navigationViewConfiguration,
         ) {
-            // Glass and unselected tabs follow the panel; the selected item has its own center.
-            Box(
-                modifier = Modifier
-                    .then(surfaceSizeModifier)
-                    .then(morphLuminanceModifier)
-                    .onGloballyPositioned {
-                        navigationSurfaceSize.value = it.size.toSize()
-                        contactMember?.updateCoordinates(it)
-                    },
-            ) {
-                // Keep registration outside both transforms so contact geometry cannot feed
-                // its own press magnification back into layout bounds.
-                // A renderer change needs a fresh layout owner for its retained display list.
-                // Animation state and contact registration stay outside this endpoint handoff.
-                key(morphing && !sharesContactSurface) {
+            // The contact surface already consumes the live optical size and
+            // offset. Register a fixed anchor so measuring an invisible placeholder
+            // cannot publish the previous frame's bounds back into contact layout.
+            if (sharesContactSurface && palette == null) {
+                Spacer(Modifier.fillMaxSize().onGloballyPositioned { contactMember?.updateCoordinates(it) })
+            } else {
+                // Glass and unselected tabs follow the panel; the selected item has its own center.
+                Box(
+                    modifier = Modifier
+                        .then(surfaceSizeModifier)
+                        .onGloballyPositioned {
+                            contactMember?.updateCoordinates(it)
+                        },
+                ) {
+                    // Keep registration outside both transforms so contact geometry cannot feed
+                    // its own press magnification back into layout bounds.
                     Box(Modifier.matchParentSize()
                         .then(commonTransform)
                         .then(if (appearance.usesBackdrop && !sharesContactSurface) Modifier.layerBackdrop(ownBarBackdrop, reuseContent = true) else Modifier)
@@ -966,90 +1114,149 @@ internal fun <T> XhsNavigationBar(
                         .then(if (sharesContactSurface) Modifier else interactiveHighlight.modifier))
                 }
             }
-            if ((palette != null || directIndicator) && hasSelection && !indicatorSettled) {
+            // In Gallery the destination is the transparent child window.
+            // Remove the stationary platter finish where it will be replayed
+            // through the lifted lens. This precedes the resting tint and
+            // artwork, and cannot clear pixels in the parent's photo surface.
+            val externalPortal = ExternalGlassScene.external && keepLens &&
+                appearance.usesRefraction && isRuntimeShaderSupported()
+            if (externalPortal) {
+                Spacer(lensLayout.graphicsLayer(indicatorPositionLayerBlock)
+                    .then(indicatorSizeModifier).then(lensGeometry)
+                    .graphicsLayer {
+                        indicatorTransform()
+                        alpha *= glasmioLensWeight(selectionPressProgressState.value)
+                    }
+                    .then(lensGate)
+                    .drawWithCache {
+                        val outline = Capsule().createOutline(size, layoutDirection, this)
+                        onDrawBehind { drawOutline(outline, Color.Black, blendMode = BlendMode.DstOut) }
+                    })
+            }
+            if ((palette != null || hasRestingTint) && hasSelection && !indicatorSettled) {
                 val fill = if (palette != null) Color(palette.indicator).copy(alpha = tintAlpha)
                     else restingTint ?: Color.Transparent
-                Box(Modifier.graphicsLayer(indicatorPositionLayerBlock).then(indicatorSizeModifier)) {
-                    Box(lensGeometry.graphicsLayer(indicatorBackdropLayerBlock)
-                        .background(fill, Capsule()))
-                }
+                // The tint is just a fill, not another optical lens. Keep its
+                // layout fixed and apply Glasmio's tab lens expansion at draw time.
+                Spacer(Modifier.fillMaxSize().graphicsLayer {
+                    indicatorPositionLayerBlock()
+                    translationX += (size.width - indicatorPixels.value.width) * (if (isLtr) -.5f else .5f)
+                }.graphicsLayer {
+                    indicatorTransform()
+                    if (palette == null && appearance.usesRefraction) {
+                        alpha *= 1f - glasmioLensWeight(selectionPressProgressState.value)
+                    }
+                }.drawWithCache {
+                    val base = indicatorPixels.value
+                    val grow = if (appearance.usesRefraction) 16.dp.toPx() * selectionPressProgressState.value else 0f
+                    val clip = CenteredTabMask(size.width, size.height,
+                        (base.width + grow).roundToInt(), (base.height + grow).roundToInt(), layoutDirection, this)
+                    val outline = clip.createOutline(size, layoutDirection, this)
+                    onDrawBehind { drawOutline(outline, fill) }
+                })
             }
-            Row(
-                modifier = Modifier
-                    .then(surfaceSizeModifier)
-                    .then(commonTransform)
-                    .then(if (compactMode) Modifier.clearAndSetSemantics {} else Modifier)
-                    .padding(horizontal = 4.dp)
-                    .navigationContentPadding { 4.dp }
-                    .clip(Capsule()),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+            // Gallery's photos live in a separate surface. Its transparent lens
+            // cannot cover the ordinary glyphs behind the magnified artwork.
+            // Mirror the actual lens layout (including rounded pixel placement)
+            // and keep this cutout away from the platter, tint and source row.
+            val artworkCutout = if (externalPortal) {
+                lensLayout.graphicsLayer(indicatorPositionLayerBlock)
+                    .then(indicatorSizeModifier)
+                    .then(lensGeometry)
+                    .graphicsLayer {
+                        indicatorTransform()
+                        // Exactly the mask of the visible portal, including
+                        // during release. lensGate removes both at zero lift.
+                    }
+                    .then(lensGate)
+                    .drawWithCache {
+                        val outline = Capsule().createOutline(size, layoutDirection, this)
+                        onDrawBehind { drawOutline(outline, Color.Black, blendMode = BlendMode.DstOut) }
+                    }
+            } else null
+            VisibleTabArtwork(artworkCutout) {
+                // GlasmioSlot replays pre-coloured icons and bypasses the
+                // selectedIconColorFilter. While lifted, only the lens owns
+                // the accent. Keep the other slot in its normal artwork.
+                val plainSelection = artworkCutout != null && remember(selectionPressProgressState) {
+                    derivedStateOf { selectionPressProgressState.value > 0f }
+                }.value
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
+                        .fillMaxSize()
+                        .then(artworkTransform)
+                        .then(if (compactMode) Modifier.clearAndSetSemantics {} else Modifier)
+                        .padding(4.dp)
+                        .then(viewport),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.fillMaxSize().graphicsLayer(pressLayerBlock)) {
-                        FullTabContent(
-                            items = stableItems,
-                            selectedKey = selectedKey,
-                            onSelected = onUserSelected,
-                            enabled = !compactMode,
-                            alpha = tabContentAlpha,
-                            selectedColorFilter = selectedIconColorFilterState,
-                            hideSelectedItem = true,
-                            expandedTabWidthPx = expandedTabWidthPx,
-                            labelMaxWidth = labelMaxWidth,
-                            compactTabWidthPx = compactInnerWidthPx / tabItems.size,
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    ) {
+                        Box(Modifier.fillMaxSize().graphicsLayer(pressLayerBlock)) {
+                            FullTabContent(
+                                items = stableItems,
+                                selectedKey = selectedKey,
+                                onSelected = onUserSelected,
+                                enabled = !compactMode,
+                                alpha = tabContentAlpha,
+                                selectedColorFilter = selectedIconColorFilterState,
+                                hideSelectedItem = true,
+                                expandedRow = expandedRow,
+                                movingRow = movingRow,
+                                labelMaxWidth = labelMaxWidth,
+                                onItemBoundsChanged = onItemBoundsChanged,
+                                onItemIconBoundsChanged = onItemIconBoundsChanged,
+                            )
+                        }
+                        if (hasSelection || compactMode) MorphingSelectedNavigationItem(
+                            item = selectedItem,
                             compactProgress = compactState,
-                            onItemBoundsChanged = onItemBoundsChanged,
-                            onItemIconBoundsChanged = onItemIconBoundsChanged,
+                            fullWidthPx = fullWidthPx,
+                            compactWidthPx = compactWidthPx,
+                            surfaceWidthPx = { surfaceGeometry.value.visualSize.width },
+                            itemCount = tabItems.size,
+                            selectedIndex = selectedIndex,
+                            isLtr = isLtr,
+                            horizontalInsetPx = paddingPx,
+                            expandedTabWidthPx = expandedTabWidthPx,
+                            selectedContentLateScale = selectedContentLateScaleProvider,
+                            labelAlpha = tabContentAlpha,
+                            selectedIconColorFilter = selectedIconColorFilterState,
+                            contentColor = colors.content,
+                            plainArtwork = plainSelection,
+                            panelScale = selectedTabPanelScale,
+                            iconAlpha = if (compactItem != null) tabContentAlpha else null,
+                            onIconBoundsChanged = onItemIconBoundsChanged?.let { callback ->
+                                { bounds -> callback(selectedItem.key, bounds) }
+                            },
+                        )
+                        if (compactItem != null) MorphingSelectedNavigationItem(
+                            item = compactItem,
+                            compactProgress = compactState,
+                            fullWidthPx = fullWidthPx,
+                            compactWidthPx = compactWidthPx,
+                            surfaceWidthPx = { surfaceGeometry.value.visualSize.width },
+                            itemCount = tabItems.size,
+                            selectedIndex = 0,
+                            isLtr = isLtr,
+                            horizontalInsetPx = paddingPx,
+                            expandedTabWidthPx = expandedTabWidthPx,
+                            selectedContentLateScale = selectedContentLateScaleProvider,
+                            labelAlpha = { 0f },
+                            iconAlpha = { compactState.value },
+                            selectedIconColorFilter = null,
+                            contentColor = colors.content,
+                            panelScale = selectedTabPanelScale,
                         )
                     }
-                    if (hasSelection || compactMode) MorphingSelectedNavigationItem(
-                        item = selectedItem,
-                        compactProgress = compactState,
-                        fullWidthPx = fullWidthPx,
-                        compactWidthPx = compactWidthPx,
-                        surfaceWidthPx = { surfaceGeometry.value.visualSize.width },
-                        itemCount = tabItems.size,
-                        selectedIndex = selectedIndex,
-                        isLtr = isLtr,
-                        horizontalInsetPx = paddingPx,
-                        expandedTabWidthPx = expandedTabWidthPx,
-                        selectedContentLateScale = selectedContentLateScaleProvider,
-                        labelAlpha = tabContentAlpha,
-                        selectedIconColorFilter = selectedIconColorFilterState,
-                        contentColor = colors.content,
-                        panelScale = selectedTabPanelScale,
-                        iconAlpha = if (compactItem != null) tabContentAlpha else null,
-                        onIconBoundsChanged = onItemIconBoundsChanged?.let { callback ->
-                            { bounds -> callback(selectedItem.key, bounds) }
-                        },
-                    )
-                    if (compactItem != null) MorphingSelectedNavigationItem(
-                        item = compactItem,
-                        compactProgress = compactState,
-                        fullWidthPx = fullWidthPx,
-                        compactWidthPx = compactWidthPx,
-                        surfaceWidthPx = { surfaceGeometry.value.visualSize.width },
-                        itemCount = tabItems.size,
-                        selectedIndex = 0,
-                        isLtr = isLtr,
-                        horizontalInsetPx = paddingPx,
-                        expandedTabWidthPx = expandedTabWidthPx,
-                        selectedContentLateScale = selectedContentLateScaleProvider,
-                        labelAlpha = { 0f },
-                        iconAlpha = { compactState.value },
-                        selectedIconColorFilter = null,
-                        contentColor = colors.content,
-                        panelScale = selectedTabPanelScale,
-                    )
                 }
             }
         }
 
-        if (hasSelection && !indicatorSettled && !directIndicator && appearance.usesRefraction) {
+        if (keepLens && appearance.usesRefraction) {
             CompositionLocalProvider(
                 LocalLiquidTabScale provides lensSourceTabContentScale,
                 LocalViewConfiguration provides navigationViewConfiguration,
@@ -1057,13 +1264,15 @@ internal fun <T> XhsNavigationBar(
                 Row(
                     modifier = Modifier
                         .clearAndSetSemantics {}
+                        .then(lensLayout)
                         .alpha(0f)
                         .then(hiddenLayerBackdropModifier)
-                        .then(hiddenSourceSizeModifier)
+                        .then(surfaceSizeModifier)
                         .then(commonTransform)
                         .graphicsLayer(pressLayerBlock)
                         .padding(horizontal = 4.dp)
-                        .navigationContentPadding { 4.dp },
+                        .navigationContentPadding { 4.dp }
+                        .then(fixedArtwork),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -1079,10 +1288,9 @@ internal fun <T> XhsNavigationBar(
                             alpha = tabContentAlpha,
                             selectedColorFilter = selectedIconColorFilterState,
                             hideSelectedItem = true,
-                            expandedTabWidthPx = expandedTabWidthPx,
+                            expandedRow = expandedRow,
+                            movingRow = movingRow,
                             labelMaxWidth = labelMaxWidth,
-                            compactTabWidthPx = compactInnerWidthPx / tabItems.size,
-                            compactProgress = compactState,
                             selectedContentSource = true,
                         )
                         MorphingSelectedNavigationItem(
@@ -1121,9 +1329,13 @@ internal fun <T> XhsNavigationBar(
                 abs(selectionMotion.centerPx - center) >= .5f || selectionMotion.pressProgress >= .01f)
             coldFrameReady = true
         }
+        // Read the child measured by nativeControlLensGeometry. This includes
+        // its exact pixel rounding and any overshoot of the lift spring.
+        val externalSize = if (ExternalGlassScene.external) remember { mutableStateOf(IntSize.Zero) } else null
         if (hasSelection || compactMode) CompositionLocalProvider(LocalViewConfiguration provides navigationViewConfiguration) {
             Box(
                 modifier = Modifier
+                    .then(if (coldPage == null) lensLayout else Modifier)
                     .graphicsLayer(indicatorPositionLayerBlock)
                     .then(indicatorSizeModifier)
                     .drawWithContent {
@@ -1131,10 +1343,49 @@ internal fun <T> XhsNavigationBar(
                         if (coldFrameReady) coldPage?.settled?.invoke()
                     },
             ) {
-                Box(
-                    lensGeometry.then(indicatorBackdropModifier),
-                )
+                val measured = if (externalSize == null) lensGeometry
+                    else lensGeometry.onSizeChanged { externalSize.value = it }
+                Box(measured.then(indicatorBackdropModifier))
             }
+        }
+        if (externalSize != null) {
+            // A property-only animation does not redraw the lens contents.
+            // Observe its inputs on an independent, empty node. Compose batches
+            // their invalidations into a draw, including the final zero-lift
+            // frame when the hidden source and lens have stopped recording.
+            Spacer(Modifier.matchParentSize().graphicsLayer { }.drawWithContent {
+                val panel = navigationVisualBounds(Size(fullWidthPx, expandedHeightPx))
+                val lens = externalSize.value
+                // The bridge to the search button depends on proximity to the
+                // last tab. A fully lifted first tab still has zero contact.
+                val contact = trailingPress?.value?.value ?: 0f
+                val press = if (keepLens && appearance.usesRefraction && isRuntimeShaderSupported() &&
+                    lens.width > 0 && lens.height > 0) {
+                    selectionPressProgressState.value
+                } else 0f
+                val weight = innerGlassVisibilityState.value * glasmioLensWeight(press)
+                // The material follows the raw spring and the measured capsule.
+                // The transformed rectangle already contains the flex scaling.
+                val measuredHeight = if (press != 0f) lens.height.toFloat() else 0f
+                if (weight <= 0f) {
+                    ExternalGlassMotion.publish(panel, Rect.Zero, 0f, 0f, press, measuredHeight)
+                } else {
+                    val base = indicatorPixels.value
+                    val origin = Alignment.CenterStart.align(base, expandedSize, layoutDirection)
+                    val offset = indicatorPosition.offset()
+                    // The expanded child is placed in its resting layout with
+                    // integer division, then scaled around its own center.
+                    val x = origin.x + (base.width - lens.width) / 2 + lens.width * .5f + offset.x
+                    val y = origin.y + (base.height - lens.height) / 2 + lens.height * .5f + offset.y
+                    selectionMotion.withIndicatorTransform(panelPressScale.value, selectionFeedback.value, isLtr) { sx, sy, dx ->
+                        val halfW = lens.width * sx * .5f
+                        val halfH = lens.height * sy * .5f
+                        ExternalGlassMotion.publish(panel,
+                            Rect(x + dx - halfW, y - halfH, x + dx + halfW, y + halfH),
+                            weight, contact, press, measuredHeight)
+                    }
+                }
+            })
         }
         if (!compactMode) CompositionLocalProvider(LocalViewConfiguration provides navigationViewConfiguration) {
             // Keep input stationary and full-width while the lens moves to the pressed tab.
@@ -1149,7 +1400,7 @@ internal fun <T> XhsNavigationBar(
             // Once compacting, the entire main platter expands navigation. Keeping this
             // target on the selected indicator would overlap the emerging auxiliary.
             Box(
-                Modifier.then(surfaceSizeModifier)
+                Modifier.fillMaxSize()
                     .then(commonTransform)
                     .then(interactiveHighlight.gestureModifier)
                     .clickable(
@@ -1164,50 +1415,78 @@ internal fun <T> XhsNavigationBar(
                     },
             )
         }
-        if (hasSelection && appearance.usesRefraction && isRuntimeShaderSupported()) {
-            var warmed by remember { mutableStateOf(false) }
-            if (!warmed) {
-                LaunchedEffect(Unit) {
-                    withFrameNanos { }
-                    withFrameNanos { warmed = true }
-                }
-                // Compile the lifted TabBarIndicator Vulkan pipelines during initial mount so the
-                // first cold tap or drag does not stall on shader compilation.
-                Box(
-                    Modifier
-                        .size(8.dp, 8.dp)
-                        .clearAndSetSemantics { }
-                        .graphicsLayer { alpha = 0.004f }
-                        .drawPlainBackdrop(
-                            backdrop = emptyBackdrop(),
-                            shape = { Capsule() },
-                            effects = {
-                                nativeControlLens(
-                                    style = NativeControlLensStyle.TabBarIndicator,
-                                    liftProgress = 0.5f,
-                                    isDark = !isLight,
-                                    liftedContent = emptyBackdrop(),
-                                )
-                            },
-                        ),
-                )
-                Box(
-                    Modifier
-                        .size(24.dp, 24.dp)
-                        .clearAndSetSemantics { }
-                        .graphicsLayer { alpha = 0.004f }
-                        .drawPlainBackdrop(
-                            backdrop = emptyBackdrop(),
-                            shape = { ContinuousRoundedRectangle(8.dp) },
-                            samplingScale = { _, _ -> 0.5f },
-                            effects = { warmupNativeSheetGlass(!isLight, appearance.resolvedGlassDiffusion) },
-                        ),
-                )
-            }
-        }
+        if (hasSelection && appearance.usesRefraction && isRuntimeShaderSupported())
+            WarmNavigationLens(!isLight)
 
     }
     }
+}
+
+// The graphics pipeline is process-wide. Do not build a sheet shader for a
+// navigation bar, or warm the tab shader again on each window or re-entry.
+private val navigationWarmupClaimed = java.util.concurrent.atomic.AtomicBoolean()
+
+@Composable
+private fun WarmNavigationLens(dark: Boolean) {
+    var warming by remember { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        val queue = android.os.Looper.myQueue()
+        val idle = android.os.MessageQueue.IdleHandler {
+            warming = navigationWarmupClaimed.compareAndSet(false, true)
+            false
+        }
+        if (!navigationWarmupClaimed.get()) queue.addIdleHandler(idle)
+        onDispose { queue.removeIdleHandler(idle) }
+    }
+    if (!warming) return
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        warming = false
+    }
+    Box(Modifier.size(8.dp).clearAndSetSemantics { }
+        .graphicsLayer { alpha = 0.004f }
+        .drawPlainBackdrop(
+            backdrop = emptyBackdrop(),
+            shape = { Capsule() },
+            effects = {
+                nativeControlLens(
+                    style = NativeControlLensStyle.TabBarIndicator,
+                    liftProgress = 0.5f,
+                    isDark = dark,
+                    liftedContent = emptyBackdrop(),
+                )
+            },
+        ))
+}
+
+@Composable
+private inline fun VisibleTabArtwork(cutout: Modifier?, content: @Composable () -> Unit) {
+    if (cutout == null) {
+        content()
+        return
+    }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        content()
+        Spacer(cutout)
+    }
+}
+
+private class CenteredTabMask(
+    fullWidth: Float, fullHeight: Float, width: Int, height: Int, direction: LayoutDirection, density: Density,
+) : Shape {
+    // The cells have identical dimensions. Build one immutable contour for
+    // the whole row rather than copying a new path for each label.
+    private val outline = Outline.Generic(Path().apply {
+        if (width > 0 && height > 0) {
+            val bounds = Size(width.toFloat(), height.toFloat())
+            addOutline(Capsule().createOutline(bounds, direction, density))
+            translate(Offset((fullWidth - width) * .5f, (fullHeight - height) * .5f))
+        }
+    })
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density) = outline
 }
 
 @Composable
@@ -1218,16 +1497,30 @@ private fun <T> FullTabContent(
     enabled: Boolean,
     alpha: () -> Float,
     selectedColorFilter: State<ColorFilter>,
-    expandedTabWidthPx: Float,
+    expandedRow: FoldTabGeometry,
+    movingRow: State<FoldTabGeometry>,
     labelMaxWidth: Dp,
-    compactTabWidthPx: Float,
-    compactProgress: State<Float>,
     hideSelectedItem: Boolean = false,
     selectedContentSource: Boolean = false,
     onItemBoundsChanged: ((T, Rect) -> Unit)? = null,
     onItemIconBoundsChanged: ((T, Rect) -> Unit)? = null,
 ) {
     val scale = LocalLiquidTabScale.current
+    val direction = LocalLayoutDirection.current
+    val isLtr = direction == LayoutDirection.Ltr
+    val density = LocalDensity.current
+    val tabWidth = expandedRow.tabWidth
+    val capsule = remember { Capsule() }
+    // All tabs share the same clip at any given size. This is only an artwork
+    // mask. The real Glasmio backdrop, reflection and outer shape stay live.
+    val mask = remember(movingRow, expandedRow, direction, density) {
+        derivedStateOf {
+            val current = movingRow.value
+            if (current.tabWidth == tabWidth && current.height == expandedRow.height) capsule
+            else CenteredTabMask(tabWidth.toFloat(), expandedRow.height.toFloat(), current.tabWidth,
+                current.height, direction, density)
+        }
+    }
     Layout(
         modifier = Modifier.fillMaxSize(),
         content = {
@@ -1264,7 +1557,12 @@ private fun <T> FullTabContent(
                         } else Column(
                             modifier = Modifier
                                 .fillMaxHeight()
-                                .clip(Capsule())
+                                .graphicsLayer {
+                                    val shift = movingRow.value.shiftFrom(expandedRow, index)
+                                    translationX = if (isLtr) shift else -shift
+                                    shape = mask.value
+                                    clip = true
+                                }
                                 .graphicsLayer {
                                     this.alpha = alpha()
                                     val contentScale = scale()
@@ -1289,8 +1587,7 @@ private fun <T> FullTabContent(
                         }
                     },
                 ) { measurables, constraints ->
-                    val visualWidth = lerp(expandedTabWidthPx, compactTabWidthPx, compactProgress.value)
-                        .roundToInt().coerceAtLeast(1)
+                    val visualWidth = tabWidth
                     val placeable = measurables.single().measure(
                         androidx.compose.ui.unit.Constraints.fixed(visualWidth, constraints.maxHeight),
                     )
@@ -1309,33 +1606,15 @@ private fun <T> FullTabContent(
             }
         },
     ) { measurables, constraints ->
-        val itemWidth = lerp(expandedTabWidthPx, compactTabWidthPx, compactProgress.value)
-            .roundToInt().coerceIn(1, constraints.maxWidth.coerceAtLeast(1))
-        val step = if (measurables.size > 1) {
-            (constraints.maxWidth - itemWidth).toFloat() / (measurables.size - 1)
-        } else 0f
-        // Keep targets inside both the visual item and the neighboring center midpoints.
-        val starts = IntArray(measurables.size)
+        // Clickable midpoint slots only exist at rest. During a fold the
+        // moving platter owns a single expand target, independent of these slots.
         val placeables = measurables.mapIndexed { index, measurable ->
-            val visualStart = (index * step).roundToInt()
-            val slotStart = if (index == 0) 0 else {
-                (itemWidth / 2f + (index - 0.5f) * step).roundToInt()
-            }
-            val slotEnd = if (index == measurables.lastIndex) constraints.maxWidth else {
-                (itemWidth / 2f + (index + 0.5f) * step).roundToInt()
-            }
-            val hitStart = maxOf(slotStart, visualStart)
-            val hitEnd = minOf(slotEnd, visualStart + itemWidth)
-            starts[index] = hitStart
-            measurable.measure(
-                androidx.compose.ui.unit.Constraints.fixed(
-                    (hitEnd - hitStart).coerceAtLeast(0), constraints.maxHeight,
-                ),
-            )
+            val width = (expandedRow.end(index) - expandedRow.start(index)).coerceAtLeast(0)
+            measurable.measure(androidx.compose.ui.unit.Constraints.fixed(width, constraints.maxHeight))
         }
         layout(constraints.maxWidth, constraints.maxHeight) {
             placeables.forEachIndexed { index, placeable ->
-                placeable.placeRelative(starts[index], 0)
+                placeable.placeRelative(expandedRow.start(index), 0)
             }
         }
     }
@@ -1349,6 +1628,7 @@ private fun <T> NavigationTabContent(
     selectedColorFilter: State<ColorFilter>? = null,
     selectedIconTint: Color? = null,
     labelAlpha: (() -> Float)? = null,
+    labelSize: Modifier = Modifier,
     rasterizeBeforeScale: Boolean = false,
     selectedContentSource: Boolean = false,
     lensAccent: Color? = null,
@@ -1408,13 +1688,7 @@ private fun <T> NavigationTabContent(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .widthIn(max = labelMaxWidth)
-                .then(
-                    if (labelAlpha != null) {
-                        Modifier.collapseVertically(labelAlpha)
-                    } else {
-                        Modifier
-                    },
-                )
+                .then(labelSize)
                 .padding(top = 1.dp)
                 .then(
                     if (labelAlpha != null || (selected && selectedColorFilter != null) || rasterizeBeforeScale) {
@@ -1432,16 +1706,6 @@ private fun <T> NavigationTabContent(
                     },
                 ),
         )
-    }
-}
-
-private fun Modifier.collapseVertically(fraction: () -> Float): Modifier = layout { measurable, constraints ->
-    val placeable = measurable.measure(constraints)
-    val height = (placeable.height * fraction().coerceIn(0f, 1f))
-        .roundToInt()
-        .coerceIn(constraints.minHeight, constraints.maxHeight)
-    layout(placeable.width, height) {
-        placeable.placeRelative(0, 0)
     }
 }
 
@@ -1463,6 +1727,7 @@ internal fun <T> BoxScope.MorphingSelectedNavigationItem(
     contentColor: Color,
     panelScale: () -> Float = { 1f },
     selectedContentSource: Boolean = false,
+    plainArtwork: Boolean = false,
     iconAlpha: (() -> Float)? = null,
     onIconBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
@@ -1475,6 +1740,10 @@ internal fun <T> BoxScope.MorphingSelectedNavigationItem(
             stepPx = if (itemCount > 1) (contentWidth - expandedTabWidthPx) / (itemCount - 1) else 0f,
         )
     }
+    // With a centered column, shrinking its label by h moves both glyph
+    // and label down by h/2. Apply that offset on the existing graphics layer.
+    val labelHeight = remember(item, LocalXhsIconOnly.current) { mutableFloatStateOf(0f) }
+    val labelSize = remember(labelHeight) { Modifier.onSizeChanged { labelHeight.floatValue = it.height.toFloat() } }
     val selectedTabWidthModifier = Modifier.layout { measurable, constraints ->
         // Keep the icon/text recording at its expanded width during the morph.
         // Only the parent moves it to the compact center.
@@ -1513,6 +1782,7 @@ internal fun <T> BoxScope.MorphingSelectedNavigationItem(
                 // The icon keeps its native metrics while its center and title move to the
                 // compact target. Only the platter and active lens supply press scaling.
                 val scale = sharedTabScale() * selectedContentLateScale() * tabScale
+                translationY = labelHeight.floatValue * (1f - labelAlpha().coerceIn(0f, 1f)) * .5f * scale
                 scaleX = scale
                 scaleY = scale
             },
@@ -1527,11 +1797,12 @@ internal fun <T> BoxScope.MorphingSelectedNavigationItem(
         ) {
             NavigationTabContent(
                 item = item,
-                selected = true,
+                selected = !plainArtwork,
                 labelMaxWidth = expandedTabs.labelMaxWidth(itemCount, density),
                 selectedColorFilter = selectedIconColorFilter,
                 selectedIconTint = contentColor,
                 labelAlpha = labelAlpha,
+                labelSize = labelSize,
                 // Match the filtered path's individual raster bounds before the tab
                 // scales, even when the opaque parent makes both inner tints redundant.
                 rasterizeBeforeScale = true,

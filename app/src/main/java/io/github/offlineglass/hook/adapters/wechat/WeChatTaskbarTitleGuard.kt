@@ -4,8 +4,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
-import io.github.offlineglass.hook.compat.XposedHelpers
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 
@@ -53,14 +51,14 @@ internal object WeChatTaskbarTitleGuard {
     }
 
     fun install(loader: ClassLoader) {
-        val type = XposedHelpers.findClass("com.tencent.mm.plugin.taskbar.ui.TaskBarContainer", loader)
+        val type = WeChatUiHooks.findClass("com.tencent.mm.plugin.taskbar.ui.TaskBarContainer", loader)
         var owner: Class<*>? = type
         while (owner != null && owner.declaredMethods.none {
             it.name == "onLayout" && it.parameterTypes.contentEquals(arrayOf(
                 Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType, Int::class.javaPrimitiveType))
         }) owner = owner.superclass
-        XposedBridge.hookAllMethods(owner ?: error("Missing taskbar layout contract"), "onLayout", object : XC_MethodHook() {
+        WeChatUiHooks.hookAllMethods(owner ?: error("Missing taskbar layout contract"), "onLayout", object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val root = param.thisObject as? ViewGroup ?: return
                 if (!type.isInstance(root)) return
@@ -122,7 +120,7 @@ internal object WeChatTaskbarTitleGuard {
                 param.result = null
             }
         }
-        XposedBridge.hookAllMethods(View::class.java, "draw", paintHook)
-        XposedBridge.hookAllMethods(ViewGroup::class.java, "dispatchDraw", paintHook)
+        WeChatUiHooks.hookAllMethods(View::class.java, "draw", paintHook)
+        WeChatUiHooks.hookAllMethods(ViewGroup::class.java, "dispatchDraw", paintHook)
     }
 }

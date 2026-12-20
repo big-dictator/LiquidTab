@@ -249,7 +249,8 @@ internal class AppleMusicArtistGlass(private val bottom: GlassHostLayout) {
             interpolator = android.view.animation.AccelerateDecelerateInterpolator()
             addUpdateListener {
                 tintFraction = it.animatedValue as Float
-                controls.forEach { control -> if (control.surface.useGlasmio || !control.surface.highlightOnly) control.surface.invalidate() }
+                // Glasmio consumes the new fraction in refresh(), once per frame.
+                controls.forEach { control -> if (!control.surface.useGlasmio && !control.surface.highlightOnly) control.surface.invalidate() }
                 topGlass.invalidateTint()
                 bottom.postInvalidateOnAnimation()
             }
@@ -506,8 +507,14 @@ internal class AppleMusicArtistGlass(private val bottom: GlassHostLayout) {
                     val sources = if (cachedCard != null) cachedCard.surface.native.sources else {
                         val solid = geometry.solid(node, root, cardBounds, density, Role.CARD)
                         val backdrop = geometry.material(node, root, cardBounds, Role.CARD, density)
-                        val cardSources = backdrop?.sources ?: { middleBackdrops.flatMap { it.sources() }.distinctBy { it.node } }
+                        val cardSources = {
+                            backdrop?.sources?.invoke().orEmpty().ifEmpty {
+                                middleBackdrops.flatMap { it.sources() }.distinctBy { it.node }
+                            }
+                        }
                         solid?.copy(sources = cardSources,
+                            artwork = solid.artwork ?: backdrop?.artwork,
+                            frameClip = solid.frameClip ?: backdrop?.frameClip,
                             covered = (solid.covered + backdrop?.covered.orEmpty() +
                                 listOfNotNull(backdrop?.let { it.haze to it.draw }))
                                 .filter { it.first !== solid.haze }.distinctBy { it.first },
@@ -540,6 +547,9 @@ internal class AppleMusicArtistGlass(private val bottom: GlassHostLayout) {
             val reused = controls.singleOrNull { it.role == role && it.modifier === native.haze &&
                 (topAnchors[role]?.exterior == null || it.surface.pressLayer?.layout === topAnchors[role]?.exterior?.layout) &&
                 it.surface.native.placement?.target === native.placement?.target &&
+                it.surface.native.artwork?.layout === native.artwork?.layout &&
+                it.surface.native.artwork?.offsetX == native.artwork?.offsetX &&
+                it.surface.native.artwork?.rect == native.artwork?.rect &&
                 it.surface.native.toolbarItem?.backdrop === native.toolbarItem?.backdrop &&
                 it.surface.native.toolbarItem?.icon === native.toolbarItem?.icon &&
                 it.surface.native.covered.map { pair -> pair.first } == native.covered.map { pair -> pair.first } }
@@ -556,7 +566,7 @@ internal class AppleMusicArtistGlass(private val bottom: GlassHostLayout) {
             if (!role.top) ArtistDiagnostics.log("binding $role node=${System.identityHashCode(native.haze)}")
             ArtistDiagnostics.log("bind $role solid=${native.solid} bounds=${native.bounds()} " +
                 "cover=${native.covered.size} highlightOnly=${surface.highlightOnly} frame=${native.frameClip != null} " +
-                "art=${native.artwork != null} artClip=${native.artwork?.clip != null}")
+                "art=${native.artwork != null} artClip=${native.artwork?.clip != null} dx=${native.artwork?.offsetX}")
             if (!AppleMusicArtistOptics.bind(native.haze, surface)) return@mapNotNull null
             Control(role, anchors.getValue(role), native.haze, surface, ownBackdrops[role])
         }.toMutableList()

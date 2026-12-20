@@ -14,4 +14,6 @@ struct HomeDockLayoutSites {
  unsigned delegate_receiver=0;
  int delegate_height_spill=0;
  HomeDockUnlockSites unlock;
+ // Unadjusted grid margin read before title correction in the position writer.
+ uintptr_t margin_sample=0;
 };

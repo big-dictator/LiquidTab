@@ -278,6 +278,16 @@ internal object ChatGptPageSource {
         }
         return state.revision
     }
+    // Already in consumer coordinates. Glasmio owns the destination bounds.
+    fun canReplay(consumer: Any, scene: RenderNode?): Boolean {
+        val state = transforms[consumer] ?: return false
+        val source = consumers[consumer] ?: return false
+        return state.source === source && state.translatedSource === scene &&
+            !source.recording && source.node.hasDisplayList() && b.attached(consumer)
+    }
+
+    fun localScene(consumer: Any): RenderNode? = transforms[consumer]?.translatedSource
+
     fun draw(canvas:Canvas,consumer:Any,screen:Rect,width:Float,height:Float,pad:Int):Int {
         val source=consumers[consumer]?:return 0
         if (!ready(source)) return 0

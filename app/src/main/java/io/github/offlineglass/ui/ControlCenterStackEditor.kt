@@ -321,9 +321,9 @@ internal fun ControlCenterStackEditor(
                         val latestBounds by rememberUpdatedState(bounds)
                         val latestTop by rememberUpdatedState(top)
                         val resizeActive by rememberUpdatedState(isResizing)
-                        val path = remember(cardWidth, cardHeight, radiusPx, config.systemUiShadeContinuousCorners) {
+                        val path = remember(cardWidth, cardHeight, radiusPx, config.systemUiShadeContinuousCorners, config.systemUiGlasmioCurve) {
                             if (config.systemUiShadeContinuousCorners) {
-                                SystemUiGlassCurve.stackDetail(cardWidth, cardHeight, radiusPx, continuous = true).asComposePath()
+                                SystemUiGlassCurve.stackDetail(cardWidth, cardHeight, radiusPx, continuous = true, glasmio = config.systemUiGlasmioCurve).asComposePath()
                             } else Path().apply {
                                 addRoundRect(0f, 0f, cardWidth, cardHeight, radiusPx, radiusPx, Path.Direction.CW)
                             }.asComposePath()

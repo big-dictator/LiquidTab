@@ -22,7 +22,6 @@ import android.widget.RelativeLayout
 import android.widget.TextView
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import kotlin.math.abs
 import kotlin.math.sqrt
 import java.lang.ref.WeakReference
@@ -45,8 +44,8 @@ internal object WeChatMessageBubbleCorners : View.OnAttachStateChangeListener {
     private fun observeConstructions(
         loader: ClassLoader, name: String, base: Class<out View>, listener: View.OnAttachStateChangeListener,
     ) {
-        val type = Class.forName(name, false, loader).asSubclass(base)
-        XposedBridge.hookAllConstructors(type, object : XC_MethodHook() {
+        val type = WeChatUiHooks.findClass(name, loader).asSubclass(base)
+        WeChatUiHooks.hookAllConstructors(type, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 val view = param.thisObject as View
                 view.removeOnAttachStateChangeListener(listener)
@@ -147,11 +146,11 @@ internal object WeChatMessageBubbleCorners : View.OnAttachStateChangeListener {
     fun installTailed(loader: ClassLoader) = WeChatTailedMessageBubbles.install(loader, RADIUS_DP)
 
     fun installPayments(loader: ClassLoader) {
-        val label = Class.forName("com.tencent.mm.ui.widget.MMTextView", false, loader).asSubclass(TextView::class.java)
+        val label = WeChatUiHooks.findClass("com.tencent.mm.ui.widget.MMTextView", loader).asSubclass(TextView::class.java)
         val checkedLayouts = WeakHashMap<Resources, PaymentLayoutCache>()
         val inflate = LayoutInflater::class.java.getMethod("inflate", Int::class.javaPrimitiveType,
             ViewGroup::class.java, Boolean::class.javaPrimitiveType)
-        XposedBridge.hookMethod(inflate, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(inflate, object : XC_MethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 // Native message containers inflate a detached horizontal row.
                 if (param.args[1] != null) return

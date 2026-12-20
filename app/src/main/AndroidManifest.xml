@@ -14,6 +14,7 @@
          AppCatalog before, so declare launcher visibility once for all apps. -->
     <queries>
         <package android:name="com.android.systemui" />
+        <package android:name="com.miui.aod" />
         <package android:name="com.xiaomi.smarthome" />
         <package android:name="com.milink.service" />
         <package android:name="miui.systemui.plugin" />
@@ -57,6 +58,7 @@
             </intent-filter>
         </activity>
 
+        
         <receiver android:name=".hook.adapters.personalassistant.AssistantUpdateReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -89,3 +91,4 @@
         
     </application>
 </manifest>
+

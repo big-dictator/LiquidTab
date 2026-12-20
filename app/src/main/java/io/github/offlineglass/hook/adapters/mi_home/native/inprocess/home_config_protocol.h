@@ -6,8 +6,9 @@
 #include "desktop_edge_settings.h"
 #include "glass_refraction_policy.h"
 // Fixed, bounded own-Binder payload. Never an Android framework transaction map.
-static constexpr uint32_t home_magic=0x4c544831,home_protocol=18;
-static constexpr unsigned home_config_size=35;
+// v20 appends Glasmio diffusion (%) at slot 35. The first 35 slots retain v19 semantics.
+static constexpr uint32_t home_magic=0x4c544831,home_protocol=20;
+static constexpr unsigned home_config_size=36;
 static uint64_t home_widget_decoration(const int*c){
  return c[0]&&c[3]&&c[8] ? uint64_t(unsigned(c[18]))|(uint64_t(unsigned(c[19]))<<32) : 0;
 }
@@ -28,9 +29,9 @@ static bool home_peer_allowed(unsigned appid,unsigned target_uid,unsigned peer_u
  return appid>=10000&&appid<100000&&target_uid>=10000&&peer_uid==target_uid/100000*100000+appid;
 }
 static bool home_config_valid(const int*c){
- const int maxima[]={1,10000,10000,1,100,home_glass_refraction::kMaxPercent,255,100,1,200,home_dock::kMaxHeightPercent,200,home_desktop_edge::kMaxPacked,100,1600,100,200,200,INT32_MAX,INT32_MAX};
+ const int maxima[]={1,10000,10000,2,100,home_glass_refraction::kMaxPercent,255,100,1,200,home_dock::kMaxHeightPercent,200,home_desktop_edge::kMaxPacked,100,1600,100,200,200,INT32_MAX,INT32_MAX};
  for(unsigned i=0;i<sizeof(maxima)/sizeof(*maxima);i++)if(c[i]<0||c[i]>maxima[i])return false;
- return unsigned(c[31])<=1&&unsigned(c[32])<=200&&unsigned(c[33])<=200&&unsigned(c[34])<=200&&
+ return unsigned(c[35])<=100&&unsigned(c[31])<=1&&unsigned(c[32])<=200&&unsigned(c[33])<=200&&unsigned(c[34])<=200&&
   c[30]>=0&&c[30]<=100&&c[22]>=0&&c[23]>=0&&c[24]>=0&&c[27]>=0&&c[28]>=0&&c[29]>=0&&
   (c[6]&127)<=100&&c[10]>=int(home_dock::kMinHeightPercent)&&home_desktop_edge::valid(c[12]);
 }

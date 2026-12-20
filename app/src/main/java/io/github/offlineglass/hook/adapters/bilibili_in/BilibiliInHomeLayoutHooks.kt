@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.bilibili_in
 
+import io.github.offlineglass.hook.glasmio.TopGradientView
 import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
@@ -140,7 +141,7 @@ internal object BilibiliInHomeLayoutHooks {
         }
         private val overlay = Overlay(activity).apply { clipChildren = false; clipToPadding = false }
         private val topGradient = HomeEdgeColorGradient(top = true)
-        private val top = View(activity).apply {
+        private val top = TopGradientView(activity).apply {
             background = topGradient
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -328,8 +329,13 @@ internal object BilibiliInHomeLayoutHooks {
             val avatarLeft = (channelLeft - gap - circle).coerceAtLeast(0)
             val dark = dark()
             topGradient.setDark(dark)
+            top.updateBlur(config.topGradientBlurEnabled, page)
+            bottom.visibility = if (config.bottomGradientBlurEnabled) View.INVISIBLE else View.VISIBLE
             fade.setDark(dark)
-            place(top, 0, 0, content.width, y + h + (BILIBILI_HOME_TOP_FADE_DP * d).roundToInt())
+            val veilHeight = if (config.topGradientBlurEnabled)
+                io.github.offlineglass.hook.glasmio.statusStripHeight(content, origin[1])
+            else y + h + (BILIBILI_HOME_TOP_FADE_DP * d).roundToInt()
+            place(top, 0, 0, content.width, veilHeight)
             place(panels[0], avatarLeft, y+(h-circle)/2, circle, circle)
             place(panels[1], channelLeft, y, tabWidth, h)
             val searchTop = if (config.bilibiliInDetachedSearch) barTop else barTop-gap-h
@@ -338,8 +344,10 @@ internal object BilibiliInHomeLayoutHooks {
             val dockAction = (-1).takeIf { config.feedScrollCollapse && !config.bilibiliInDetachedSearch }
             place(panels[2], searchLeft, searchTop, searchWidth, searchDock.hostHeight(bar, dockAction, h))
             searchDock.update(panels[2], bar, dockAction, barLeft, barTop, searchLeft, searchTop, searchWidth, h, gap)
-            val fadeTop = (searchTop-h/2-gap).coerceAtLeast(0)
-            place(bottom, 0, fadeTop, content.width, content.height-fadeTop)
+            if (!config.bottomGradientBlurEnabled) {
+                val fadeTop = (searchTop-h/2-gap).coerceAtLeast(0)
+                place(bottom, 0, fadeTop, content.width, content.height-fadeTop)
+            }
             halo.bind(panels, config.cornerSmoothing, dark, config.liquidGlassEnabled, searchDock.width, searchDock.height)
             val topBarBottom = origin[1] + y + h
             val feedTop = topBarBottom + (BILIBILI_HOME_TOP_CLEARANCE_DP * d).roundToInt()

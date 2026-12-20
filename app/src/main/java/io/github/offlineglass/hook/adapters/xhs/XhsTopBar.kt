@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.xhs
 
+import io.github.offlineglass.hook.glasmio.TopGradientView
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -163,7 +164,7 @@ internal object XhsTopBar {
                     }
             }.also { root.postDelayed(it, 64L) }
         }
-        private val topGradient = View(activity).apply {
+        private val topGradient = TopGradientView(activity).apply {
             isClickable = false; isFocusable = false; translationZ = -1f
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -478,6 +479,7 @@ internal object XhsTopBar {
         }
         fun updateStatusGradient() {
             // Bilibili/YouTube's curve and extent, with peak alpha reduced from 242 to 160.
+            topGradient.updateBlur(config.topGradientBlurEnabled, null, if (config.topGradientBlurEnabled) backdrop.views() else null)
             if (gradientNight != night) {
                 topGradient.background = XhsTopTheme.statusGradient(night)
                 gradientNight = night

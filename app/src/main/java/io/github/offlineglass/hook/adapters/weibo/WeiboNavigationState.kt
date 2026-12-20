@@ -85,7 +85,7 @@ internal class WeiboNavigationState(private val context: Context) : AppNavigatio
         val glassHost = host as? GlassHostLayout ?: return
         glassHost.opticalSurfaceViewForAdapter?.let { if (it.isForceDarkAllowed) it.setForceDarkAllowed(false) }
         activeHost = glassHost
-        edgeGradient.update(glassHost, glassHost.config.enabled, glassHost.isDarkGlass())
+        edgeGradient.update(glassHost, glassHost.config.enabled && !glassHost.config.bottomGradientBlurEnabled, glassHost.isDarkGlass())
         WeiboHomeTopBar.observe(glassHost)
         messageSafety.update(glassHost)
         if (messageSafety.active) glassHost.resetMessageScrollStopState()

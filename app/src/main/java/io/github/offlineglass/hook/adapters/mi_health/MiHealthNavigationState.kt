@@ -81,6 +81,15 @@ internal class MiHealthNavigationState : AppNavigationState {
         mineSimplifier.update(host, if (selected == 3) mineRnTopVeil.currentScrollSource() else null)
         if (host is GlassHostLayout && selected != null) {
             val rn = when (selected) { 0 -> healthRnTopVeil; 1 -> sportRnTopVeil; 3 -> mineRnTopVeil; else -> null }
+            val dark = host.adapterContentOrSystemDark()
+            val blur = host.config.topGradientBlurEnabled
+            rn?.styleTop(blur, dark)
+            when (selected) {
+                0 -> topVeil.styleTop(blur, dark)
+                1 -> sportTopVeil.styleTop(blur, dark)
+                2 -> deviceTopVeil.styleTop(blur, dark)
+                3 -> mineTopVeil.styleTop(blur, dark)
+            }
             val nativeHeader = when (selected) {
                 0 -> topVeil.currentHeader()
                 2 -> deviceTopVeil.currentHeader()
@@ -95,7 +104,7 @@ internal class MiHealthNavigationState : AppNavigationState {
                 3 -> mineTopVeil.currentRawScene()
                 else -> null
             }
-            titleStyle.update(selected, nativeHeader, rn?.currentHeaderTitle(), host.adapterContentOrSystemDark())
+            titleStyle.update(selected, nativeHeader, rn?.currentHeaderTitle(), dark)
             val controls = rn?.currentHeaderControls()?.takeIf { it.isNotEmpty() } ?: nativeHeader?.let { header ->
                 val id = headerAddControlId.takeIf { it != 0 } ?: header.resources.getIdentifier("header_view_iv_add", "id", header.context.packageName).also { headerAddControlId = it }
                 if (id != 0) header.findViewById<View>(id)?.let { listOf(MiHealthHeaderAction(it, true)) } else null

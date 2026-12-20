@@ -13,6 +13,7 @@ extern "C" {
 }
 #include "engine_contract.generated.h"
 #include "dock_app_image.h"
+#include "home_filter_layout.h"
 namespace home_engine {
 struct Header{unsigned char ident[16];uint16_t type,machine;uint32_t version;uint64_t entry,phoff,shoff;uint32_t flags;uint16_t ehsize,phsize,phnum,shsize,shnum,shstr;};
 struct Section{uint32_t name,type;uint64_t flags,address,offset,size;uint32_t link,info;uint64_t align,entsize;};
@@ -21,7 +22,7 @@ static_assert(sizeof(Header)==64&&sizeof(Section)==64&&sizeof(Symbol)==24);
 struct Definition{uint64_t address,size;unsigned kind;};
 struct Binding{uint64_t address=0,window=0,limit=0;std::vector<unsigned char> bytes;bool validation=false,field=false;};
 struct NativeContour {
- Binding polygon,release_path,init_path,destroy_geometry,contains,path_source;
+ Binding polygon,release_path,init_path,destroy_geometry,path_source;
  uint64_t table=0;
 };
 static constexpr char contour_polygon[]="_ZN6SkPath7PolygonE6SkSpanIK7SkPointEb14SkPathFillTypeb";
@@ -30,7 +31,6 @@ static constexpr char contour_polygon_detach[]="_ZN13SkPathBuilder6detachEPK8SkM
 static constexpr char contour_release[]="_ZN6SkPathD2Ev";
 static constexpr char contour_init[]="_ZN7flutter6DlPathC2ERK6SkPath";
 static constexpr char contour_destroy[]="_ZN8impeller16FillPathGeometryD2Ev";
-static constexpr char contour_contains[]="_ZNK8impeller22RoundSuperellipseParam8ContainsERKNS_6TPointIfEE";
 static constexpr char contour_geometry[]="_ZTVN8impeller16FillPathGeometryE";
 static constexpr char contour_source[]="_ZNK8impeller16FillPathGeometry9GetSourceEv";
 static constexpr char contour_dispatch[]="_ZN8impeller16DlDispatcherBase8clipPathERKN7flutter6DlPathENS1_8DlClipOpEb";
@@ -173,11 +173,10 @@ static NativeContour resolve_native_contour(const Elf& elf,
     word[0x84/4]!=0x910023e1||word[0x88/4]!=0xaa1303e0||word[0x8c/4]!=0xaa1f03e2||
     !calls(word[0x94/4],poly.address+0x94,detach->address))return {};
  auto release=entry(contour_release,{0xa9bf4ffe,0xb4000360,0xaa0003f3,0x12800000,0xaa1303e1});
- auto contains=entry(contour_contains,{0x6dbe23e9,0xa9014ffe,0x1e204028,0x1e204009,0x39468008,0xaa0003f3});
  auto source=entry(contour_source,{0x9100c000,0xd65f03c0});
  auto destroy=entry(contour_destroy,{0xf81e0ffe,0xa9014ff4,0xf9402013});
  const auto* init_owner=find(contour_init);
- if(!init_owner||!release.address||!contains.address||!source.address||!destroy.address)return {};
+ if(!init_owner||!release.address||!source.address||!destroy.address)return {};
  auto init=verified_window(elf,*init_owner,init_owner->address,24*4);
  if(!init.address)return {};
  uint32_t ctor[24];memcpy(ctor,init.bytes.data(),sizeof(ctor));
@@ -213,7 +212,7 @@ static NativeContour resolve_native_contour(const Elf& elf,
  }
  if(!matched)return {};
  return {std::move(poly),std::move(release),std::move(init),std::move(destroy),
-         std::move(contains),std::move(source),table->address+16};
+         std::move(source),table->address+16};
 }
 
 // Preserve the first instruction for the replay trampoline. The number of
@@ -261,10 +260,172 @@ static Binding resolve_glass_copy(const Elf& elf,const Definition& owner,const D
  return entry;
 }
 
+// RuntimeEffectFilterContents::RenderFilter is intercepted at the first read
+// of the returned optional. Resolve the whole producer before exposing a site.
+// No scan, symbol lookup or byte decoding on the render thread.
+struct RuntimeFilterProof {
+ HomeFilterLayout layout;
+ Binding snapshot,uniforms;
+};
+
+static unsigned imm12(uint32_t w){return (w>>10)&4095;}
+static bool same_operands(uint32_t w,uint32_t pattern){
+ return (w&0xffc003ffu)==(pattern&0xffc003ffu);
+}
+
+// Both copies (the filter and its captured render function) must advance
+// source and destination by the same stride, copy a trailing shared_ptr and
+// retain the control block before looping back.
+static bool sampler_copy(const uint32_t* w,size_t count,unsigned stride,unsigned src,unsigned dst){
+ if(stride<40||stride>128||(stride&7))return false;
+ const auto load=0xf9400008u|(src<<5)|((stride-16)<<7);
+ const auto store=0xf9000008u|(dst<<5)|((stride-16)<<7);
+ for(unsigned j=4;j+8<count&&j<24;++j){
+  if(w[j]!=load||w[j+1]!=store||w[j+2]!=load+1024||w[j+3]!=store+1024)continue;
+  return (w[j+4]&0xff00001f)==0xb4000008&&
+         ((w[j+4]>>5)&0x7ffff)==((0u-j-4)&0x7ffff)&&
+         w[j+5]==0x91002101&&w[j+6]==0x52800020&&
+         (w[j+7]&0xfc000000)==0x94000000&&w[j+8]==(0x14000000|((0u-j-8)&0x3ffffff));
+ }
+ return false;
+}
+
+static RuntimeFilterProof resolve_runtime_filter(const Elf& elf,const Definition& render){
+ if(render.kind!=2||render.size<48*4||render.size>64*1024||render.size%4)return {};
+ const auto* code=elf.code(render.address,render.size);
+ if(!code)return {};
+ std::vector<uint32_t> w(render.size/4);
+ memcpy(w.data(),code,render.size);
+ const auto n=w.size();
+ // The relay uses x22 (self), x20 (Entity) and the unmodified caller SP.
+ if(!same_operands(w[8],0xd10003ff)||w[10]!=0xaa0303f4||w[11]!=0xaa0203f5||
+    w[13]!=0xaa0003f6||!same_operands(w[15],0xf90003e9)||imm12(w[15])*8+8!=imm12(w[8]))return {};
+ const unsigned frame=imm12(w[8]);
+ unsigned join=0,vector=0,loop=0,capture=0,end=0;
+ HomeFilterLayout layout;
+ for(unsigned j=16;j+9<n;++j){
+  // Virtual GetSnapshot writes to x8. Check the engagement flag, texture
+  // null-check and texture size call all refer to the same returned object.
+  if(w[j-6]==0xaa1503e3&&w[j-5]==0xaa1403e4&&w[j-4]==0x52800026&&w[j-3]==0xf9400909&&
+     same_operands(w[j-2],0x910003e8)&&w[j-1]==0xd63f0120&&same_operands(w[j],0x394003e8)&&
+     (w[j+1]&0xfff8001f)==0x36000008&&(w[j+2]&0xffc003e0)==0x910003e0){
+   const unsigned base=imm12(w[j-2]),flag=imm12(w[j]),reg=w[j+2]&31;
+   unsigned k=j+3;
+   if((w[k]&0xffffffe0)==(w[j-2]&0xffffffe0)&&(w[k]&31)!=reg)++k;
+   if(join||frame<128||base%8||base<32||flag<base+80||flag>base+256||flag%8||flag+8>frame-8||
+      reg<19||reg>28||!same_operands(w[k],0xf9400000|(reg<<5))||
+      imm12(w[j+2])+8*imm12(w[k])!=base||(w[k+1]&0xff00001f)!=0xb4000000||
+      w[k+2]!=0xf9400008||w[k+3]!=0xf9401508||w[k+4]!=0xd63f0100)return {};
+   join=j;layout.snapshot_stack=base;layout.valid_offset=flag-base;
+  }
+  // Source vector and uniforms are read from the very same x22.
+  if(w[j]==0xf94162d7&&w[j+1]==0xf9415eda&&w[j+2]==0xeb1a02e0&&
+     (w[j+3]&0xff00001f)==0x54000000&&w[j+4]==0xf94156c8&&w[j+5]==0xa9402508){
+   if(vector)return {};
+   vector=j;
+  }
+  if(same_operands(w[j],0x91000368)&&w[j+2]==0xeb17011f&&(w[j+3]&0xff00001f)==0x54000000){
+   const unsigned stride=imm12(w[j]),idx=w[j+1]&31;
+   if(idx<19||idx>29||w[j+1]!=(0x91000000|(stride<<10)|(idx<<5)|idx)||
+      w[j+4]!=(0x8b00035b|(idx<<16))||w[j+5]!=(0x8b0002a9|(idx<<16))||
+      !sampler_copy(w.data()+j,n-j,stride,27,9))continue;
+   if(loop)return {};
+   loop=j;layout.sampler_stride=stride;
+  }
+  // Validate the stage and uniforms shared_ptrs in the closure. Register
+  // allocation can change. Their positions must agree with the snapshot.
+  if(!loop||w[j]!=0xf9414ec8||w[j+1]!=0xf94152da||w[j+3]!=0xf90017e8||
+     (w[j+4]&0xffc07fff)!=0xa9006b68||((w[j+4]>>15)&127)*8!=layout.valid_offset+8||
+     (w[j+5]&0xff00001f)!=0xb400001a||w[j+6]!=0x91002341||w[j+7]!=0x52800020||
+     (w[j+8]&0xfc000000)!=0x94000000)continue;
+  unsigned k=j+9;
+  if(w[k]==0xf90013fa)++k;
+  if(k+10>=n||(w[k]&0xffffffe0)!=0xf94156c0||(w[k+1]&0xffffffe0)!=0xf9415ac0)continue;
+  const unsigned value=w[k]&31,control=w[k+1]&31;
+  unsigned pos=k+2,base=27;
+  if((w[pos]&0xffc003e0)==0x910003e0&&imm12(w[pos])==imm12(w[join+2]))base=w[pos++]&31;
+  if(!join||value==control||value==31||control==31||base==31||
+     w[pos]!=0xcb1502f6||w[pos+1]!=(0xf9000fe0|value)||
+     w[pos+2]!=(0xa9000000|((layout.valid_offset+24)<<12)|(control<<10)|(base<<5)|value)||
+     (w[pos+3]&0xff00001f)!=(0xb4000000|control)||w[pos+4]!=(0x91002001|(control<<5))||
+     w[pos+5]!=0x52800020||(w[pos+6]&0xfc000000)!=0x94000000||
+     destination(w[pos+6],4*(pos+6))!=destination(w[j+8],4*(j+8)))continue;
+  if(capture)return {};
+  capture=k;end=pos+7;
+ }
+ if(!join||join>=vector||vector>=loop||loop>=capture)return {};
+ // Verify the live image over the complete proof, but expose only the LDRB
+ // as the replayable join. Neither adjacent branch is ever relocated.
+ auto snapshot=verified_window(elf,render,render.address,4*end);
+ if(!snapshot.address)return {};
+ snapshot.address+=4*join;
+ return {layout,std::move(snapshot),verified_window(elf,render,render.address+4*capture,4*(end-capture))};
+}
+
+static constexpr char canvas_getter[]="_ZN8impeller18CanvasDlDispatcher9GetCanvasEv";
+static constexpr char render_getter[]="_ZN8impeller18CanvasDlDispatcher9GetRenderEv";
+static constexpr char canvas_table[]="_ZTVN8impeller18CanvasDlDispatcherE";
+struct CanvasAccess {
+ uint64_t slot=0,getter=0;
+ unsigned load=0,canvas=0,renderer=0;
+};
+
+static CanvasAccess resolve_canvas_access(const Elf& elf,const Definition* table,
+                                          const Definition* getter,const Definition* render){
+ if(!table||table->kind!=1||table->size<24||table->size>4096||table->size%8||
+    !getter||getter->kind!=2||getter->size!=8)return {};
+ const auto* bytes=elf.data(table->address,table->size);
+ const auto* code=elf.code(getter->address,8);
+ uint64_t header[2];uint32_t w[2];
+ if(!bytes||!code)return {};
+ memcpy(header,bytes,16);memcpy(w,code,8);
+ if(header[0]||header[1]||!same_operands(w[0],0x91000000)||w[1]!=0xd65f03c0||
+    imm12(w[0])<8||imm12(w[0])%8)return {};
+ CanvasAccess result;
+ result.canvas=imm12(w[0]);
+ for(unsigned j=16;j<table->size;j+=8){
+  uint64_t entry;memcpy(&entry,bytes+j,8);
+  if(entry!=getter->address)continue;
+  if(result.slot)return {};
+  result.slot=table->address+j;result.getter=entry;
+  result.load=0xf9400108u|((j-16)<<7); // ldr x8, [x8, #slot]
+ }
+ if(!result.slot)return {};
+ // Optional constructor probe also stores the render owner.
+ if(render&&render->kind==2&&render->size==8){
+  if(const auto* p=elf.code(render->address,8)){
+   memcpy(w,p,8);
+   if(same_operands(w[0],0xf9400000)&&w[1]==0xd65f03c0&&imm12(w[0])*8>result.canvas)
+    result.renderer=imm12(w[0])*8;
+  }
+ }
+ return result;
+}
+
+static bool vector_load(uint32_t word,unsigned regs,unsigned offset){
+ // Q loads use scaled LDR when aligned, otherwise signed unscaled LDUR.
+ return (offset%16==0&&word==(0x3dc00000|regs|(offset<<6)))||
+        (offset<256&&word==(0x3cc00000|regs|(offset<<12)));
+}
+
+static unsigned captured_sampler_window(const unsigned char* bytes,size_t size,unsigned stride){
+ // LDP x24,x25 reads begin/end, then the loop copies to x26.
+ uint32_t w[64];const unsigned count=std::min<size_t>(size/4,64);
+ memcpy(w,bytes,count*4);
+ unsigned hits=0;
+ for(unsigned j=12;j+4<count;++j){
+  if(w[j]!=(0x91000318|(stride<<10))||w[j+1]!=(0x9100035a|(stride<<10))||
+     w[j+2]!=0xeb19031f||(w[j+3]&0xff00001f)!=0x54000000)continue;
+  if(sampler_copy(w+j,count-j,stride,24,26))++hits;
+ }
+ return hits==1?count*4:0;
+}
+
 struct GeometryDispatch { Binding call;const Definition* target=nullptr; };
 static GeometryDispatch resolve_geometry_dispatch(const Elf& elf,const Definition& dispatcher,
                                                   const Definition& scale,const Definition* clip,
-                                                  const Definition* clip_aa,const EngineContract& contract){
+                                                  const Definition* clip_aa,const EngineContract& contract,
+                                                  const CanvasAccess& canvas){
  GeometryDispatch binding;
  if(dispatcher.kind!=2||dispatcher.size>16384||contract.count!=18)return {};
  const auto* code=elf.code(dispatcher.address,dispatcher.size);
@@ -275,7 +436,7 @@ static GeometryDispatch resolve_geometry_dispatch(const Elf& elf,const Definitio
   uint32_t w[18];memcpy(w,code+offset,sizeof(w));
   bool match=true;
   for(unsigned i=0;i<prefix_words;i++)
-   if((w[i]&contract.masks[i])!=(contract.words[i]&contract.masks[i])){match=false;break;}
+   if(i==11 ? (!canvas.slot||w[i]!=canvas.load) : (w[i]&contract.masks[i])!=(contract.words[i]&contract.masks[i])){match=false;break;}
   if(!match||destination(w[8],pc+8*4)!=int64_t(scale.address))continue;
 
   // The same geometry producer may pass an additional corner-AA enum in
@@ -362,6 +523,8 @@ static SnapshotCapture resolve_widget_snapshot(const Elf& elf,const Definition& 
 
 class Resolver {
  public:
+ HomeFilterLayout filter_layout;
+ CanvasAccess canvas_access;
  Binding wallpaper_save,wallpaper_import;
  struct WidgetGeometry {uint64_t vtable=0,slot=0,method=0;} widget_ellipse,widget_rect;
  struct FolderClips {
@@ -440,7 +603,7 @@ class Resolver {
   }return false;
  }
  bool prepare(const char*path){
-  bindings.clear();wallpaper_save={};wallpaper_import={};widget_ellipse={};widget_rect={};folder_clips={};native_contour={};glass_blur={};glass_radius={};error.clear();degraded.clear();
+  bindings.clear();filter_layout={};canvas_access={};wallpaper_save={};wallpaper_import={};widget_ellipse={};widget_rect={};folder_clips={};native_contour={};glass_blur={};glass_radius={};error.clear();degraded.clear();
   home_dock_app::ImageFile image;
   std::vector<unsigned char>file;
   std::string reason;
@@ -448,7 +611,7 @@ class Resolver {
   return prepare_bytes(file);
  }
  bool prepare_bytes(const std::vector<unsigned char>&file){
-  bindings.clear();wallpaper_save={};wallpaper_import={};widget_ellipse={};widget_rect={};folder_clips={};native_contour={};glass_blur={};glass_radius={};error.clear();degraded.clear();
+  bindings.clear();filter_layout={};canvas_access={};wallpaper_save={};wallpaper_import={};widget_ellipse={};widget_rect={};folder_clips={};native_contour={};glass_blur={};glass_radius={};error.clear();degraded.clear();
   std::vector<Binding>resolved;resolved.reserve(home_engine_contract_count);
   Elf elf;if(!elf.open(file)){error="engine ELF structure rejected";return false;}
   std::unordered_set<std::string>needed;
@@ -465,6 +628,7 @@ class Resolver {
   constexpr char glass_acquire[]="_ZN8impeller6Canvas24AcquireGlassBlurTexturesEPKN7flutter18DlGlassImageFilterERKNS_5TRectIfEENSt3_fl8optionalImEEfRNS_18MiGlassCacheResultEb";
   constexpr char find_glass[]="_ZN8impeller6Canvas15FindGlassFilterEPKN7flutter13DlImageFilterEi";
   needed.insert(find_glass);
+  needed.insert(render_getter);
   needed.insert(glass_acquire);
   needed.insert(clip_geometry_with_aa);
   needed.insert("_Znwm");
@@ -489,7 +653,7 @@ class Resolver {
   needed.insert(layer_wrapper);
   needed.insert(retained_layer_consumer);
   for(const auto* name:{contour_polygon,contour_polygon_builder,contour_polygon_detach,contour_release,
-      contour_init,contour_destroy,contour_contains,contour_geometry,contour_source,contour_dispatch})needed.insert(name);
+      contour_init,contour_destroy,contour_geometry,contour_source,contour_dispatch})needed.insert(name);
   std::unordered_map<std::string,Definition>definitions;
   if(const auto* warning=engine_metadata(elf,needed,definitions))degraded=warning;
   if(definitions.empty()){
@@ -630,12 +794,18 @@ class Resolver {
     if(pooled.call.address)snapshot=snapshot.call.address?SnapshotCapture{}:std::move(pooled);
    }
   }
+  const auto canvas=resolve_canvas_access(elf,find(canvas_table),find(canvas_getter),find(render_getter));
+  if(!canvas.slot){error="Canvas dispatcher getter missing/ambiguous";return false;}
+  const Definition* render=nullptr;
+  for(const auto& rule:engine_contracts)if(!strcmp(rule.role,"kRuntimeSnapshotJoin"))render=find(rule.semantic);
+  const auto filter=render?resolve_runtime_filter(elf,*render):RuntimeFilterProof{};
+  if(!filter.snapshot.address){error="runtime filter snapshot or sampler layout rejected";return false;}
   GeometryDispatch geometry_dispatch;
   for(const auto& r:engine_contracts)if(!strcmp(r.semantic,superellipse_dispatch)){
    const auto* owner=find(r.semantic);
    const auto* scale=r.calls==2?find(r.relations[0].semantic):nullptr;
    if(owner&&scale)geometry_dispatch=resolve_geometry_dispatch(elf,*owner,*scale,
-                                                              find(clip_geometry),find(clip_geometry_with_aa),r);
+                                                              find(clip_geometry),find(clip_geometry_with_aa),r,canvas);
   }
   native_contour=resolve_native_contour(elf,definitions,geometry_dispatch.target);
   auto bind=[&](const EngineContract& r,std::string& reason)->Binding{
@@ -656,7 +826,11 @@ class Resolver {
     return {};
    }
    const auto&d=*owner;Binding b;b.validation=r.validation;b.field=r.field_scale>=0;
-   if(r.kind==1){if(d.size!=r.symbol_size||r.offset>=d.size){reason="vtable ABI changed";return {};}b.address=d.address+r.offset;return b;}
+   if(owner==render&&!r.entry){
+    if(!strcmp(r.role,"kRuntimeSnapshotJoin"))return filter.snapshot;
+    if(r.count==6&&r.words[0]==0xf94156c8)return filter.uniforms;
+   }
+   if(r.kind==1){if((d.size!=r.symbol_size&&strcmp(r.semantic,canvas_table))||r.offset>=d.size){reason="vtable ABI changed";return {};}b.address=d.address+r.offset;return b;}
    const auto* code=d.size<=1024*1024?elf.code(d.address,d.size):nullptr;
    if(!code){reason="engine executable ownership rejected";return {};}
    if(!strcmp(r.role,"kNativeGlassShared/kSearchShared")){
@@ -670,14 +844,46 @@ class Resolver {
     if(!b.address)reason="native SaveLayer stack frame rejected";
     return b;
    }
+   const bool getter=!strcmp(r.semantic,canvas_getter);
+   const bool image=!strcmp(r.role,"kWidgetImage_draw");
+   constexpr char constructor[]="_ZN8impeller18CanvasDlDispatcherC2E";
+   const bool ctor=!strncmp(r.semantic,constructor,sizeof(constructor)-1);
+   const bool shape=!strcmp(r.role,"kNativeMaterialHasShapeRead");
+   const bool closure=strstr(r.semantic,"8impeller27RuntimeEffectFilterContents12RenderFilter")&&strstr(r.semantic,"{lambda}");
+   const bool stage=closure&&r.count==9&&r.words[0]==0x6d4d0001;
+   const bool sampler=closure&&r.count==12&&r.words[0]==0xf9405ac8;
+   const unsigned valid=filter.layout.valid_offset;
+   auto matches=[&](unsigned j,uint32_t word,const unsigned char* data){
+    if(getter&&j==0)return word==(0x91000000u|(canvas.canvas<<10));
+    if(image&&j==17)return word==canvas.load;
+    if(ctor&&j==0)return word==(0x91000280u|(canvas.canvas<<10));
+    if(ctor&&j==2)return canvas.renderer&&word==(0xf9000293u|(canvas.renderer<<7));
+    if(stage&&j==0)return word==(0x6d400001u|((valid+72)<<12));
+    if(stage&&j==4)return vector_load(word,1,valid+16);
+    if(sampler&&j==0)return word==(0xf94002c8u|((valid+40)<<7));
+    if(sampler&&j==1)return vector_load(word,0x2c0,valid+32);
+    if(sampler&&j==9)return word==(0xa94066d8u|((valid+48)<<12));
+    if(shape&&j>=2&&j<=4){
+     uint32_t flag;memcpy(&flag,data,4);
+     // The flag and three float reads must move together, in the same Canvas.
+     return same_operands(word,r.words[j])&&
+            4*imm12(word)+imm12(r.words[0])==4*imm12(r.words[j])+imm12(flag);
+    }
+    return (word&r.masks[j])==(r.words[j]&r.masks[j]);
+   };
    unsigned hits=0;size_t n=r.count*4;
    for(uint64_t pc=d.address;pc+n<=d.address+d.size;pc+=4){
     if(r.entry&&pc!=d.address)break;const auto* data=code+(pc-d.address);bool match=true;
-    for(unsigned j=0;j<r.count;j++){uint32_t word;memcpy(&word,data+j*4,4);if((word&r.masks[j])!=(r.words[j]&r.masks[j])){match=false;break;}}
+    for(unsigned j=0;j<r.count;j++){uint32_t word;memcpy(&word,data+j*4,4);if(!matches(j,word,data)){match=false;break;}}
     if(!match)continue;
     for(unsigned j=0;j<r.calls;j++){const auto&relation=r.relations[j];auto target=definitions.find(relation.semantic);uint32_t word;memcpy(&word,data+relation.word*4,4);
      if(target==definitions.end()||destination(word,pc+relation.word*4)!=int64_t(target->second.address+relation.offset)){match=false;break;}}
-    if(match){++hits;b.address=r.validation?d.address:pc+r.target_in_window;if(b.field){uint32_t word;memcpy(&word,data,4);b.address=((word>>10)&4095)<<r.field_scale;if(!b.address||b.address>8192){reason="native field range rejected";return {};}}b.window=pc;b.limit=d.address+d.size;b.bytes.assign(data,data+n);}
+    size_t checked=n;
+    if(match&&sampler){
+     checked=captured_sampler_window(data,d.address+d.size-pc,filter.layout.sampler_stride);
+     if(!checked)continue;
+    }
+    if(match){++hits;b.address=r.validation?d.address:pc+r.target_in_window;if(b.field){uint32_t word;memcpy(&word,data,4);b.address=((word>>10)&4095)<<r.field_scale;if(!b.address||b.address>8192){reason="native field range rejected";return {};}}b.window=pc;b.limit=d.address+d.size;b.bytes.assign(data,data+checked);}
    }
    // A field-layout probe may appear twice inside ONE unique semantic owner;
    // it is never used as a hook/call location. Both occurrences prove the same
@@ -691,17 +897,19 @@ class Resolver {
    if(!b.address&&!disable_optional(i,reason))return false;
    resolved.push_back(std::move(b));
   }
-  uint64_t shape_write=0,shape_read=0;
+  uint64_t shape_write=0,shape_read=0,shape_rect=0;
   const Binding* save=nullptr;
   const Binding* consume=nullptr;
   for(unsigned i=0;i<resolved.size();i++){
+   if(!strcmp(engine_contracts[i].role,"kNativeMaterialRect"))shape_rect=resolved[i].address;
    if(!strcmp(engine_contracts[i].role,"kNativeMaterialHasShape"))shape_write=resolved[i].address;
    if(!strcmp(engine_contracts[i].role,"kNativeMaterialHasShapeRead"))shape_read=resolved[i].address;
    if(!strcmp(engine_contracts[i].role,"kEngineSaveLayer"))save=&resolved[i];
    if(!strcmp(engine_contracts[i].role,"kEngineConsumeBackdrop"))consume=&resolved[i];
   }
-  if(!shape_write||shape_write!=shape_read){error="native Canvas field read/write relationship rejected";return false;}
+  if(!shape_write||shape_write!=shape_read||shape_write!=shape_rect+17){error="native Canvas field read/write relationship rejected";return false;}
   if(save&&consume)resolve_wallpaper_layout(elf,*save,*consume);
+  filter_layout=filter.layout;canvas_access=canvas;
   bindings=std::move(resolved);return true;
  }
 };

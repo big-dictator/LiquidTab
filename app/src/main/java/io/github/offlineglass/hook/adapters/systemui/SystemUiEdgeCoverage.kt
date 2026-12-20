@@ -13,18 +13,35 @@ internal class SystemUiEdgeCoverage(private val paddedMaterial: Boolean = false)
         .onFailure { SystemUiGlass.diagnostic("edge coverage shader: ${it.message}") }.getOrNull() }
     private val planes = FloatArray(COUNT * 4)
     private var generation = -1
+    private var clipGeneration = -1
+    private var extent = 0f
+    private var opaqueInset = FEATHER
     private var lastWidth = -1
     private var lastHeight = -1
 
     fun clip(canvas: Canvas, path: Path, width: Int, height: Int): Boolean {
         if (!canvas.isHardwareAccelerated || width <= 0 || height <= 0 || path.isEmpty) return false
         val shader = coverage ?: return false
+        project(path, width, height)
+        if (clipGeneration != path.generationId) {
+            shader.setFloatUniform("size", width.toFloat(), height.toFloat())
+            shader.setFloatUniform("limits", extent, opaqueInset)
+            shader.setFloatUniform("planes", planes)
+            shader.setFloatUniform("padded", if (paddedMaterial) 1f else 0f)
+            clipGeneration = path.generationId
+        }
+        canvas.clipShader(shader)
+        return true
+    }
+
+    // Share the same projections with the highlight on non-analytic curves.
+    fun project(path: Path, width: Int, height: Int): FloatArray {
         if (generation != path.generationId || width != lastWidth || height != lastHeight) {
             // A rounded rectangle is convex and horizontally symmetric. Project
             // the actual contour onto corner normals, keeping the two ends separate.
             val points = path.approximate(.08f)
-            var extent = 0f
-            var opaqueInset = FEATHER
+            extent = 0f
+            opaqueInset = FEATHER
             for (i in 0 until COUNT) {
                 val nx = normals[i * 2]
                 val ny = normals[i * 2 + 1]
@@ -48,29 +65,25 @@ internal class SystemUiEdgeCoverage(private val paddedMaterial: Boolean = false)
                 extent = maxOf(extent, limit / minOf(nx, ny))
                 opaqueInset = maxOf(opaqueInset, limit / (nx + ny))
             }
-            shader.setFloatUniform("size", width.toFloat(), height.toFloat())
-            shader.setFloatUniform("limits", extent, opaqueInset)
-            shader.setFloatUniform("planes", planes)
-            shader.setFloatUniform("padded", if (paddedMaterial) 1f else 0f)
+            clipGeneration = -1
             generation = path.generationId
             lastWidth = width
             lastHeight = height
         }
-        canvas.clipShader(shader)
-        return true
+        return planes
     }
 
-    private companion object {
+    companion object {
         const val COUNT = 24
-        const val FEATHER = 1.5f
-        val normals = FloatArray(COUNT * 2).apply {
+        private const val FEATHER = 1.5f
+        private val normals = FloatArray(COUNT * 2).apply {
             for (i in 0 until COUNT) {
                 val angle = (i + .5) * Math.PI / (2 * COUNT)
                 this[2 * i] = cos(angle).toFloat()
                 this[2 * i + 1] = sin(angle).toFloat()
             }
         }
-        const val SOURCE = """
+        private const val SOURCE = """
             uniform float2 size;
             uniform float2 limits;
             uniform float padded;

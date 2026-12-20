@@ -49,7 +49,7 @@ internal object WeChatMessageMenuGlass {
     fun install() {
         val integer = Int::class.javaPrimitiveType
         val show = PopupWindow::class.java.getMethod("showAtLocation", View::class.java, integer, integer, integer)
-        XposedBridge.hookMethod(show, object : XC_MethodHook() {
+        WeChatUiHooks.hookMethod(show, object : XC_MethodHook() {
             private val pending = mutableMapOf<MethodHookParam, PopupBinding>()
 
             override fun beforeHookedMethod(param: MethodHookParam) {
@@ -248,7 +248,7 @@ internal object WeChatMessageMenuGlass {
         private var config = appearance(binding.config)
         private var checkedAt = SystemClock.uptimeMillis()
         private val glass = WeChatConversationGlassPanel(decor.context, scene, config, 44f, 50f,
-            nativeSurfaceColor = binding.nativeColor, darkHighlightColor = WeChatMenuMaterial.DARK_HIGHLIGHT)
+            nativeSurfaceColor = binding.nativeColor, fixedBlurDp = WeChatMenuMaterial.BLUR_DP, darkHighlightColor = WeChatMenuMaterial.DARK_HIGHLIGHT)
         private var observer: ViewTreeObserver? = null
         private var sourceObserver: ViewTreeObserver? = null
         private val sourceBounds = Rect()

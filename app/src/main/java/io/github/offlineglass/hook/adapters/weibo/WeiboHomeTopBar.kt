@@ -1,5 +1,6 @@
 package io.github.offlineglass.hook.adapters.weibo
 
+import io.github.offlineglass.hook.glasmio.TopGradientView
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -63,7 +64,7 @@ internal object WeiboHomeTopBar {
         private var ownerRef = WeakReference(owner)
         val overlay = Overlay(activity)
         val hosts = ArrayList<GlassHostLayout>()
-        private val topFade = View(activity).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        private val topFade = TopGradientView(activity).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         private var fadeDark: Boolean? = null
         private val viewport = WeiboHomeViewport(activity, content)
         private val originals = LinkedHashMap<View, Saved>()
@@ -202,6 +203,7 @@ internal object WeiboHomeTopBar {
                 topFade.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, colors)
                 fadeDark = night
             }
+            topFade.updateBlur(config.topGradientBlurEnabled, feed?.pager)
             val fadeHeight = inset + dp(6)
             if (topFade.layoutParams.height != fadeHeight) topFade.layoutParams = FrameLayout.LayoutParams(-1, fadeHeight)
             val top = geometry.top().roundToInt(); val size = geometry.size().roundToInt()

@@ -18,6 +18,10 @@ internal object ChatGptAdapter : TargetAdapter {
     override val ownsHostLayout = true
     override val skipBackdropStableDelay = true
     override val allowsSystemBackgroundBlur = false
+    // This native three-tab strip needs captions. Keep the per-app icon setting.
+    override fun normalizeConfig(config: io.github.offlineglass.config.GlassConfig) =
+        config.copy(bottomBarIconOnly = false)
+
     override fun createNavigationState(context: android.content.Context, host: io.github.offlineglass.hook.GlassHostLayout) =
         ChatGptBottomBar.state(host)
 

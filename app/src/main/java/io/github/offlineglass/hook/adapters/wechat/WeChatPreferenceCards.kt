@@ -13,7 +13,6 @@ import android.widget.ListView
 import android.widget.TextView
 import io.github.offlineglass.hook.HookConfigReader
 import io.github.offlineglass.hook.compat.XC_MethodHook
-import io.github.offlineglass.hook.compat.XposedBridge
 import io.github.offlineglass.hook.setBottomBarSquircle
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
@@ -25,6 +24,24 @@ internal object WeChatPreferenceCards {
     private val lists = WeakHashMap<ListView, Cards>()
     private var accountRole: Class<*>? = null
     private var preferenceRoles: Roles? = null
+
+    fun matchesPage(list: ListView, profile: Boolean): Boolean {
+        val adapter = list.adapter ?: return false
+        if (adapter.count == 0) return false
+        val first = adapter.getItem(0) ?: return false
+        if (preferenceRoles?.preference?.isInstance(first) != true) {
+            val owner = generateSequence<Class<*>>(first.javaClass) { it.superclass }.take(12)
+                .firstOrNull { it.name == "com.tencent.mm.ui.base.preference.Preference" } ?: return false
+            WeChatUiStartup.recoverOwner(owner, list.context.classLoader)
+        }
+        if (profile && preferenceRoles?.isAccount(first) != true &&
+            first.javaClass.name == "com.tencent.mm.pluginsdk.ui.preference.AccountInfoPreference") {
+            WeChatUiStartup.recoverOwner(first.javaClass, list.context.classLoader)
+        }
+        val roles = preferenceRoles ?: return false
+        if (roles.account == null) return false
+        return if (profile) roles.isAccount(first) else roles.preference.isInstance(first) && !roles.isAccount(first)
+    }
 
     fun bind(list: ListView, profile: Boolean) {
         if (lists[list]?.let { it.profile == profile && it.friendFill == null } == true) return
@@ -98,24 +115,24 @@ internal object WeChatPreferenceCards {
     }
 
     fun install(loader: ClassLoader) {
-        val preference = Class.forName("com.tencent.mm.ui.base.preference.Preference", false, loader)
-        val category = Class.forName("com.tencent.mm.ui.base.preference.PreferenceCategory", false, loader)
-        val spacer = Class.forName("com.tencent.mm.ui.base.preference.PreferenceSmallCategory", false, loader)
+        val preference = WeChatUiHooks.findClass("com.tencent.mm.ui.base.preference.Preference", loader)
+        val category = WeChatUiHooks.findClass("com.tencent.mm.ui.base.preference.PreferenceCategory", loader)
+        val spacer = WeChatUiHooks.findClass("com.tencent.mm.ui.base.preference.PreferenceSmallCategory", loader)
         val text = runCatching {
-            Class.forName("com.tencent.mm.ui.base.preference.TextPreference", false, loader)
+            WeChatUiHooks.findClass("com.tencent.mm.ui.base.preference.TextPreference", loader)
         }.getOrNull()
         val account = runCatching {
-            Class.forName("com.tencent.mm.pluginsdk.ui.preference.AccountInfoPreference", false, loader)
+            WeChatUiHooks.findClass("com.tencent.mm.pluginsdk.ui.preference.AccountInfoPreference", loader)
         }.getOrNull()
         accountRole = account
         val roles = Roles(preference, category, spacer, account, text)
         preferenceRoles = roles
         val children = ListView::class.java.getDeclaredMethod("dispatchDraw", Canvas::class.java)
-        XposedBridge.hookMethod(children, clipping(drawFriendFill = true) { cards, list ->
+        WeChatUiHooks.hookMethod(children, clipping(drawFriendFill = true) { cards, list ->
             cards.mask.takeIf { cards.prepare(list, roles) }
         })
         val listDraw = ListView::class.java.getMethod("draw", Canvas::class.java)
-        XposedBridge.hookMethod(listDraw, clipping { cards, list ->
+        WeChatUiHooks.hookMethod(listDraw, clipping { cards, list ->
             // MoreTabUI installs its account gradient as the list background.
             // It draws before dispatchDraw, behind the top half of the card.
             cards.accountMask.takeIf { cards.prepareAccountBackground(list, roles) }

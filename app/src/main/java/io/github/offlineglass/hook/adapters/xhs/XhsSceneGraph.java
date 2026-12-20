@@ -64,11 +64,26 @@ public final class XhsSceneGraph<T> {
         else for (Node child : node.children) emit(child);
     }
     public List<T> scene() {
+        return scene(null);
+    }
+    /** A note may sample only a sibling, never the window that contains its own glass.
+     * Split even around invisible exclusions: their visibility can change on RenderThread. */
+    public List<T> scene(T branch) {
         if (reading || root == null) return List.of();
         reading = true;
         try {
             budget = 16384; update(root, 0); result.clear();
-            if (access.visible(root.view)) for (Node child : root.children) emit(child);
+            if (branch == null) {
+                if (access.visible(root.view)) for (Node child : root.children) emit(child);
+            } else {
+                WeakReference<Node> reference = nodes.get(branch);
+                Node target = reference == null ? null : reference.get();
+                if (target == null) return List.of();
+                for (Node n = target; n != root; n = n.parent) {
+                    if (n.parent == null || !n.parent.children.contains(n)) return List.of();
+                }
+                emit(target);
+            }
             // Native display-list refresh can re-enter another material after
             // this call returns. Never mutate the list held by that outer draw.
             if (!result.equals(published)) published = List.copyOf(result);

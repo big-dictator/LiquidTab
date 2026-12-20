@@ -2,7 +2,7 @@ package io.github.offlineglass.hook.adapters.chatgpt
 
 import io.github.offlineglass.rendering.setFloatUniformExact
 
-import androidx.compose.ui.graphics.asComposePath
+
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.BlendMode
@@ -27,6 +27,49 @@ import kotlin.math.min
 /** Consumer-only display list. Its children are native Haze source layers, never the View root. */
 internal class ChatGptNativeMaterial(private val anchor: View, private val surface: ChatGptSurface) {
     private val inputContour = surface == ChatGptSurface.COMPOSER || surface == ChatGptSurface.SEARCH
+    private var lastEditor: java.lang.ref.WeakReference<Any>? = null
+    private var lastScene: RenderNode? = null
+    private var lastSignature = 0L
+    private var gapStart = 0L
+    private fun clearScene() {
+        lastScene = null
+        lastEditor = null
+        gapStart = 0L
+    }
+    private var lensBounds: RectF? = null
+    private var insetShape: androidx.compose.ui.graphics.Shape? = null
+    private val hairline = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var opticalRadius = Float.NaN
+    private var opticalDensity = Float.NaN
+    private val rimPass: (Canvas) -> Unit = ::drawRim
+    private val rim = Path()
+    private var rimShape: ChatGptComposeBackground.Shape? = null
+    private var rimDensity = 0f
+    private var rimEnabled = false
+    private var rimDark = false
+
+    // Native foreground and clip modifiers can otherwise cut through a centred stroke.
+    // Cache the inner half of the shared hairline as a filled, antialiased band.
+    private fun prepareRim(shape: ChatGptComposeBackground.Shape, density: Float) {
+        if (!rimEnabled || (rimShape === shape && rimDensity == density)) return
+        val edge = Path(continuous)
+        if (!shape.path.isEmpty) edge.op(shape.path, Path.Op.INTERSECT)
+        hairline.style = Paint.Style.STROKE
+        hairline.strokeJoin = Paint.Join.ROUND
+        hairline.strokeWidth = io.github.offlineglass.rendering.GlassEdgeHighlight.BLACK_HAIRLINE_STROKE_DP * density
+        rim.rewind()
+        hairline.getFillPath(edge, rim)
+        rim.op(edge, Path.Op.INTERSECT)
+        rimShape = shape
+        rimDensity = density
+    }
+    fun drawRim(canvas: Canvas) {
+        if (!rimEnabled || rim.isEmpty) return
+        hairline.style = Paint.Style.FILL
+        hairline.color = Color.argb(if (rimDark) 78 else
+            io.github.offlineglass.rendering.GlassEdgeHighlight.LIGHT_BLACK_HAIRLINE_ALPHA,0,0,0)
+        canvas.drawPath(rim,hairline)
+    }
     private val control = io.github.offlineglass.hook.glasmio.GlasmioControls()
     private var glassShape: androidx.compose.ui.graphics.Shape? = null
     private val sample = RenderNode("LiquidTab-ChatGPT-$surface")
@@ -74,7 +117,7 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
     private var effectiveRadiiCache=FloatArray(4)
     private var geometryKey=""
     private var appliedRadius=Float.NaN;private var appliedPad=-1;private var appliedLiquid:Boolean?=null
-    private var cachedComposerCorner = 0f
+
 
     fun draw(canvas: Canvas, consumer: Any, screen: Rect, shape: ChatGptComposeBackground.Shape): Boolean {
         if (!canvas.isHardwareAccelerated || screen.isEmpty) return false
@@ -86,46 +129,50 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         val geometryChanged=geometryShape!==shape||geometryDensity!=density
         if(geometryChanged){
         geometryShape=shape;geometryDensity=density
-        val nativeCorner=shape.radii.maxOrNull()?:0f
-        cachedComposerCorner = if (nativeCorner > 0f) nativeCorner else {
-            val points = shape.path.approximate(.25f)
-            var edgeStart = Float.POSITIVE_INFINITY
-            var i = 0
-            while (i + 2 < points.size) {
-                val x = points[i+1]; val y = points[i+2]
-                if (y <= .5f && x >= 0f && x <= shape.width/2f) edgeStart = min(edgeStart,x)
-                i += 3
-            }
-            if (edgeStart.isFinite() && edgeStart > density) edgeStart
-            else min(shape.height/2f, 26f*density)
+            val limit = min(shape.width, shape.height) * .5f
+            val radius = when {
+                // The editor can grow almost square. Its end caps must not scale with line count.
+                inputContour -> min(24f * density, shape.height * .42f)
+                surface == ChatGptSurface.POPUP -> 22f * density
+                else -> limit
+            }.coerceIn(0f, limit)
+            effectiveRadiiCache = FloatArray(4) { radius }
+            geometryKey = "${shape.width}/${shape.height}/$radius/$density"
         }
-        effectiveRadiiCache=if(inputContour)FloatArray(4){cachedComposerCorner}else shape.radii
-        geometryKey="${shape.width}/${shape.height}/${effectiveRadiiCache.joinToString()}"
-        ChatGptDiagnostics.report(anchor.context,"geometry.$surface","nativeRadii=${shape.radii.joinToString()}; buttonRadii=${effectiveRadiiCache.joinToString()}")
-        }
-        val effectiveRadii=effectiveRadiiCache
-        val key=geometryKey
+        val effectiveRadii = effectiveRadiiCache
+        val key = geometryKey
         if (cornerKey != key) {
-            cornerKey = key
-            val corner = effectiveRadii.maxOrNull() ?: 0f
-            if (surface == ChatGptSurface.SIDEBAR || kotlin.math.abs(shape.width - shape.height) <= 3f || corner <= 0f)
-                continuous.set(shape.path)
-            else contour.path(continuous, shape.width, shape.height, corner)
-            // Snapshot per geometry so retained Compose outlines never alias a mutable path.
-            val outline = androidx.compose.ui.graphics.Outline.Generic(Path(continuous).asComposePath())
-            glassShape = object : androidx.compose.ui.graphics.Shape {
-                override fun createOutline(size: androidx.compose.ui.geometry.Size,
-                    layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-                    density: androidx.compose.ui.unit.Density) = outline
+            if (opticalRadius != effectiveRadii[0] || opticalDensity != density) {
+                opticalRadius = effectiveRadii[0]
+                opticalDensity = density
+                glassShape = contour.shape(opticalRadius, density)
             }
+            contour.resolve(continuous, shape.width, shape.height, glassShape!!, density)
+            // Glasmio composites its 0.30dp black band OUTSIDE the lens. The
+            // native Compose layer clips to its own outline. Keep AA in bounds,
+            // including at the ends of a one-line capsule. Input hit boxes,
+            // source coordinates and the original content layout do not move.
+            if (surface == ChatGptSurface.COMPOSER || surface == ChatGptSurface.ACTIONS ||
+                surface == ChatGptSurface.SIDEBAR) {
+                val pad = ceil(.30f * density + .5f).coerceAtMost(min(shape.width,shape.height) / 4f)
+                val radius = if (inputContour) min(24f * density, shape.height * .5f) else effectiveRadii[0]
+                lensBounds = RectF(pad, pad, shape.width - pad, shape.height - pad)
+                insetShape = contour.shape((radius - pad).coerceAtLeast(0f),density)
+            }
+            cornerKey = key
             if (inputContour) {
                 outsideComposer.set(continuous)
                 outsideComposer.toggleInverseFillType()
             }
         }
-        if (inputContour || surface == ChatGptSurface.POPUP) shape.contentClip = continuous
+        shape.contentClip = continuous
+        rimEnabled = !config.glassmioEnabled && config.outlineEnabled && !config.solidBarEnabled &&
+            surface != ChatGptSurface.POPUP && surface != ChatGptSurface.SEARCH
+        rimDark = anchor.resources.configuration.uiMode and 0x30 == 0x20
+        prepareRim(shape,density)
+        shape.afterContent = if (rimEnabled) rimPass else null
         val useGlasmio = config.glassmioEnabled && config.liquidGlassEnabled && !config.solidBarEnabled
-        if (!useGlasmio) control.release()
+        if (!useGlasmio) { control.release(); clearScene() }
         if (config.solidBarEnabled) {
             if (recordingKey != null || sample.hasDisplayList()) suspendRendering()
             PostureGlass.track(anchor, false)
@@ -139,13 +186,30 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         val renderScale = if (inputContour && !useGlasmio) .75f else 1f
         val width = ceil((shape.width+2*pad)*renderScale).toInt()
         val height = ceil((shape.height+2*pad)*renderScale).toInt()
-        val producerKey = ChatGptHazeBackdrop.recordingKey(consumer, inputContour)
+        var producerKey = ChatGptHazeBackdrop.recordingKey(consumer, inputContour)
+        var live = if (useGlasmio && inputContour && producerKey != null) ChatGptPageSource.localScene(consumer) else null
+        if (live != null && producerKey != null) {
+            if (lastEditor?.get() !== consumer) lastEditor = java.lang.ref.WeakReference(consumer)
+            lastScene = live
+            lastSignature = producerKey
+            gapStart = 0L
+        } else if (useGlasmio && inputContour && producerKey == null && lastEditor?.get() === consumer) {
+            // Bridge only brief IME hand-offs. Never retain a different conversation's scene.
+            val now = android.os.SystemClock.uptimeMillis()
+            if (gapStart == 0L) gapStart = now
+            if (now - gapStart < 100L && lastScene?.hasDisplayList() == true &&
+                ChatGptPageSource.canReplay(consumer, lastScene)) {
+                live = lastScene
+                producerKey = lastSignature
+            } else clearScene()
+        }
         if (producerKey == null) {
             independentShadow.hide()
             return false
         }
-        if (producerKey != recordingKey || sample.width != width || sample.height != height ||
-            recordedWidth != shape.width || recordedHeight != shape.height || recordedPad != pad || !sample.hasDisplayList()) {
+
+        if (live == null && (producerKey != recordingKey || sample.width != width || sample.height != height ||
+            recordedWidth != shape.width || recordedHeight != shape.height || recordedPad != pad || !sample.hasDisplayList())) {
             sample.setPosition(0, 0, width, height)
             val recording = sample.beginRecording(width, height)
             try {
@@ -155,11 +219,11 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
             recordingKey = if (sourceCount > 0) producerKey else null
             recordedWidth=shape.width;recordedHeight=shape.height;recordedPad=pad
         }
-        val count = sourceCount
-        if(reportedShape!==shape||reportedConfig!==config||reportedSources!=count){
+        val count = if (live != null) 1 else sourceCount
+        if(reportedShape==null||reportedConfig!==config||reportedSources!=count){
         reportedShape=shape;reportedConfig=config;reportedSources=count
         ChatGptDiagnostics.report(anchor.context, "material.$surface",
-            "nativeSources=$count; nativeSize=${shape.width}x${shape.height}; screen=$screen; blurPx=$radius; liquid=${config.liquidGlassEnabled}; lens=${lens != null}; nativeBorderSkipped=${ChatGptComposeBackground.hasSkippedBorder(consumer)}; nativeShadowSkipped=${ChatGptComposeBackground.hasSkippedShadow(consumer)}")
+            "glasmio=$useGlasmio; lensBounds=$lensBounds; extraRim=$rimEnabled; nativeSources=$count; nativeSize=${shape.width}x${shape.height}; screen=$screen; blurPx=$radius; liquid=${config.liquidGlassEnabled}; lens=${lens != null}; nativeBorderSkipped=${ChatGptComposeBackground.hasSkippedBorder(consumer)}; nativeShadowSkipped=${ChatGptComposeBackground.hasSkippedShadow(consumer)}")
         }
         if (count == 0) {
             independentShadow.hide()
@@ -167,7 +231,7 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
         }
         val dark = anchor.resources.configuration.uiMode and 0x30 == 0x20
 
-        if ((!dark || surface == ChatGptSurface.ACTIONS) && ChatGptBindings.exteriorShadow) {
+        if (!useGlasmio && (!dark || surface == ChatGptSurface.ACTIONS) && ChatGptBindings.exteriorShadow) {
             runCatching { independentShadow.update(anchor,consumer,continuous,shape.width,shape.height,density,key,glow = dark) }
                 .onFailure {
                     independentShadow.hide()
@@ -178,8 +242,12 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
             PostureGlass.track(anchor, false)
             sample.setRenderEffect(null)
             appliedRadius = Float.NaN
-            return control.draw(anchor, canvas, config, dark, sample, -pad.toFloat(), -pad.toFloat(),
-                ceil(shape.width).toInt(), ceil(shape.height).toInt(), signature = producerKey, contour = glassShape)
+            val offset = if (live == null) -pad.toFloat() else 0f
+            val drawn = control.draw(anchor, canvas, config, dark, live ?: sample, offset, offset,
+                ceil(shape.width).toInt(), ceil(shape.height).toInt(), signature = producerKey, contour = insetShape ?: glassShape,
+                opticalBounds = lensBounds)
+
+            return drawn
         }
         if (key != effectKey || radius != appliedRadius || pad != appliedPad || config.liquidGlassEnabled != appliedLiquid ||
             appliedRefraction != config.refractionStrength) {
@@ -282,6 +350,7 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
                 paint.style = Paint.Style.FILL
             }
         }
+
         return true
     }
     private fun drawSample(canvas: Canvas, pad: Int, renderScale: Float) {
@@ -297,6 +366,7 @@ internal class ChatGptNativeMaterial(private val anchor: View, private val surfa
 
     fun syncShadowPosition() { independentShadow.syncPosition() }
     fun suspendRendering() {
+        clearScene()
         control.release()
         independentShadow.close()
 

@@ -11,7 +11,7 @@ import io.github.offlineglass.hook.adapters.TargetHookSignal
 import io.github.offlineglass.targets.TargetSpec
 import io.github.offlineglass.hook.compat.callbacks.XC_LoadPackage
 
-/** Amap main LiteTabBar; secondary-page overlays remain native. */
+/** Amap home navigation and search. Secondary pages stay native. */
 internal object AmapAdapter : TargetAdapter {
     override val key = "amap"
     override val ownsNavigationFinding = true
@@ -24,6 +24,7 @@ internal object AmapAdapter : TargetAdapter {
     override fun createNavigationState(context: Context): AppNavigationState = AmapNavigationState(context)
     override fun installHooks(lpparam: XC_LoadPackage.LoadPackageParam, spec: TargetSpec) {
         AmapSplashAd.install(lpparam)
+        AmapHomeSearch.install(lpparam)
     }
     override fun suppressNativeBottomChrome(navigation: ViewGroup) {
         runCatching { AmapChrome.suppress(navigation) }

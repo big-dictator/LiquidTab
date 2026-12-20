@@ -60,7 +60,8 @@ internal object SystemUiGlass {
         if (button == SmallGlassButton.EDIT || button == SmallGlassButton.COMPLETE_EDIT) return SystemUiScope.Mode.SHADE
         val mode = SystemUiScope.mode(view)
         if (mode == SystemUiScope.Mode.KEYGUARD &&
-            (notificationRow || notificationMedia.containsKey(view) || isGroupCollapseButton(view)))
+            (notificationRow || notificationMedia.containsKey(view) || isGroupCollapseButton(view) ||
+                SystemUiLockscreen.isShortcut(view)))
             return SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION
         if (notificationRow && mode == SystemUiScope.Mode.SHADE && SystemUiHeadsUp.ownsBackground(view))
             return SystemUiScope.Mode.OVERLAY
@@ -69,7 +70,9 @@ internal object SystemUiGlass {
     fun cornerSmoothing(view: View, value: GlassConfig, mode: SystemUiScope.Mode = modeFor(view)): Float =
         if (mode.usesShadeSettings) {
             when {
-                SystemUiVolumePopup.isButton(view) || !value.systemUiShadeContinuousCorners -> 0f
+                !value.systemUiShadeContinuousCorners -> 0f
+                value.systemUiGlasmioCurve -> GLASMIO_CURVE
+                SystemUiVolumePopup.isButton(view) -> 0f
                 SystemUiControlGeometry.isStackDetail(view) || usesSliderCurve(view) || isSmallGlassButton(view) -> SLIDER_CURVE
                 else -> SHADE_MIUIX_CURVE
             }
@@ -78,6 +81,7 @@ internal object SystemUiGlass {
     // Outside the global preference's [-2, 1] range. Only shade surfaces use this contour.
     const val SHADE_MIUIX_CURVE = -3f
     const val SLIDER_CURVE = -4f
+    const val GLASMIO_CURVE = -5f
 
     fun isSlider(view: View) = sliderTracks[view]?.get() != null
 
@@ -121,7 +125,9 @@ internal object SystemUiGlass {
     }
     fun preservesNativeRadius(view: View) = plates[view]?.nativeRadiusOnly == true
     fun usesPanelRadius(view: View, notificationRow: Boolean = plates[view]?.notification == true): Boolean {
-        return (modeFor(view, plates[view], notificationRow).usesShadeSettings || SystemUiControlGeometry.isStackDetail(view)) &&
+        val mode = modeFor(view, plates[view], notificationRow)
+        if (mode == SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION && config?.lockEnabled != true) return false
+        return (mode.usesShadeSettings || SystemUiControlGeometry.isStackDetail(view)) &&
             !SystemUiScope.isIslandWindow(view)
     }
 
@@ -154,6 +160,7 @@ internal object SystemUiGlass {
     private fun nativeCurve(view: View, mode: SystemUiScope.Mode = modeFor(view),
         island: Boolean = SystemUiScope.isIslandWindow(view)): Boolean = config?.let {
         it.enabled && it.systemUiShadeContinuousCorners && mode.usesShadeSettings && !island &&
+            (mode != SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION || it.lockEnabled) &&
             !isSmallGlassButton(view) && !drawsSecondaryMaterial(view) && !sdfMorphs.containsKey(view) &&
             (!enabled(mode) || plates[view]?.nativeBase == true || nativeSliderDecorations.containsKey(view))
     } == true
@@ -372,6 +379,7 @@ internal object SystemUiGlass {
     fun wakeChanged(ready: Boolean) {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { wakeChanged(ready) }; return }
         eachScene { it.wakeChanged(ready) }
+        SystemUiLockscreen.refresh()
         if (!ready) plates.values.forEach { it.material.stopMotion() }
     }
     fun nativeSamplingFrame(ancestor: View) {
@@ -405,15 +413,16 @@ internal object SystemUiGlass {
         }.onFailure { diagnostic("animation frame protected: ${it.javaClass.simpleName}") }
     }
     private fun enabled() = config?.let {
-        it.enabled && (it.systemUiShadeEnabled || it.systemUiGlassEnabled)
+        it.enabled && (it.systemUiShadeEnabled || it.systemUiGlassEnabled || it.usesLockGlass)
     } == true
 
     fun enabled(mode: SystemUiScope.Mode, value: GlassConfig? = config): Boolean =
         value?.enabled == true && when (mode) {
-            SystemUiScope.Mode.SHADE, SystemUiScope.Mode.OVERLAY, SystemUiScope.Mode.POPUP, SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION ->
+            SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION -> value.usesLockGlass
+            SystemUiScope.Mode.SHADE, SystemUiScope.Mode.OVERLAY, SystemUiScope.Mode.POPUP ->
                 value.usesShadeLiquidGlass
             SystemUiScope.Mode.WAIT -> false
-            else -> value.systemUiGlassEnabled
+            SystemUiScope.Mode.KEYGUARD -> value.lockEnabled && value.systemUiGlassEnabled
         }
     // Verified framework setter writes this semantic int field; there is no getter.
     private val platform by lazy { runCatching {
@@ -636,7 +645,9 @@ internal object SystemUiGlass {
                 if (!canvas.isHardwareAccelerated || config?.enabled != true || (candidates[view]?.first != true &&
                     (!row.isInstance(view.parent) || normal.get(view.parent) !== view))) return
                 val plate = register(view, true)
-                val headsUp = plate.material.modalSource == null && SystemUiHeadsUp.ownsBackground(view)
+                // A pinned row can retain its heads-up flag across the keyguard handoff.
+                // Only a real overlay needs SystemUI to paint its drawable over the lens.
+                val headsUp = modeFor(view, plate) == SystemUiScope.Mode.OVERLAY && SystemUiHeadsUp.ownsBackground(view)
                 if (!plate.ready() && !plate.secondaryReplaced) {
                     if (!plate.nativeBase) plate.restore()
                     return
@@ -649,8 +660,16 @@ internal object SystemUiGlass {
             }
 
             override fun afterHookedMethod(p: MethodHookParam) {
-                nativeClips.remove(p)?.let { (p.args[0] as Canvas).restoreToCount(it) }
                 val view = p.thisObject as View
+                nativeClips.remove(p)?.let { save ->
+                    val canvas = p.args[0] as Canvas
+                    try {
+                        if (!p.hasThrowable() && config?.outlineEnabled == true)
+                            plates[view]?.material?.finishHeadsUpRim(canvas, view)
+                    } catch (error: Throwable) { renderFailed(view, error) }
+                    finally { canvas.restoreToCount(save) }
+                    return
+                }
                 val plate = plates[view] ?: return
                 if (!plate.nativeBase || plate.secondaryReplaced || p.hasThrowable()) return
                 try { drawNotification(view, plate, p.args[0] as Canvas) }
@@ -788,11 +807,33 @@ internal object SystemUiGlass {
             " volume(scope/nativeBase/replaced)=" + volume.joinToString(",") + " mediaPanel(radius/native/continuous/input)=$mediaPanel"
     }
 
+    private fun lockCardStatus(): String {
+        val counts = mutableMapOf<String, Int>()
+        plates.forEach { (view, plate) ->
+            if (!view.isShown || view.alpha <= 0f || view.windowVisibility != View.VISIBLE) return@forEach
+            val role = when {
+                plate.notification -> "row"
+                notificationMedia.containsKey(view) -> "media"
+                else -> return@forEach
+            }
+            if (modeFor(view, plate) != SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION) return@forEach
+            val state = when {
+                plate.nativeBase || plate.secondaryReplaced -> "shade"
+                plate.owned -> plate.material.lockCardState()
+                else -> "native"
+            }
+            val key = "$role/$state"
+            counts[key] = (counts[key] ?: 0) + 1
+        }
+        return "lockEnabled=${config?.lockEnabled} lockBlurPx=${config?.lockBlurPx} lockMaterial=${config?.lockMaterial?.key} lockCards=$counts"
+    }
+
     fun connect(context: Context) {
         if (!io.github.offlineglass.BuildConfig.DEBUG || probeConnected) return
         context.registerReceiver(object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 if (isOrderedBroadcast) resultData = "pid=${android.os.Process.myPid()} liquid=${config?.usesShadeLiquidGlass}" +
+                    " ${lockCardStatus()}" +
                     " master=${config?.enabled} ${SystemUiShadeBlend.status()} hosts=${plates.size} rowDraws=$notificationDraws otherDraws=$controlDraws" +
                     " nativeSliderFills=${sliderFills.size} nativeSliderIndicators=${SystemUiControlBlend.indicatorCount()} solidSliderFills=${SystemUiSliderColor.activeCount()} activeSdfMorphs=${sdfMorphs.size} volumeMorphLensDraws=$volumeMorphPanelDraws/$volumeMorphSliderDraws volumeContours=${SystemUiVolumeContour.status()}" +
                     (if (intent?.getBooleanExtra("panelDrag", false) == true) panelDragStatus() + " " + SystemUiVolumePopup.status() + " nativeScale=" + SystemUiBlur.debugScales() else "") +
@@ -825,13 +866,45 @@ internal object SystemUiGlass {
         if (config == glass) return
         val previous = config
         config = glass
+        if (previous?.lockShortcut != glass?.lockShortcut || previous?.lockMaterial != glass?.lockMaterial ||
+            previous?.lockEnabled != glass?.lockEnabled || previous?.lockBlurPx != glass?.lockBlurPx ||
+            previous?.enabled != glass?.enabled) {
+            SystemUiLockscreen.refresh()
+            if (previous != null && glass != null &&
+                previous.copy(lockShortcut = glass.lockShortcut, lockMaterial = glass.lockMaterial,
+                    lockEnabled = glass.lockEnabled, lockBlurPx = glass.lockBlurPx) == glass) {
+                val switchChanged = previous.lockEnabled != glass.lockEnabled
+                if (switchChanged || previous.lockMaterial != glass.lockMaterial || previous.lockBlurPx != glass.lockBlurPx) {
+                    eachScene {
+                        if (it.mode == SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION || it.mode == SystemUiScope.Mode.KEYGUARD)
+                            it.configChanged(previous, glass)
+                    }
+                    plates.entries.toList().forEach { (view, plate) ->
+                        val mode = modeFor(view, plate)
+                        if (mode != SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION && mode != SystemUiScope.Mode.KEYGUARD) return@forEach
+                        if (switchChanged || previous.lockMaterial != glass.lockMaterial) {
+                            if (!enabled(mode, glass)) plate.leaveScene()
+                            plate.clearNativeCurve(view)
+                            if (switchChanged && plate.notification) {
+                                runCatching { refreshNotificationRadius?.invoke(view) }
+                                (view.parent as? View)?.invalidateOutline()
+                            }
+                            view.invalidateOutline()
+                        }
+                        view.invalidate()
+                    }
+                }
+                return
+            }
+        }
         SystemUiIslandExpanded.refresh()
         if (previous?.enabled != glass?.enabled) SystemUiMediaCardArtwork.refresh()
         if (previous?.systemUiControlRadii != glass?.systemUiControlRadii) {
             SystemUiControlGeometry.setOverrides(glass?.systemUiControlRadii.orEmpty())
         }
         if (previous?.enabled != glass?.enabled || previous?.systemUiControlRadii != glass?.systemUiControlRadii ||
-            previous?.systemUiShadeCornerPercent != glass?.systemUiShadeCornerPercent) SystemUiMediaCardCorners.refresh()
+            previous?.systemUiShadeCornerPercent != glass?.systemUiShadeCornerPercent ||
+            previous?.systemUiGlasmioCurve != glass?.systemUiGlasmioCurve) SystemUiMediaCardCorners.refresh()
         SystemUiSliderColor.refresh(previous, glass)
         if (previous?.systemUiShadeBackgroundBlendPercent != glass?.systemUiShadeBackgroundBlendPercent ||
             SystemUiShadeBlend.percent(previous) != SystemUiShadeBlend.percent(glass)) {
@@ -854,9 +927,15 @@ internal object SystemUiGlass {
         eachScene { it.configChanged(previous, glass) }
         plates.entries.toList().forEach { (view, plate) ->
             if (plate.notification && (previous?.systemUiNotificationCornerPercent != glass?.systemUiNotificationCornerPercent ||
+                previous?.lockEnabled != glass?.lockEnabled ||
                 previous?.systemUiShadeContinuousCorners != glass?.systemUiShadeContinuousCorners ||
+                previous?.systemUiGlasmioCurve != glass?.systemUiGlasmioCurve ||
                 previous?.enabled != glass?.enabled)) runCatching { refreshNotificationRadius?.invoke(view) }
                     .onFailure { diagnostic("notification outline refresh: ${it.message}") }
+            if (previous?.systemUiGlasmioCurve != glass?.systemUiGlasmioCurve) {
+                plate.clearNativeCurve(view)
+                if (plate.notification) (view.parent as? View)?.invalidateOutline()
+            }
             if (!enabled(modeFor(view))) plate.leaveScene()
             if (!nativeCurve(view)) plate.clearNativeCurve(view)
             view.invalidateOutline()
@@ -1155,6 +1234,7 @@ internal object SystemUiGlass {
         XposedBridge.hookMethod(iconDraw, object : XC_MethodHook() {
             override fun beforeHookedMethod(p: MethodHookParam) {
                 val image = p.thisObject as ImageView
+                SystemUiLockscreen.draw(image, p.args[0] as Canvas)
                 val card = SystemUiControlGeometry.wideTile(image) ?: return
                 val plate = plates[image] ?: return
                 if (image.width <= 0 || image.height <= 0) return
@@ -1227,7 +1307,7 @@ internal object SystemUiGlass {
                 // Bionics pass. Keep its state and pixels inside the same material contour.
                 val result = if (plate.secondaryReplaced) null else if (!plate.owned && v.background != null &&
                     (SystemUiControlGeometry.compactNetwork(v) || cardRoots[v] == "fusion" && config?.enabled == true ||
-                        (plate.nativeRadiusOnly || SystemUiControlGeometry.usesSliderCardCurve(v)) && nativeCurve(v)) &&
+                        (config?.systemUiGlasmioCurve == true || plate.nativeRadiusOnly || SystemUiControlGeometry.usesSliderCardCurve(v)) && nativeCurve(v)) &&
                     v.width > 0 && v.height > 0
                 ) {
                     val smoothing = config?.let { cornerSmoothing(v, it) } ?: 0f
@@ -1536,6 +1616,15 @@ internal object SystemUiGlass {
     }
 
     private data class NotificationOutline(val height: Int, val radius: Float)
+    fun headsUpHeight(view: View): Int {
+        val plate = plates[view]?.takeIf { it.notification } ?: return 0
+        val geometry = notificationGeometry ?: return 0
+        if (geometry.launchRadii(view) != null) return 0
+        return maxOf(geometry.height(view), plate.notificationOutline?.height ?: 0)
+    }
+    fun headsUpMotion(view: View) {
+        plates[view]?.scene?.takeIf { it.mode == SystemUiScope.Mode.OVERLAY }?.backgroundChanged()
+    }
     private fun notificationTopRadius(view: View, outline: NotificationOutline?) =
         outline?.let { it.radius * radiusScale(view) } ?: radius(view)
 
@@ -1593,9 +1682,9 @@ internal object SystemUiGlass {
                 return
             }
             if (nativeCurve(v, mode, island)) {
-                if (nativeRadiusOnly) {
-                    // The native smooth-corner flag extends the corner. Render the
-                    // material on the same radius-bounded curve as the player lens.
+                if (nativeRadiusOnly || config?.systemUiGlasmioCurve == true) {
+                    // Do not combine the vendor smooth flag and a custom atlas.
+                    sliderCornerContainers[v]?.get()?.let(SystemUiNativeCorners::clear)
                     SystemUiNativeCorners.clear(v)
                     SystemUiNativePathGlass.update(v)
                     return
@@ -1739,12 +1828,14 @@ internal object SystemUiGlass {
                     scene?.forget(v); scene = current
                     material.release(); v.invalidate()
                 }
+                if (mode == SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION &&
+                    material.invalidateLockEffect(config?.lockMaterial)) v.invalidate()
                 if (v.windowVisibility == View.VISIBLE) trimmed = false
                 return true
             }
             val input = sceneFor(v).also { scene = it }
-            val headsUp = notification && SystemUiHeadsUp.ownsBackground(v)
-            val readyInput = !headsUp && config?.solidBarEnabled == true || input.frame(v) != null
+            val headsUp = notification && mode == SystemUiScope.Mode.OVERLAY && SystemUiHeadsUp.ownsBackground(v)
+            val readyInput = !mode.capturesNotificationBackdrop && config?.solidBarEnabled == true || input.frame(v) != null
             val lockscreenMedia = input.mode == SystemUiScope.Mode.LOCKSCREEN_NOTIFICATION &&
                 notificationMedia.containsKey(v)
             // Leave the first heads-up frame to SystemUI while the optical input arrives.
@@ -1926,6 +2017,7 @@ internal object SystemUiGlass {
         }
         override fun onViewAttachedToWindow(v: View) { observe(v) }
         override fun onViewDetachedFromWindow(v: View) {
+            if (notification) SystemUiHeadsUp.forget(v)
             SystemUiShadeOutline.forget(v)
             sliderCornerContainers[v]?.get()?.let(SystemUiShadeOutline::forget)
             clearNativeCurve(v)
@@ -1993,6 +2085,7 @@ internal object SystemUiGlass {
         fun launchRadii(view: View): FloatArray? {
             if (!fields.getValue("mExpandAnimationRunning").getBoolean(view)) return null
             return (corners.invoke(view) as FloatArray).takeIf { it.size == 8 }
+                ?.let { SystemUiHeadsUp.resolveCorners(view, it) }
         }
         private val actualHeight = backgroundClass.getMethod("getActualHeight")
         private val actualWidth = backgroundClass.getDeclaredMethod("getActualWidth").apply { isAccessible = true }

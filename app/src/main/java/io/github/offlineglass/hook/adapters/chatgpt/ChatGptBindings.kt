@@ -34,7 +34,7 @@ internal object ChatGptBindings {
         private set
     private var started = false
     private var finished = false
-    private const val SCHEMA = "chatgpt-semantic-contract-10"
+    private const val SCHEMA = "chatgpt-semantic-contract-14"
 
     fun ensure(activity: Activity): Boolean {
         if (ready) return true
@@ -92,11 +92,23 @@ internal object ChatGptBindings {
                             ChatGptComposeBackground.installNativeShadow()
                         }
                         ChatGptDiagnostics.report(app, "nativeShadow", native.exceptionOrNull()?.toString() ?: "verified")
+                        val fade = discovery.handles.getValue(Capability.COMPOSER_FADE).mapCatching {
+                            require(it.fields.getValue("fade.brush").type.isAssignableFrom(it.types.getValue("fade.gradient")))
+                            publish(it)
+                        }
+                        ChatGptDiagnostics.report(app,"composerFadeContract",fade.exceptionOrNull()?.toString() ?: "verified")
+                        val border = discovery.handles.getValue(Capability.CONTROL_BORDER).mapCatching {
+                            publish(it)
+                            ChatGptComposeBackground.installBorder()
+                        }
+                        ChatGptDiagnostics.report(app,"border",border.exceptionOrNull()?.toString() ?: "verified")
                         val gradient = discovery.handles.getValue(Capability.SEARCH_GRADIENT).mapCatching {
                             publish(it)
                             ChatGptDockMasks.install(ChatGptDockMasks.Kind.ELEVATED, "searchGradient.draw")
                         }
                         ChatGptDiagnostics.report(app, "searchGradientContract", gradient.exceptionOrNull()?.toString() ?: "verified")
+                        discovery.handles.getValue(Capability.INSET_FADE).onSuccess { publish(it) }
+                        discovery.handles.getValue(Capability.TAB_FADE).onSuccess { publish(it) }
                         val scaffold = discovery.handles.getValue(Capability.SCAFFOLD_GRADIENT).mapCatching {
                             publish(it)
                             ChatGptDockMasks.install(ChatGptDockMasks.Kind.SCAFFOLD, "scaffoldGradient.draw")
@@ -172,6 +184,7 @@ internal object ChatGptBindings {
     }
     fun method(role:String)=handles.methods.getValue(role)
     fun field(role:String)=handles.fields.getValue(role)
+    fun optionalType(role:String)=handles.types[role]
     fun type(role:String)=handles.types.getValue(role)
     fun read(role:String,target:Any):Any?=field(role).get(target)
     fun call(role:String,target:Any?,vararg args:Any?):Any?=method(role).invoke(target,*args)

@@ -58,10 +58,12 @@ internal object XhsCommentGlass {
     )
 
     private data class SheetEdge(
-        val insetHost: ViewGroup, val coordinator: ViewGroup, val sheet: View, val footer: View,
+        val insetHost: ViewGroup, val coordinator: ViewGroup, val sheet: ViewGroup, val content: View, val footer: View,
+        val navigationCover: View?,
     )
 
-    private data class EdgeOriginal(val padding: Int, val height: Int, val footerMargin: Int)
+    private data class EdgeOriginal(val padding: Int, val contentPadding: Int, val height: Int,
+                                    val footerMargin: Int, val fitted: Boolean)
 
     private class Session(private val window: android.view.Window) : ViewTreeObserver.OnPreDrawListener {
         private val root = window.decorView
@@ -78,6 +80,7 @@ internal object XhsCommentGlass {
         private var originalHeight: Int? = null
         private var originalPadding = 0
         private var originalListClip = true
+        private var unclippedParent: ViewGroup? = null
         private var navigation: Triple<Int, Int, Boolean>? = null
         private var uiFlags: Int? = null
         private var originalEdge: EdgeOriginal? = null
@@ -153,8 +156,11 @@ internal object XhsCommentGlass {
             }
             val footer = generateSequence(mirror as View) { it.parent as? View }
                 .firstOrNull { it.parent === section }
-            val dialogContent = generateSequence(section) { it.parent as? View }.firstOrNull {
-                it.javaClass.name == "com.xingin.matrix.comment.dialog.VideoCommentListDialogView"
+            // Regular and commerce video dialogs use different content classes.
+            // Bind the common bottom sheet containing both the list and editor.
+            val dialogContent = generateSequence(section) { it.parent as? View }.take(10).singleOrNull {
+                it is ViewGroup && it.parent?.parent?.javaClass?.name ==
+                    "androidx.coordinatorlayout.widget.CoordinatorLayout"
             }
             val sheet = dialogContent?.parent as? ViewGroup
             val coordinator = sheet?.parent as? ViewGroup
@@ -163,7 +169,11 @@ internal object XhsCommentGlass {
                 coordinator.javaClass.name == "androidx.coordinatorlayout.widget.CoordinatorLayout" &&
                 coordinator.layoutParams.height == ViewGroup.LayoutParams.MATCH_PARENT &&
                 footer.layoutParams is ViewGroup.MarginLayoutParams) {
-                SheetEdge(insetHost, coordinator, sheet, footer)
+                val cover = (0 until sheet.childCount).map(sheet::getChildAt).singleOrNull {
+                    it.javaClass == View::class.java && !it.isClickable && it !== dialogContent &&
+                        it.width == sheet.width && it.bottom == sheet.height && it.top > 0
+                }
+                SheetEdge(insetHost, coordinator, sheet, dialogContent, footer, cover)
             } else null
             return Binding(mirror, row, plate, list, viewport, divider, edge)
         }
@@ -172,25 +182,35 @@ internal object XhsCommentGlass {
             edge ?: return
             // The window already reaches the bottom. Its fitted content wrapper
             // still consumes the navigation inset as padding before measurement.
-            val bottom = insets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
+            val bottom = insets?.getInsets(WindowInsets.Type.navigationBars() or
+                WindowInsets.Type.displayCutout())?.bottom ?: return
             val footer = edge.footer.layoutParams as? ViewGroup.MarginLayoutParams ?: return
             val sheet = edge.sheet.layoutParams ?: return
             val host = edge.insetHost
-            val initial = originalEdge ?: run {
-                if (bottom <= 0 || host.paddingBottom != bottom ||
-                    host.height - edge.coordinator.bottom != bottom || sheet.height <= 0) return
-                EdgeOriginal(bottom, sheet.height, footer.bottomMargin).also { originalEdge = it }
+            val content = edge.content
+            edge.navigationCover?.let {
+                if (it.height == bottom && it.bottom == edge.sheet.height && bottom > 0) clear(it)
             }
-            if (host.paddingBottom == bottom && bottom > 0)
+            val initial = originalEdge ?: run {
+                if (bottom <= 0 || host.height <= 0 || content.height <= 0) return
+                val fitted = host.paddingBottom == bottom && host.height - edge.coordinator.bottom == bottom
+                if (!fitted && content.paddingBottom != bottom) return
+                EdgeOriginal(host.paddingBottom, content.paddingBottom, sheet.height,
+                    footer.bottomMargin, fitted).also { originalEdge = it }
+            }
+            if (initial.fitted && host.paddingBottom == bottom && bottom > 0)
                 host.setPadding(host.paddingLeft, host.paddingTop, host.paddingRight, 0)
-            // Extend the sheet's bounds while preserving its top and the native
-            // input row's physical position above the gesture/navigation area.
-            if (sheet.height != initial.height + bottom) {
+            // Some layouts consume the same inset in both the coordinator's
+            // host and the dialog content. Only the editor needs that clearance.
+            if (content.paddingBottom == bottom && bottom > 0)
+                content.setPadding(content.paddingLeft, content.paddingTop, content.paddingRight, 0)
+            if (initial.fitted && initial.height > 0 && sheet.height != initial.height + bottom) {
                 sheet.height = initial.height + bottom
                 edge.sheet.layoutParams = sheet
             }
-            if (footer.bottomMargin != initial.footerMargin + bottom) {
-                footer.bottomMargin = initial.footerMargin + bottom
+            val clearance = maxOf(initial.footerMargin, bottom)
+            if (footer.bottomMargin != clearance) {
+                footer.bottomMargin = clearance
                 edge.footer.layoutParams = footer
             }
         }
@@ -208,6 +228,13 @@ internal object XhsCommentGlass {
                 originalViewportClip = roles.viewport.clipBounds
             }
             val viewport = roles.viewport
+            // The list's own clip below still bounds its top under the header.
+            // Its wrapper ends above the footer and must not cut off the last rows.
+            val wrapper = viewport.parent as? ViewGroup
+            if (wrapper != null && wrapper.clipChildren && viewport.top + height > wrapper.height) {
+                unclippedParent = wrapper
+                wrapper.clipChildren = false
+            }
             if (viewport.width != appliedClipWidth || viewport.height != appliedClipHeight) {
                 appliedClipWidth = viewport.width
                 appliedClipHeight = viewport.height
@@ -251,16 +278,22 @@ internal object XhsCommentGlass {
                 }
             }
             originalHeight = null
+            unclippedParent?.clipChildren = true
+            unclippedParent = null
             originalViewportClip = null
             appliedClipWidth = -1
             appliedClipHeight = -1
             originalEdge?.let { original ->
                 binding?.edge?.let { edge ->
                     val host = edge.insetHost
-                    if (host.paddingBottom == 0) {
+                    if (original.fitted && host.paddingBottom == 0) {
                         host.setPadding(host.paddingLeft, host.paddingTop, host.paddingRight, original.padding)
                     }
-                    edge.sheet.layoutParams = edge.sheet.layoutParams.apply { height = original.height }
+                    val content = edge.content
+                    if (content.paddingBottom == 0 && original.contentPadding > 0)
+                        content.setPadding(content.paddingLeft, content.paddingTop, content.paddingRight, original.contentPadding)
+                    if (original.fitted && original.height > 0)
+                        edge.sheet.layoutParams = edge.sheet.layoutParams.apply { height = original.height }
                     val footer = edge.footer.layoutParams as ViewGroup.MarginLayoutParams
                     footer.bottomMargin = original.footerMargin
                     edge.footer.layoutParams = footer

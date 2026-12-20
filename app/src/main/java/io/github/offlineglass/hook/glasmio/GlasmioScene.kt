@@ -56,10 +56,23 @@ internal class GlasmioScene(
         suspendReplay(false)
     }
 
+    // A Compose layer can be reused even after a sibling has changed.
+    // Update the bridge that existing layers already reference before replay.
+    private var preparedForPaint = false
+
+    fun invalidateInput() {
+        if (!suspended) liveRecordingPending = true
+    }
+
     fun beforePaint() {
         if (!liveRecordingPending || suspended || tracking || paused ||
             host.width <= 0 || host.height <= 0 || !host.isShown) return
         recordInput(host.width, host.height)
+        preparedForPaint = true
+    }
+
+    fun afterPaint() {
+        preparedForPaint = false
     }
 
     // The same scene can be sampled by several Glasmio passes (lens, rim, tint,
@@ -109,7 +122,7 @@ internal class GlasmioScene(
         // the bridge itself so even already-retained lens layers see the change.
         still = if (value && input.hasDisplayList() && input.width > 0 && input.height > 0 &&
             input.width.toLong() * input.height <= 1024 * 1024) runCatching {
-            copyFrame?.invoke(null, input, input.width, input.height) as? Bitmap
+            copyFrame(input)
         }.getOrNull() else null
         liveRecordingPending = !value
         if (value && input.width > 0 && input.height > 0) {
@@ -128,16 +141,28 @@ internal class GlasmioScene(
         else canvas.drawColor(if (host.resources.configuration.isNightModeActive) 0xff282828.toInt() else Color.WHITE)
     }
 
-    private companion object {
-        val copyFrame by lazy {
-            runCatching {
-                HardwareRenderer::class.java.getDeclaredMethod("createHardwareBitmap",
-                    RenderNode::class.java, Integer.TYPE, Integer.TYPE).apply {
-                    check(java.lang.reflect.Modifier.isStatic(modifiers) && returnType == Bitmap::class.java)
-                    isAccessible = true
+    // Only used during a transition. The wrapped bitmap retains its own buffer reference.
+    private fun copyFrame(node: RenderNode): Bitmap? {
+        val usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
+            android.hardware.HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+        android.media.ImageReader.newInstance(node.width, node.height,
+            android.graphics.PixelFormat.RGBA_8888, 1, usage).use { reader ->
+            val renderer = HardwareRenderer()
+            try {
+                renderer.setSurface(reader.surface)
+                renderer.setContentRoot(node)
+                renderer.setOpaque(false)
+                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                reader.acquireNextImage()?.use { image ->
+                    image.hardwareBuffer?.use { buffer ->
+                        return Bitmap.wrapHardwareBuffer(buffer, null)
+                    }
                 }
-            }.getOrNull()
+            } finally {
+                renderer.destroy()
+            }
         }
+        return null
     }
 
     fun draw(canvas: Canvas) {
@@ -145,8 +170,23 @@ internal class GlasmioScene(
         val w = host.width
         val h = host.height
         if (w <= 0 || h <= 0) return
-        recordInput(w, h)
-        canvas.drawRenderNode(input)
+        // A newly recorded Compose source and a reused one must see the
+        // same scene. Only share inside this paint, never across frames.
+        if (!input.hasDisplayList() || (!suspended && (!preparedForPaint || liveRecordingPending ||
+                input.width != w + 2 * overscan || input.height != h + 2 * overscan))) {
+            recordInput(w, h)
+        }
+        // The transition bitmap includes the entire gutter. Offset only when
+        // presenting it, never in the node copied for the transition.
+        val p = overscan
+        if (p == 0) {
+            canvas.drawRenderNode(input)
+        } else {
+            val save = canvas.save()
+            canvas.translate(-p.toFloat(), -p.toFloat())
+            canvas.drawRenderNode(input)
+            canvas.restoreToCount(save)
+        }
     }
 
     private fun recordInput(w: Int, h: Int) {
@@ -154,7 +194,7 @@ internal class GlasmioScene(
         // RenderNode itself is unclipped. Keep adjacent scene pixels for the
         // magnified slider. The transition bitmap already includes this gutter.
         val p = overscan
-        input.setPosition(-p, -p, w + p, h + p)
+        input.setPosition(0, 0, w + 2 * p, h + 2 * p)
         val recording = input.beginRecording()
         try {
             if (suspended) drawStill(recording) else {

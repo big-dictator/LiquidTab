@@ -229,6 +229,7 @@ internal object SystemUiNativePathGlass {
         private val bounds = Rect()
         private var radius = 0f
         private var bottomRadius = 0f
+        private var glasmioCurve = false
         private var sliderCurve = false
         private var preservesRadiusExtent = false
         private var source = WeakReference<View>(null)
@@ -250,7 +251,8 @@ internal object SystemUiNativePathGlass {
 
         fun update(rect: Rect, r: Float, bottom: Float, slider: Boolean, preserveRadiusExtent: Boolean,
             params: FloatArray, nextSource: View?, smallBlur: Int, bigBlur: Int) {
-            val geometryChanged = bounds != rect || radius != r || bottomRadius != bottom || sliderCurve != slider ||
+            val glasmio = SystemUiGlass.config?.systemUiGlasmioCurve == true
+            val geometryChanged = glasmioCurve != glasmio || bounds != rect || radius != r || bottomRadius != bottom || sliderCurve != slider ||
                 preservesRadiusExtent != preserveRadiusExtent
             val compositeChanged = geometryChanged || !node.hasDisplayList()
             val rerecord = compositeChanged || !glass.hasDisplayList() ||
@@ -277,7 +279,7 @@ internal object SystemUiNativePathGlass {
                 val padY = if (rounded) minOf(EDGE_PADDING, (ATLAS_LIMIT - height) / 2) else 0
                 val glassWidth = width + 2 * padX
                 val glassHeight = height + 2 * padY
-                val path = SystemUiGlassCurve.build(width.toFloat(), height.toFloat(), r, bottom, slider, preserveRadiusExtent)
+                val path = SystemUiGlassCurve.build(width.toFloat(), height.toFloat(), r, bottom, slider, preserveRadiusExtent, glasmio)
                 // Scale the actual curve for the atlas. Both nodes keep the same
                 // center in host space, including during asymmetric row expansion.
                 val atlasPath = if (padX == 0 && padY == 0) path else android.graphics.Path().also {
@@ -307,6 +309,7 @@ internal object SystemUiNativePathGlass {
                 bounds.set(rect)
                 radius = r
                 bottomRadius = bottom
+                glasmioCurve = glasmio
                 sliderCurve = slider
                 preservesRadiusExtent = preserveRadiusExtent
             }

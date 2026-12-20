@@ -1,5 +1,6 @@
 package io.github.offlineglass
 
+import io.github.offlineglass.config.GlasmioFace
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,20 +21,24 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
     private lateinit var settingsState: MutableState<ManagerSettings>
     private val previewHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var pendingGlassFace: Float? = null
+    private var pendingGlassFace: GlasmioFace? = null
     private val sendGlassFace = Runnable {
         pendingGlassFace?.let { sendFacePreview(it) }
         pendingGlassFace = null
     }
 
     // One small, targeted preview per frame. Never persist intermediate values.
-    private fun sendFacePreview(percent: Float) {
+    private fun sendFacePreview(face: GlasmioFace) {
         val keys = io.github.offlineglass.config.ConfigContract
         sendBroadcast(android.content.Intent(keys.ACTION_GLASMIO_PREVIEW)
             .addFlags(android.content.Intent.FLAG_RECEIVER_REGISTERED_ONLY)
             .addFlags(android.content.Intent.FLAG_RECEIVER_FOREGROUND)
             .putExtra(keys.KEY_PREVIEW_TIME, android.os.SystemClock.elapsedRealtimeNanos())
-            .putExtra(keys.KEY_GLASMIO_TRANSPARENCY, percent))
+            .putExtra(keys.KEY_GLASMIO_TRANSPARENCY, face.transparency)
+            .putExtra(keys.KEY_GLASMIO_DIFFUSION_FILL, face.diffusionFill)
+            .putExtra(keys.KEY_GLASMIO_BLEND_WEIGHT, face.blendWeight)
+            .putExtra(keys.KEY_GLASMIO_DARK_ROLL_OFF, face.darkRollOff)
+            .putExtra(keys.KEY_GLASMIO_BLUR_RADIUS, face.blurRadius))
     }
 
     private fun cancelFaceFrame() {
@@ -97,15 +102,15 @@ class MainActivity : ComponentActivity() {
         },
         setGlassConfig = { config ->
             cancelFaceFrame()
-            val changed = config.glassmioEnabled && config.glasmioTransparency != settingsState.value.glass.glasmioTransparency
+            val changed = config.glassmioEnabled && config.glasmioFace != settingsState.value.glass.glasmioFace
             LocalSettings.setGlassConfig(this, config)
-            if (changed) sendFacePreview(config.glasmioTransparency)
+            if (changed) sendFacePreview(config.glasmioFace)
             refresh()
         },
         // Manager UIs forward only Glasmio face changes here.
         previewGlassConfig = { config ->
             if (pendingGlassFace == null) previewHandler.postDelayed(sendGlassFace, 16)
-            pendingGlassFace = config.glasmioTransparency
+            pendingGlassFace = config.glasmioFace
         },
         setAppConfig = { packageName, config ->
             LocalSettings.setAppConfig(this, packageName, config)
@@ -114,6 +119,7 @@ class MainActivity : ComponentActivity() {
         },
         restoreAssistant = { LocalSettings.restoreAssistant(this); refresh() },
         restoreSidebar = { LocalSettings.restoreSidebar(this); refresh() },
+        setSidebarMode = { LocalSettings.setSidebarMode(this, it); refresh() },
         setAssistantDesktopScale = { percent ->
             LocalSettings.setAssistantDesktopScale(this, percent)
             refresh()
@@ -152,14 +158,6 @@ class MainActivity : ComponentActivity() {
             LocalSettings.setHomeGlassOptics(this, widgetTint = 100f - percent)
             refresh()
         },
-        setHomeGlassHighlight = { value ->
-            LocalSettings.setHomeGlassOptics(this, highlightStrength = value)
-            refresh()
-        },
-        setHomeGlassTint = { value ->
-            LocalSettings.setHomeGlassOptics(this, tintOpacity = value)
-            refresh()
-        },
         setHomeGlassBlur = { value ->
             LocalSettings.setHomeGlassOptics(this, blurRadius = value)
             refresh()
@@ -180,7 +178,7 @@ class MainActivity : ComponentActivity() {
         // revision so target applications retain live configuration updates.
         val installed = if (!refreshInstalledPackages && ::settingsState.isInitialized)
             settingsState.value.installedPackages else null
-        settingsState.value = LocalSettings.snapshot(this, installed)
+        settingsState.value = LocalSettings.snapshot(this, installed, installed?.let { settingsState.value.installedVersions })
     }
 
     /**

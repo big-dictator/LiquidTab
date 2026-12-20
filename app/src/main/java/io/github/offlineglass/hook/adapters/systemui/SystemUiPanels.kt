@@ -324,7 +324,7 @@ internal object SystemUiPanels {
                 val grouped = track != null && SystemUiVolumeContour.hostOf(track) != null
                 if (clip == null || track == null || group.parent !== track.parent || config?.enabled != true ||
                     (!grouped && (SystemUiGlass.isNativeSdfMorph(track) ||
-                    SystemUiGlass.cornerSmoothing(track, config) != SystemUiGlass.SLIDER_CURVE))) return@intercept chain.proceed()
+                    !config.systemUiGlasmioCurve && SystemUiGlass.cornerSmoothing(track, config) != SystemUiGlass.SLIDER_CURVE))) return@intercept chain.proceed()
                 val canvas = chain.args[0] as Canvas
                 val original = getRadius.invoke(group) as Int
                 val save = canvas.save()
