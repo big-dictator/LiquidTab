@@ -126,7 +126,7 @@ static unsigned surface_policy=home_surface::defaults;
 static bool native_blur_capable,native_radius_capable;
 static float (*dock_density)();
 static bool (*matches_dock_backdrop)(int,float,float,float,float,float,float,float);
-static thread_local unsigned unkeyed_dock_slot=~0u;
+static thread_local unsigned unkeyed_dock_slot=~0u,unkeyed_search_slot=~0u;
 static uint64_t native_edges[4]{};
 extern "C" __attribute__((visibility("default"))) void mi_home_native_edges(uint64_t* out){
  for(unsigned j=0;j<4;++j)out[j]=__atomic_load_n(&native_edges[j],__ATOMIC_RELAXED);
@@ -1195,12 +1195,16 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
  if(folderPreview)layer_id=clip->large_folder_source;
  const unsigned scene_folder=layer_id&&glass&&!folderPreview&&folder_scene_role?folder_scene_role(layer_id):0;
  auto& layerIndex=folderPreview?material_by_preview:material_by_layer;
- const unsigned resident=layer_id?layerIndex.find(layer_id,[](unsigned i,uint64_t id){return cache[i].layer==id;}):unkeyed_dock_slot;
+ // A search SaveLayer can lose its backdrop ID when replayed. Only a
+ // unique, exact native search owner may use this separate cache slot.
+ const bool anonymousSearch=!layer_id&&glass&&liquid&&clip&&!clip->circular&&
+    !widget_snapshot_depth&&exact_filter_roles&&exact_filter_roles(original)==2u;
+ const unsigned resident=layer_id?layerIndex.find(layer_id,[](unsigned i,uint64_t id){return cache[i].layer==id; }):(anonymousSearch?unkeyed_search_slot:unkeyed_dock_slot);
  Material* material=resident<cache_size?&cache[resident]:nullptr;
  // A SaveLayer can be anonymous. Never borrow another filter's identity
  // or put a fake ID into the shared folder/widget layer map.
  bool verifiedDock=false;
- if(glass&&!folderPreview&&!scene_folder&&!widget_snapshot_depth&&semantic.has_hotseat&&
+ if(glass&&!anonymousSearch&&!folderPreview&&!scene_folder&&!widget_snapshot_depth&&semantic.has_hotseat&&
     (!layer_id||!material||!material->dock)){
   const float vw=semantic.viewport[0],vh=semantic.viewport[1];
   const bool inRow=!projected&&width>height&&y>vh*.5f&&fabsf(x-vw*.5f)<scale;
@@ -1213,7 +1217,9 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    if(verifiedDock&&measured)surface_event(2048);
   }
  }
- if(!layer_id){
+ if(anonymousSearch){
+  if(material&&(!material->search||material->live))return original;
+ }else if(!layer_id){
   if(!verifiedDock)return original;
   if(material&&material->owner!=semantic.hotseat.id)material=nullptr;
   surface_event(4096);
@@ -1335,6 +1341,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   if(folderPreview)role=home_surface_role::kLargeFolder;
   else if(capturedWidgetRole)role=capturedWidgetRole;
   else if(scene_folder)role=scene_folder;
+  else if(anonymousSearch)role=2;
   else if(verifiedDock)role=8;
   else if(glass&&filter_role)role=filter_role(original);
   unsigned typed_folder_role=0;
@@ -1377,7 +1384,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   if(widget_role&&!widgetContourEnabled)return original;
   if(glass&&widget_role)owner_id=-16;
   if(glass&&role==8&&semantic.has_hotseat){dock=true;owner_id=semantic.hotseat.id;}
-  if(owner_id==-1&&glass&&!projected&&!folderPreview&&!scene_folder&&semantic.has_hotseat){
+  if(owner_id==-1&&role!=2&&glass&&!projected&&!folderPreview&&!scene_folder&&semantic.has_hotseat){
    const float* b=semantic.hotseat.bounds;float bw=b[2]-b[0],bh=b[3]-b[1];
    dock=width>bw*.85f&&width<bw*1.05f&&fabsf(height-bh)<16*scale&&fabsf(x-(b[0]+b[2])/2)<12*scale&&fabsf(y-(b[1]+b[3])/2)<12*scale;
    if(dock)owner_id=semantic.hotseat.id;
@@ -1436,7 +1443,7 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
    }
   }
   if(owner_id==-1)return original;
-  if(projected&&!widget_role&&!dock&&(!home_surface_role::folder(role)||folderPreview||transient||search||menu))
+  if(projected&&!widget_role&&!dock&&!search&&(!home_surface_role::folder(role)||folderPreview||transient||menu))
    return original;
   bool fresh=cache_size<128;unsigned slot=cache_size;
   if(!fresh){slot=128;uint64_t oldest=~uint64_t(0);for(unsigned i=0;i<128;i++)if(!cache[i].live&&cache[i].used<oldest){oldest=cache[i].used;slot=i;}
@@ -1466,7 +1473,9 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
   auto& oldIndex=material->folder_preview?material_by_preview:material_by_layer;
   oldIndex.replace(slot,material->layer,0);
   if(unkeyed_dock_slot==slot)unkeyed_dock_slot=~0u;
+  if(unkeyed_search_slot==slot)unkeyed_search_slot=~0u;
   if(next.layer)layerIndex.replace(slot,0,next.layer);
+  else if(next.search)unkeyed_search_slot=slot;
   else unkeyed_dock_slot=slot;
   material_by_uniforms.replace(slot,material->uniforms,next.uniforms);
   owned_filters.replace(2*slot,material->filter,next.filter);
@@ -1533,14 +1542,18 @@ extern "C" __attribute__((visibility("hidden"))) void* mi_home_choose_filter(voi
  }
  const bool projected_folder=projected&&glass&&clip&&material->folder&&!material->interaction&&!material->folder_preview;
  const bool projected_dock=animated_dock_transform&&material->dock&&clip;
- if(projected&&!projected_folder&&!projected_dock&&material->owner!=-16)return original;
+ // Search uses the wallpaper texture in desktop coordinates even at
+ // non-unit density. Keep the native clip and transformed surface_frame
+ // through launcher transitions without switching to a scene snapshot.
+ const bool searchLens=glass&&liquid&&material->search;
+ if(projected&&!projected_folder&&!projected_dock&&!searchLens&&material->owner!=-16)return original;
  if((projected_folder||projected_dock)&&liquid&&!widget_filter_space_ready)return original;
  if(material->owner==-16&&(tilted_widget||!home_widget_filter_space::axis(m))){
   home_widget_filter_space::Plane plane;
   if(!widget_filter_space_ready||(!projected&&!home_widget_filter_space::plane(m,plane)))return original;
   tilted_widget=true;
  }
- if(material->owner!=-16&&!material->folder&&!projected_dock&&fabsf(m[5]-scale)>.001f)return original;
+ if(material->owner!=-16&&!material->folder&&!projected_dock&&!searchLens&&fabsf(m[5]-scale)>.001f)return original;
  material->full_scene=projected_dock||home_folder_source::full_scene(material->dock,material->search,material->interaction,widget_filter_space_ready)||material->owner==-16;
  if(trace){trace->stage=5;trace->owner=material->owner;trace->flags=(material->dock?1:0)|(material->search?2:0)|(material->menu?4:0)|(material->full_scene?8:0);}
  if(liquid&&(material->owner==-16||material->folder||material->dock)){memcpy(material->input_matrix,m,64);if(glass)memcpy(material->filter_local,static_cast<unsigned char*>(original)+8,16);else if(clip){material->filter_local[0]=clip->local_rect.left;material->filter_local[1]=clip->local_rect.top;material->filter_local[2]=clip->local_w;material->filter_local[3]=clip->local_h;}}
